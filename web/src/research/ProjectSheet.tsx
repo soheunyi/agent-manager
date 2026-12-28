@@ -1,13 +1,32 @@
 // Which research project stands behind a workstream. Only the user chooses it, since a folder name can mislead.
 
 import { useEffect, useState } from "react";
-import type { AtlasChoices } from "../../../shared/projectAtlas.ts";
+import type { AtlasChoices, AtlasView } from "../../../shared/projectAtlas.ts";
 import { atlasChoices, chooseAtlasProject } from "../api.ts";
 import { PushButton } from "../overview/controls.tsx";
 import type { Research, ResearchStore } from "./store.ts";
 
 type AtlasChoice = AtlasChoices["choices"][number];
 const holds = (c: AtlasChoice): string => (c.map && c.history ? "Map and history" : c.map ? "Map" : c.history ? "History" : "No map or history yet");
+
+/** Goes to another project, or to none for a null root, and says how that went. */
+export async function switchProject(store: ResearchStore, root: string | null, choose: () => Promise<AtlasView>): Promise<{ ok: boolean; text: string }> {
+  try {
+    // The words in an open note belong to the project that is there now.
+    store.finishOpen();
+    await store.save();
+    if (store.unsaved) throw new Error("your last change to this map is not saved yet");
+    const view = await choose();
+    const taken = store.take(view);
+    if (!taken) return { ok: false, text: `${root === null ? "Disconnected" : "Connected"}, but this page still shows the project before, because it has a change that is not saved` };
+    if (view.state === "unavailable") return { ok: false, text: `Connected, but the research map cannot be read: ${view.reason}` };
+    if (view.state === "off") return { ok: true, text: "Disconnected. The project's files are as they were." };
+    store.setMode("research");
+    return { ok: true, text: `Connected: ${view.project}` };
+  } catch (err) {
+    return { ok: false, text: `${root === null ? "Not disconnected" : "Not connected"}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
 
 export function ProjectSheet({ ws, store, research, onDone }: {
   ws: string;
@@ -31,19 +50,10 @@ export function ProjectSheet({ ws, store, research, onDone }: {
     if (busy) return;
     setBusy(true);
     setFailed(null);
-    try {
-      await store.save();
-      if (store.unsaved) throw new Error("your last change to this map is not saved yet");
-      const view = await chooseAtlasProject(ws, root);
-      store.take(view);
-      if (view.state === "unavailable") return setFailed(`Connected, but the research map cannot be read: ${view.reason}`);
-      if (view.state === "ready") store.setMode("research");
-      onDone(view.state === "ready" ? `Connected: ${view.project}` : "Disconnected. The project's files are as they were.");
-    } catch (err) {
-      setFailed(`${root === null ? "Not disconnected" : "Not connected"}: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setBusy(false);
-    }
+    const { ok, text } = await switchProject(store, root, () => chooseAtlasProject(ws, root));
+    setBusy(false);
+    if (ok) onDone(text);
+    else setFailed(text);
   };
   const rest = (choices ?? []).filter((c) => c.root !== research.root);
   const written = path.trim();

@@ -11,6 +11,7 @@ import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { answerAtlas, buildResearchDataset } from "../web/src/fixtures/researchFixtures.ts";
 import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
 import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, relatedTo, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
+import { switchProject } from "../web/src/research/ProjectSheet.tsx";
 import { refFor, refWithin } from "../web/src/research/Reader.tsx";
 import { ResearchMap, SaveLine } from "../web/src/research/ResearchMap.tsx";
 import { ResearchStore, useResearch, type ResearchApi } from "../web/src/research/store.ts";
@@ -513,6 +514,82 @@ describe("the page's copy of a research project", () => {
     expect(store.get()).toMatchObject({ saving: "changed", editing: "new", fresh: { id: "new" } });
   });
 
+  it("drops no words typed in a note that was open already", async () => {
+    const { at, api, store } = await inConflict();
+    store.set({ editing: "a" });
+    store.typed("a", "before");
+    let answer = () => {};
+    const view = structuredClone(at.view);
+    vi.mocked(api.load).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(view))));
+    const taking = store.takeNewer();
+    store.typed("a", "before and after");
+    answer();
+    await expect(taking).rejects.toThrow("while the other version was loading");
+    expect(store.get()).toMatchObject({ saving: "changed", editing: "a" });
+    expect(store.wordsOf(store.get().map.notes[0]!)).toBe("before and after");
+  });
+
+  it("lets the edits be saved after all when the project comes back", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const here = at.view;
+    at.view = { ...(here as Ready), root: "/work/b", revision: "other" };
+    store.move("a", 5, 5);
+    await settled(store);
+    expect(store.get().saving).toBe("moved");
+    at.view = here;
+    await store.load();
+    expect(store.get()).toMatchObject({ root: "/work/a", saving: "failed" });
+    await store.save();
+    expect(store.get().saving).toBe("saved");
+    expect((at.view as Ready).map.notes[0]!.x).toBe(5);
+  });
+
+  it("puts the words of an open note into its own project before it goes to another", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ editing: "a" });
+    store.typed("a", "one two");
+    const next: AtlasView = { ...(at.view as Ready), root: "/work/b", project: "b", revision: "b1", map: { notes: [], edges: [] } };
+    const choose = vi.fn(async () => {
+      expect((at.view as Ready).map.notes[0]!.text).toBe("one two");
+      return next;
+    });
+    expect(await switchProject(store, "/work/b", choose)).toEqual({ ok: true, text: "Connected: b" });
+    expect(store.get()).toMatchObject({ project: "b", saving: "saved", editing: null });
+    store.addNote(note("new", ""));
+    expect(await switchProject(store, null, async () => ({ state: "off" }))).toMatchObject({ ok: true });
+    expect(store.get()).toMatchObject({ state: "off", fresh: null });
+  });
+
+  it("does not say that it went to a project which the page does not show", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const next: AtlasView = { ...(at.view as Ready), root: "/work/b", project: "b" };
+    const during = await switchProject(store, "/work/b", async () => {
+      store.addNote(note("new", ""));
+      return next;
+    });
+    expect(during).toMatchObject({ ok: false, text: expect.stringContaining("still shows the project before") });
+    expect(store.get()).toMatchObject({ root: "/work/a", saving: "moved" });
+    store.finish("new", "");
+
+    const other = new ResearchStore("w", api);
+    await other.load();
+    at.fail = 500;
+    other.move("a", 1, 1);
+    const choose = vi.fn(async () => next);
+    expect(await switchProject(other, "/work/b", choose)).toEqual({ ok: false, text: "Not connected: your last change to this map is not saved yet" });
+    expect(choose).not.toHaveBeenCalled();
+    at.fail = 0;
+    const damaged = { state: "unavailable" as const, root: "/work/b", reason: "not a map" };
+    await other.save();
+    expect(await switchProject(other, "/work/b", async () => damaged)).toEqual({ ok: false, text: "Connected, but the research map cannot be read: not a map" });
+  });
+
   it("takes the other version once for two clicks", async () => {
     const { store } = await inConflict();
     await Promise.all([store.takeNewer(), store.takeNewer()]);
@@ -691,6 +768,16 @@ describe("the research map on the page", () => {
       expect(store.get()).toMatchObject({ selected: null, line: { from: "b", to: "c" } });
       expect(page().split('aria-label="Remove this line"')).toHaveLength(2);
       expect(flow.edges!.map((e) => e.selected)).toEqual([false, true]);
+      // React Flow reports the lines in the order of the map, so the one that is let go can come last.
+      const pick = (one: number, other: number) => flow.onEdgesChange!([0, 1].map((i) => ({ type: "select" as const, id: flow.edges![i]!.id, selected: i === one })).filter((c, i) => c.selected || i === other));
+      pick(0, 1);
+      expect(store.get().line).toEqual({ from: "a", to: "b" });
+      page();
+      pick(1, 0);
+      expect(store.get().line).toEqual({ from: "b", to: "c" });
+      page();
+      flow.onEdgesChange!([{ type: "select", id: flow.edges![1]!.id, selected: false }]);
+      expect(store.get().line).toBeNull();
       store.set({ selected: "a" });
       expect(page()).not.toContain("Remove this line");
       store.disconnect("b", "c");

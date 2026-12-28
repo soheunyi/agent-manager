@@ -167,13 +167,19 @@ export class ResearchStore {
     }
   }
 
-  /** Takes over what the server has. Unsaved edits stay, and a file that changed under them is the user's to settle. */
-  take(view: AtlasView): void {
+  /**
+   * Takes over what the server has. Unsaved edits stay, and a file that changed under them is the user's to settle.
+   * False means that the page kept its own.
+   */
+  take(view: AtlasView): boolean {
     const { root, map, editing, fresh: writing } = this.value;
     const other = root !== null && (view.state === "off" || view.root !== root);
-    if (other && (this.unsaved || editing !== null || writing !== null)) return this.set({ saving: "moved" });
+    if (other && (this.unsaved || editing !== null || writing !== null)) {
+      this.set({ saving: "moved" });
+      return false;
+    }
     // The words being typed come first. Saving them then says that the project is away.
-    if (view.state === "unavailable" && (editing !== null || writing !== null)) return;
+    if (view.state === "unavailable" && (editing !== null || writing !== null)) return false;
     this.turn++;
     this.look++;
     if (view.state !== "ready") {
@@ -186,16 +192,24 @@ export class ResearchStore {
         this.keep({ view: null });
         this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
       }
-      return this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
+      this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
+      return true;
     }
     // Another map starts at its own notes.
     this.keep({ known: true, ...(other ? { view: null } : {}) });
     const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped: view.skipped, links: view.links };
-    if (!other && view.revision === this.revision) return this.set(base);
+    if (!other && view.revision === this.revision) {
+      // What the user had to choose about is gone: the file and the project are the ones the edits were made on.
+      this.set({ ...base, ...(this.held ? { saving: this.unsaved ? "failed" : "saved" } : {}) });
+      return true;
+    }
     // Words being typed are not in the map yet. Finishing them on another text of the note would write over that text.
     const textIn = (at: AtlasMap) => at.notes.find((n) => n.id === editing)?.text;
     const clash = editing !== null && textIn(map) !== undefined && textIn(view.map) !== textIn(map);
-    if (!other && (this.unsaved || clash)) return this.set({ ...base, saving: "changed" });
+    if (!other && (this.unsaved || clash)) {
+      this.set({ ...base, saving: "changed" });
+      return false;
+    }
     this.revision = view.revision;
     this.saved = view.map;
     this.past = [];
@@ -205,6 +219,7 @@ export class ResearchStore {
       ...base, map: view.map, saving: "saved", canUndo: false, fresh,
       selected: fresh?.id ?? has(this.value.selected), editing: fresh?.id ?? has(this.value.editing), ...(other ? { reading: [] } : {}),
     });
+    return true;
   }
 
   /** A change to the map, saved right away. */
@@ -260,7 +275,8 @@ export class ResearchStore {
         if (turn !== this.turn) return;
         if (view?.state !== "ready" || view.root !== root || !sameMap(view.map, map)) {
           this.set({ saving: "failed" });
-          return view ? this.take(view) : undefined;
+          if (view) this.take(view);
+          return;
         }
         this.revision = view.revision;
         this.saved = map;
@@ -273,11 +289,12 @@ export class ResearchStore {
   /** Drops the unsaved edits for the map that another window saved. */
   async takeNewer(): Promise<void> {
     const { map, editing, fresh } = this.value;
+    const { draft } = this;
     const view = await this.api.load(this.ws);
     // A second click, or a choice that is settled by now.
     if (!this.held) return;
     if (view.state === "unavailable") throw new Error(`Nothing was dropped. The other version cannot be read: ${view.reason}`);
-    if (this.value.map !== map || this.value.editing !== editing || this.value.fresh !== fresh) {
+    if (this.value.map !== map || this.value.editing !== editing || this.value.fresh !== fresh || this.draft !== draft) {
       throw new Error("Nothing was dropped. You changed the map while the other version was loading");
     }
     this.saved = map;
@@ -308,6 +325,11 @@ export class ResearchStore {
       return this.settle();
     }
     this.draw({ ...map, notes: map.notes.map((n) => (n.id === id ? { ...n, text: next } : n)) }, done);
+  }
+  /** Ends the writing in whatever note is open, as leaving its field does. */
+  finishOpen(): void {
+    const { fresh, map, editing } = this.value;
+    for (const note of [fresh, map.notes.find((n) => n.id === editing)]) if (note) this.finish(note.id, this.wordsOf(note));
   }
   move(id: string, x: number, y: number): void {
     const { fresh, map } = this.value;

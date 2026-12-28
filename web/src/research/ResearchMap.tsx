@@ -55,7 +55,7 @@ function Editor({ note }: { note: AtlasNote }) {
       onChange={(e) => {
         setText(e.target.value);
         store.typed(note.id, e.target.value);
-      }} onBlur={() => store.finish(note.id, text)}
+      }} onBlur={(e) => store.finish(note.id, e.currentTarget.value)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
@@ -180,7 +180,6 @@ const nodesOf = (notes: readonly AtlasNote[]): Node[] => notes.map((n) => ({ id:
 export function ResearchMap({ store, research, places, lead, expanded, onExpanded, onCarry, onProject, hidden, flash }: {
   store: ResearchStore;
   research: Research;
-  /** Where a note can belong: Main first, then the Ideas. */
   /** Where a note can be linked to. A dropped Idea is only there to take a link away. */
   places: { id: string; name: string; dropped?: boolean }[];
   /** Goes before the switch between the maps. */
@@ -327,12 +326,11 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               nodes={ready ? nodes : []}
               edges={lines}
               onEdgesChange={(changes) => {
-                for (const c of changes) {
-                  const line = c.type === "select" && lines.find((l) => l.id === c.id);
-                  if (!line) continue;
-                  if (c.selected) store.set({ selected: null, line: { from: line.source, to: line.target } });
-                  else if (line.selected) store.set({ line: null });
-                }
+                // Going from one line to another reports both, in the order of the map.
+                const picks = changes.filter((c) => c.type === "select");
+                const line = lines.find((l) => picks.some((c) => c.id === l.id && c.selected));
+                if (line) store.set({ selected: null, line: { from: line.source, to: line.target } });
+                else if (lines.some((l) => l.selected && picks.some((c) => c.id === l.id))) store.set({ line: null });
               }}
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
