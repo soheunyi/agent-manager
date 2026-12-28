@@ -16,6 +16,9 @@ import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
 import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview/activityLog.ts";
 import { marked } from "../web/src/overview/SearchPage.tsx";
 import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
+import { chatOptions, newChat, startNote } from "../web/src/overview/ideaChat.ts";
+import { matching } from "../web/src/overview/Jump.tsx";
+import { fitTabs, inOrder, moved, quietSince, readOrder, streamRow } from "../web/src/overview/streams.ts";
 import { columnOf } from "../web/src/overview/columns.ts";
 import { mergeConversation, sentState, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
@@ -458,4 +461,75 @@ it("marks the searched words, the whole phrase as one", () => {
   const html = renderToStaticMarkup(createElement("p", null, ...marked("The noise  samples (a+b) have noise", "noise samples")));
   expect(html).toBe("<p>The <mark>noise  samples</mark> (a+b) have <mark>noise</mark></p>");
   expect(marked("a+b", "(")).toEqual(["a+b"]);
+});
+
+describe("workstream tabs", () => {
+  it("says what waits first, then what is new, then what runs", () => {
+    const w = world();
+    const floods = w.workstreams.find((x) => x.id === "ws-floods")!;
+    expect(streamRow(birds(w), w, null, 0)).toMatchObject({ mark: "need", needs: needsOf(birds(w), w).length });
+    expect(streamRow(floods, w, null, null)).toMatchObject({ mark: "work", needs: 0 });
+    expect(quietSince(NOW - 26 * HOUR, NOW)).toBe("Quiet since yesterday");
+    expect(quietSince(null, NOW)).toBe("Quiet");
+  });
+
+  it("keeps the user's order, puts unknown ones last, and moves one next to another", () => {
+    const rows = ["a", "b", "c", "d"].map((id) => ({ id }));
+    expect(inOrder(rows, ["c", "gone", "a"]).map((r) => r.id)).toEqual(["c", "a", "b", "d"]);
+    expect(moved(["a", "b", "c"], "a", "c", true)).toEqual(["b", "c", "a"]);
+    expect(moved(["a", "b", "c"], "c", "a", false)).toEqual(["c", "a", "b"]);
+    expect(moved(["a", "b"], "a", "gone", true)).toEqual(["a", "b"]);
+    expect(readOrder("not json")).toEqual([]);
+  });
+
+  it("always shows the open tab", () => {
+    const rows = ["a", "b", "c", "d", "e", "f"].map((id) => ({ id }));
+    expect(fitTabs(rows, "f", 3000).more).toEqual([]);
+    const { shown, more } = fitTabs(rows, "f", 760);
+    expect(shown.map((r) => r.id)).toContain("f");
+    expect(shown.length + more.length).toBe(6);
+    expect(more.length).toBeGreaterThan(0);
+  });
+
+  it("finds a place by any part of its name", () => {
+    const row = (label: string) => ({ key: label, label, mark: null, note: "", onPick: () => {} });
+    const groups = [{ title: "Workstreams", rows: [row("Tide gauges")] }, { title: "Ideas", rows: [row("Learned denoiser"), row("Gauge gaps")] }];
+    expect(matching(groups, "GAUGE").flatMap((g) => g.rows.map((r) => r.label)).sort()).toEqual(["Gauge gaps", "Tide gauges"]);
+    expect(matching(groups, "nothing").flatMap((g) => g.rows)).toEqual([]);
+  });
+});
+
+describe("the chat of an Idea", () => {
+  const free = view({ id: "ag-free", key: "free", source: "claude-app", kind: "claude", title: "Compare the labellers", lastActivityAt: NOW - 26 * HOUR });
+  const withFree = () => {
+    const w = world();
+    return world({ agents: [...w.agents, free] });
+  };
+
+  it("offers free chats before connected ones, and never a Main or a worker", () => {
+    const w = withFree();
+    const options = chatOptions("i-labels", null, birds(w), w);
+    expect(options[0]).toMatchObject({ agent: { id: "ag-free" }, seat: null });
+    expect(options.slice(1).every((o) => o.seat !== null)).toBe(true);
+    const ids = options.map((o) => o.agent.id);
+    for (const ws of w.workstreams) expect(ids).not.toContain(ws.mainId);
+    for (const id of ids) expect(w.places.of(w.agents.find((a) => a.id === id)!).kind).not.toBe("worker");
+  });
+
+  it("writes a note that starts with the Idea and keeps each finding on one line", () => {
+    const w = world();
+    const idea = { ...w.ideas.find((i) => i.id === "i-labels")!, description: "" };
+    const note = startNote(idea, null, birds(w), ["One\n  two"]);
+    expect(note.startsWith(idea.name)).toBe(true);
+    expect(note).toContain("- One two");
+    expect(note).not.toContain("What it should find out");
+  });
+
+  it("recognises only a chat that appeared after the note was copied, in the chosen app", () => {
+    const w = withFree();
+    const options = chatOptions("i-labels", null, birds(w), w);
+    expect(newChat(options, "claude", new Set(), "Audit")?.agent.id).toBe("ag-free");
+    expect(newChat(options, "claude", new Set(["free"]), "Audit")).toBeNull();
+    expect(newChat(options, "codex", new Set(), "Audit")).toBeNull();
+  });
 });

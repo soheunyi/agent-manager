@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HubMapView, MapEdit } from "../../../shared/hubMap.ts";
-import type { Snapshot } from "../../../shared/types.ts";
+import type { IdeaView, Snapshot } from "../../../shared/types.ts";
 import { continueHeldPeerRow, loadHubMap, openAgent } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Inspector } from "../HubMap.tsx";
@@ -15,7 +15,8 @@ import { Findings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle } from "./Frame.tsx";
 import { decisions, ideaGlyph, ideaLine, since, strayNeeds, type Need } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
-import { NameForm, Sidebar, StreamList } from "./Sidebar.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { StreamTabs } from "./StreamTabs.tsx";
 import { NeedDock, type NeedActions } from "./NeedDock.tsx";
 import { useColumns } from "./useColumns.ts";
 import { useLook } from "./useLook.ts";
@@ -25,9 +26,11 @@ const REFRESH_MS = 60_000;
 
 type Tab = "findings" | "details";
 
-export function HubPage({ stream, snapshot, ...page }: PageProps & {
+export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
   stream: { id: string; name: string };
   snapshot: Snapshot;
+  /** Makes its Ideas known to the jump list. */
+  onIdeas: (id: string, ideas: readonly IdeaView[]) => void;
 }) {
   const { frame, world, flash } = page;
   const { now } = world;
@@ -36,8 +39,7 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
   const [readAt, setReadAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [place, setPlace] = useState<{ id: string; tab: Tab } | null>(null);
-  const [renaming, setRenaming] = useState(false);
+  const [place, setPlace] = useState<{ id: string; tab: Tab } | null>(page.startAt ? { id: page.startAt, tab: "findings" } : null);
   const { view, setView, column, tight, setWidth } = useColumns(frame);
   const [heldId, setHeldId] = useState<string | null>(null);
   const [messages, setMessages] = useState(false);
@@ -92,6 +94,9 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
     }
   };
 
+  useEffect(() => {
+    if (map) onIdeas(stream.id, map.ideas);
+  }, [map, stream.id, onIdeas]);
   const ideas = map?.ideas ?? [];
   const idea = ideas.find((i) => i.id === place?.id) ?? null;
   const tab = place?.tab ?? "findings";
@@ -115,6 +120,7 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
 
   const go = (id: string | null, next: Tab = "findings") => {
     setPlace(id === null || (id === stream.id && next === "findings") ? null : { id, tab: next });
+    page.onPlaceChange(id === stream.id ? null : id);
     frame.closeDrawer();
     if (view === "map" && !frame.split) setView("list");
   };
@@ -139,10 +145,10 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
   const rename = async (next: string) => {
     if (!(await save({ op: "rename", node: stream.id, name: next }))) throw new Error("Not renamed.");
   };
-  const streamMenu = (start: () => void) => (map ? [
-    { label: "Rename", onSelect: start },
-    { label: "Edit Main and its findings", onSelect: () => go(stream.id, "details") },
-  ] : []);
+  const streamMenu = (start: () => void) => [[
+    { label: "Rename", disabled: !map, onSelect: start },
+    { label: "Edit Main and its findings", disabled: !map, onSelect: () => go(stream.id, "details") },
+  ]];
   const mapPane = view !== "list" && map && (
     <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Idea map">
       <IdeaMap
@@ -166,31 +172,18 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
           onAdd: () => go(stream.id, "details"),
           lead: frame.narrow && <SideToggle frame={frame} />,
           column: {
-            title: renaming
-              ? <NameForm label="Workstream name" initial={name} action="Rename" onSave={rename} onClose={() => setRenaming(false)} />
-              : (
-                <div className="ov-map-title">
-                  <h1 title={name}>{name}</h1>
-                  <MenuButton icon="swap" label="Switch or edit workstream" groups={[
-                    view === "map" ? page.streams.map((s) => ({ label: s.name, mark: <GlyphMark glyph={s.glyph} />, onSelect: () => page.onStream(s.id) })) : [],
-                    streamMenu(() => setRenaming(true)),
-                  ]} />
-                </div>
-              ),
+            // The tabs name the workstream, except on a phone.
+            title: frame.narrow && <div className="ov-map-title"><h1 title={name}>{name}</h1></div>,
             tools: view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
           },
         }}
       />
-      {view === "split" && <StreamList notes streams={page.streams} title="Other workstreams" onStream={page.onStream} onCreate={page.onCreate} />}
     </section>
   );
   const list = (
     <Sidebar
       width={frame.narrow ? undefined : column?.width}
-      name={name}
-      note="On the home hub"
-      menu={streamMenu}
-      onRename={rename}
+      phone={frame.narrow ? { tabs: page.tabs, menu: streamMenu, onRename: rename } : null}
       ideas={map && ideas}
       ideaMark={(i) => cards.get(i.id)?.glyph ?? null}
       selectedIdeaId={idea?.id ?? null}
@@ -201,14 +194,10 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
           frame.closeDrawer();
         } }] : []),
       ]}
-      streams={page.streams}
-      onHub
       onSelectIdea={go}
       onAddIdea={map && (async (next) => {
         if (!(await save({ op: "add", node: stream.id, name: next }))) throw new Error("Not added.");
       })}
-      onStream={page.onStream}
-      onCreate={page.onCreate}
     />
   );
   const inspector = map && place && (
@@ -301,6 +290,7 @@ export function HubPage({ stream, snapshot, ...page }: PageProps & {
     <FrameView
       frame={frame}
       rail={page.rail}
+      tabs={<StreamTabs key={stream.id} {...page.tabs} menu={streamMenu} onRename={rename} />}
       side={frame.narrow ? list : mapPane || list}
     >
       {frame.narrow && mapPane}

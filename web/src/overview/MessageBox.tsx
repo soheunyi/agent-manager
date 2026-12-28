@@ -10,7 +10,7 @@ import { kindName } from "./model.ts";
 export const targetName = (t: EligibleDestination): string =>
   t.placeKind === "main" ? "Main" : t.ideaName ?? t.agent.title;
 
-export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, draft, onDraft, onSent }: {
+export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent }: {
   targets: EligibleDestination[];
   /** An Idea, or null when Main or nothing is selected. */
   selectedIdeaId: string | null;
@@ -18,6 +18,8 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   chatId?: string | null;
   /** The one chat this box writes to, where no other can be chosen. */
   only?: EligibleDestination | null;
+  /** The Idea without a chat that a message to Main is about. Main cannot see where it was written, so the message says it. */
+  about?: string | null;
   draft: string;
   onDraft: (text: string) => void;
   onSent: () => void;
@@ -44,14 +46,16 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   const inIdea = targets.filter((t) => t.ideaId !== null && t.ideaId === selectedIdeaId);
   const ofIdea = inIdea.find((t) => t.agent.id === chatId) ?? inIdea[0];
   const target = only ?? targets.find((t) => t.agent.id === picked) ?? ofIdea ?? targets.find((t) => t.placeKind === "main") ?? null;
+  const aboutIdea = about !== null && !only && !picked && !ofIdea && target?.placeKind === "main" ? about : null;
   const hint = !target
     ? targets.length > 0 ? "This workstream has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
-    : selectedIdeaId && !ofIdea && !picked ? `This Idea has no chat, so the message goes to ${targetName(target)}.` : null;
+    : selectedIdeaId && !ofIdea && !picked && !aboutIdea ? `This Idea has no chat, so the message goes to ${targetName(target)}.` : null;
   const text = draft.trim();
+  const sentText = aboutIdea && text ? `About the Idea "${aboutIdea}":\n\n${text}` : text;
 
   const send = async () => {
     if (!target || !text || busy) return;
-    const what = JSON.stringify([target.agent.id, text]);
+    const what = JSON.stringify([target.agent.id, sentText]);
     if (attempt.current?.what !== what) attempt.current = { id: crypto.randomUUID(), what };
     setBusy(true);
     setNote(null);
@@ -65,7 +69,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
         expectedKind: target.agent.kind,
         expectedSessionId: target.liveSessionId,
         expectedPaneId: target.livePaneId,
-        text,
+        text: sentText,
         mode: "send",
         confirmed: true,
       });
@@ -135,7 +139,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
             onClick={() => setOpen(!open)}
           >
             <span className="ov-to-label">To:</span>
-            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea && !only ? "This Idea" : targetName(target)}</span>
+            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea && !only ? "This Idea" : aboutIdea ? "Main, about this Idea" : targetName(target)}</span>
             {!only && <Icon name="swap" />}
           </button>
           <button type="submit" className="ov-send" aria-label="Send" title="Send (⌘Enter)" disabled={!text || !target || busy}>

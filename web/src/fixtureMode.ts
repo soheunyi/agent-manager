@@ -890,7 +890,18 @@ export class FixtureStore {
           agent.task = patch.task ? { text: patch.task, at: Date.now(), by: "user" } : undefined;
         }
         if (patch.ideaId !== undefined) {
-          agent.ideaId = patch.ideaId ?? undefined;
+          const idea = (this.snapshot.ideas ?? []).find((i) => i.id === patch.ideaId);
+          const leave = (a: typeof agent) => {
+            a.ideaId = undefined;
+            for (const w of this.snapshot.workstreams ?? []) if (w.mainId !== a.id) w.threadIds = w.threadIds.filter((t) => t !== a.id);
+          };
+          if (idea) {
+            // As on the server: an Idea has one chat, and the one it replaces leaves the workstream.
+            const own = (this.snapshot.workstreams ?? []).find((w) => w.id === idea.workstreamId)!;
+            for (const a of this.snapshot.agents) if (a !== agent && a.ideaId === idea.id && own.threadIds.includes(a.id)) leave(a);
+            if (!own.threadIds.includes(agent.id)) own.threadIds.push(agent.id);
+            agent.ideaId = idea.id;
+          } else leave(agent);
         }
         this.snapshot.generatedAt = Date.now();
         this.emit();
@@ -985,6 +996,7 @@ export class FixtureStore {
       }
       if (sub === "threads" && method === "POST") {
         const agentId = String((body as { agentId?: unknown } | undefined)?.agentId ?? "");
+        for (const w of this.snapshot.workstreams ?? []) if (w !== ws) w.threadIds = w.threadIds.filter((t) => t !== agentId);
         if (agentId && !ws.threadIds.includes(agentId)) ws.threadIds.push(agentId);
         if (!ws.mainId && agentId) ws.mainId = agentId;
         this.snapshot.generatedAt = Date.now();

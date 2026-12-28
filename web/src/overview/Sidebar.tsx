@@ -5,6 +5,8 @@ import type { IdeaView } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { GlyphMark, IconButton, MenuButton, type MenuItem } from "./controls.tsx";
 import { ideaRows, type Glyph } from "./model.ts";
+import type { StreamRow } from "./streams.ts";
+import type { StreamTabsProps } from "./StreamTabs.tsx";
 
 export type Section = "workstreams" | "search" | "sessions" | "timeline" | "phone";
 
@@ -40,38 +42,27 @@ export function Rail({ section, onSection, alert, waiting }: { section: Section;
   );
 }
 
-export interface StreamRow {
-  id: string;
-  name: string;
-  glyph: Glyph | null;
-  count: number;
-  /** The same in words, where there is room for them. */
-  note: string;
-}
-
-export function StreamList({ streams, title, notes, onStream, onCreate }: {
+/** The workstreams in the drawer on a phone, where there is no room for tabs. */
+function StreamList({ streams, onStream, onCreate, onJump }: {
   streams: StreamRow[];
-  title: string;
-  /** Shows the state in words instead of a number. */
-  notes?: boolean;
   onStream: (id: string) => void;
   onCreate: ((name: string) => Promise<unknown>) | null;
+  onJump: () => void;
 }) {
   const [creating, setCreating] = useState(false);
-  if (streams.length === 0 && !onCreate) return null;
   return (
     <div className="ov-side-foot">
       <div className="ov-side-title">
-        <h2>{title}</h2>
+        <h2>Other workstreams</h2>
+        <IconButton icon="search" label="Jump to a workstream or Idea" onClick={onJump} />
         {onCreate && <IconButton icon="plus" label="New workstream" onClick={() => setCreating(true)} />}
       </div>
       {creating && onCreate && <NameForm label="Workstream name" action="Create" onSave={onCreate} onClose={() => setCreating(false)} />}
       <div className="ov-side-streams">
         {streams.map((s) => (
-          <button key={s.id} type="button" className="ov-row is-stream" title={s.name} onClick={() => onStream(s.id)}>
-            <span>{s.name}</span>
-            {notes ? s.note && <span className="ov-row-count">{s.note}</span> : s.count > 0 && <span className="ov-row-count">{s.count}</span>}
-            <GlyphMark glyph={s.glyph} />
+          <button key={s.id} type="button" className={`ov-row is-stream ${s.mark === "need" ? "is-need" : ""}`} title={s.name} onClick={() => onStream(s.id)}>
+            <span>{s.name}<small>{s.note}</small></span>
+            <GlyphMark glyph={s.mark} />
           </button>
         ))}
       </div>
@@ -117,46 +108,36 @@ export function NameForm({ label, initial = "", action, onSave, onClose }: {
   );
 }
 
-export function Sidebar({ width, name, note, menu, onRename, ideas, ideaMark, selectedIdeaId, pages, streams, onHub, onSelectIdea, onAddIdea, onStream, onCreate }: {
+export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaId, pages, onSelectIdea, onAddIdea, addLabel }: {
   width?: number;
-  name: string;
-  note: string | null;
-  /** Actions on this workstream, under the list of the others. */
-  menu: (rename: () => void) => MenuItem[];
-  onRename: ((name: string) => Promise<unknown>) | null;
+  /** On a phone the drawer also names the workstream, edits it and leads to the others. Elsewhere the tabs do. */
+  phone: { tabs: StreamTabsProps; menu: (rename: () => void) => MenuItem[][]; onRename: (name: string) => Promise<unknown> } | null;
   /** Null while they are not known yet. */
   ideas: readonly IdeaView[] | null;
   ideaMark: (idea: IdeaView) => Glyph | null;
+  ideaNote?: (idea: IdeaView) => string | null;
   selectedIdeaId: string | null;
   /** The rows above the Ideas. */
   pages: { label: string; current: boolean; onSelect: () => void }[];
-  /** The other workstreams. */
-  streams: StreamRow[];
-  onHub: boolean;
   onSelectIdea: (id: string) => void;
   onAddIdea: ((name: string) => Promise<unknown>) | null;
-  onStream: (id: string) => void;
-  onCreate: ((name: string) => Promise<unknown>) | null;
+  /** What the name field of a new Idea asks for. */
+  addLabel?: string;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [adding, setAdding] = useState(false);
   const rows = ideaRows((ideas ?? []).filter((i) => (i.status !== "done" && i.status !== "dropped") || i.pending || i.id === selectedIdeaId));
+  const own = phone?.tabs.rows.find((r) => r.id === phone.tabs.currentId);
   return (
     <aside className="ov-side" style={{ width }} aria-label="Workstream">
-      {renaming && onRename ? (
-        <NameForm label="Workstream name" initial={name} action="Rename" onSave={onRename} onClose={() => setRenaming(false)} />
+      {phone && own && (renaming ? (
+        <NameForm label="Workstream name" initial={own.name} action="Rename" onSave={phone.onRename} onClose={() => setRenaming(false)} />
       ) : (
         <div className="ov-side-head">
-          <div>
-            <h1>{name}</h1>
-            {note && <p>{note}</p>}
-          </div>
-          <MenuButton icon="swap" label="Switch or edit workstream" groups={[
-            streams.map((s) => ({ label: s.name, mark: <GlyphMark glyph={s.glyph} />, onSelect: () => onStream(s.id) })),
-            menu(() => setRenaming(true)),
-          ]} />
+          <div><h1>{own.name}</h1></div>
+          <MenuButton icon="more" label="Edit workstream" groups={phone.menu(() => setRenaming(true))} />
         </div>
-      )}
+      ))}
       <nav aria-label="Workstream pages">
         {pages.map((p) => (
           <button key={p.label} type="button" className="ov-row" aria-current={p.current ? "page" : undefined} onClick={p.onSelect}><span>{p.label}</span></button>
@@ -167,17 +148,18 @@ export function Sidebar({ width, name, note, menu, onRename, ideas, ideaMark, se
           <h2>Ideas</h2>
           {onAddIdea && <IconButton icon="plus" label="New Idea" onClick={() => setAdding(true)} />}
         </div>
-        {adding && onAddIdea && <NameForm label="Idea name" action="Add" onSave={onAddIdea} onClose={() => setAdding(false)} />}
+        {adding && onAddIdea && <NameForm label={addLabel ?? "Idea name"} action="Add" onSave={onAddIdea} onClose={() => setAdding(false)} />}
         {rows.map(({ idea, depth }) => (
           <button key={idea.id} type="button" className={`ov-row ${depth > 0 ? "is-sub" : ""}`} style={depth > 1 ? { paddingLeft: 12 + 14 * depth } : undefined}
             aria-current={idea.id === selectedIdeaId ? "true" : undefined} onClick={() => onSelectIdea(idea.id)}>
             <span>{idea.name}</span>
+            {ideaNote?.(idea) && <span className="ov-row-count">{ideaNote(idea)}</span>}
             <GlyphMark glyph={ideaMark(idea)} />
           </button>
         ))}
         {ideas && rows.length === 0 && !adding && <p className="ov-quiet">No open Ideas.</p>}
       </div>
-      <StreamList streams={streams} title={onHub ? "On the home hub" : "Other workstreams"} onStream={onStream} onCreate={onCreate} />
+      {phone && <StreamList streams={phone.tabs.rows.filter((r) => r.id !== phone.tabs.currentId)} onStream={phone.tabs.onStream} onCreate={phone.tabs.onCreate} onJump={phone.tabs.onJump} />}
     </aside>
   );
 }

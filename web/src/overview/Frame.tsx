@@ -39,9 +39,11 @@ export function useFrame(): Frame {
 }
 
 /** `rail` and `side` share one drawer on a phone. */
-export function FrameView({ frame, rail, side, children }: {
+export function FrameView({ frame, rail, tabs, side, children }: {
   frame: Frame;
   rail: ReactNode;
+  /** Above the columns. A phone has no room for it. */
+  tabs?: ReactNode;
   side: ReactNode;
   children: ReactNode;
 }) {
@@ -64,8 +66,14 @@ export function FrameView({ frame, rail, side, children }: {
             <div className="ov-drawer" role="dialog" aria-modal="true" aria-label="Navigation">{rail}{side}</div>
           </div>
         )
-        : <>{rail}{sideOpen && side}</>}
-      {children}
+        : rail}
+      <div className="ov-page">
+        {!narrow && tabs}
+        <div className="ov-columns">
+          {!narrow && side}
+          {children}
+        </div>
+      </div>
     </div>
   );
 }

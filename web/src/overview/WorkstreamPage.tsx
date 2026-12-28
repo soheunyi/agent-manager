@@ -3,7 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { listEligibleRouterDestinations } from "../../../shared/router.ts";
 import type { AgentView, IdeaView, Snapshot, WorkstreamView } from "../../../shared/types.ts";
-import { continueHeldPeerRow, createIdea, deleteWorkstream, getMainHandoff, openAgent, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
+import { continueHeldPeerRow, createIdea, deleteWorkstream, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
@@ -11,14 +11,18 @@ import { Timeline } from "../Timeline.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
+import { ConnectChat } from "./ConnectChat.tsx";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
 import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
+import { moveChat, type ChatOption } from "./ideaChat.ts";
+import { Jump } from "./Jump.tsx";
 import { MessageBox } from "./MessageBox.tsx";
-import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
+import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, ideaRows, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
-import { NameForm, Sidebar, StreamList, type StreamRow } from "./Sidebar.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { StreamTabs, type StreamTabsProps } from "./StreamTabs.tsx";
 import { NeedDock, type NeedActions } from "./NeedDock.tsx";
 import { useColumns } from "./useColumns.ts";
 import { useLook } from "./useLook.ts";
@@ -34,9 +38,10 @@ export interface PageProps {
   /** Problems that belong to no workstream, such as a failed sign-in. */
   notices: string[];
   banner: ReactNode;
-  streams: StreamRow[];
-  onStream: (id: string) => void;
-  onCreate: ((name: string) => Promise<unknown>) | null;
+  tabs: StreamTabsProps;
+  /** The Idea to open first: where the user left this workstream, or where another page led. */
+  startAt: string | null;
+  onPlaceChange: (ideaId: string | null) => void;
   onPrevious: () => void;
   flash: Flash;
 }
@@ -48,15 +53,21 @@ interface Place {
 }
 type SheetName = "logs" | "timeline" | "details";
 
+interface ChatUndo {
+  ideaId: string;
+  text: string;
+  run: () => Promise<unknown>;
+}
+
 const RUNNING_SHOWN = 2;
+/** Stands for the Idea that is being named on the map. */
+const NEW_IDEA = "new-idea";
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderOpen, ...page }: PageProps & {
   ws: WorkstreamView;
   snapshot: Snapshot;
-  /** The Idea to open first, when another page led here. */
-  startAt: string | null;
   /** Unsent text by place: a workstream's Main or an Idea. */
   drafts: Readonly<Record<string, string>>;
   onDraft: (place: string, text: string) => void;
@@ -70,8 +81,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const [activity, setActivity] = useState(false);
   const [filter, setFilter] = useState<LogKind | null>(null);
   const [sheet, setSheet] = useState<SheetName | null>(null);
+  const [naming, setNaming] = useState<string | null>(null);
+  /** The last change to an Idea's chat, shown on the Idea where the chat ended up. */
+  const [undo, setUndo] = useState<ChatUndo | null>(null);
   const [exchange, setExchange] = useState<{ edge: string | null } | null>(null);
-  const [renaming, setRenaming] = useState(false);
 
   const ideas = useMemo(() => world.ideas.filter((i) => i.workstreamId === ws.id), [world.ideas, ws.id]);
   const idea = ideas.find((i) => i.id === place?.id) ?? null;
@@ -82,9 +95,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const needs = [...needsOf(ws, world), ...strayNeeds(world)];
   const rows = activeRows(ws, world);
   const running = rows.filter((r) => r.glyph === "work");
-  const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, agents, ws.mainId, now) }]),
-  );
+  const cards = new Map<string, OverviewCard>(ideas.map((i) => {
+    const glyph = ideaGlyph(i, world);
+    // Only where nobody is at work: an Idea that holds others together, or has workers, says enough without it.
+    const alone = !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
+    return [i.id, { glyph, line: ideaLine(i, agents, ws.mainId, now) ?? (alone ? "No chat" : null), short: alone ? "No chat" : null }];
+  }));
   const found = latestFindings(ideas, snapshot.rootFindings?.[ws.id] ?? null);
   const targets = useMemo(
     () => listEligibleRouterDestinations(agents, world.workstreams, world.ideas, ws.id),
@@ -100,7 +116,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   };
 
   const go = (id: string | null, tab?: Tab) => {
-    setPlace(id === null || id === ws.id ? null : { id, tab });
+    const next = id === ws.id ? null : id;
+    setPlace(next === null ? null : { id: next, tab });
+    page.onPlaceChange(next);
     setSheet(null);
     setActivity(false);
     frame.closeDrawer();
@@ -109,6 +127,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   };
   const showRecord = (kind: LogKind | null) => {
     setPlace(null);
+    page.onPlaceChange(null);
     setFilter(kind);
     setActivity(true);
     frame.closeDrawer();
@@ -156,12 +175,26 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     if (ok) void attempt(deleteWorkstream(ws.id), `Deleted: ${ws.name}`);
   };
 
-  const streamMenu = (rename: () => void): MenuItem[] => [
-    { label: "Rename", onSelect: rename },
-    { label: main ? "Change the Main chat" : "Choose the Main chat", onSelect: () => setSheet("details") },
-    { label: "Delete workstream", danger: true, onSelect: remove },
+  const streamMenu = (rename: () => void): MenuItem[][] => [
+    [
+      { label: "Rename", onSelect: rename },
+      { label: main ? "Change the Main chat" : "Choose the Main chat", onSelect: () => setSheet("details") },
+    ],
+    [{ label: "Delete workstream…", danger: true, onSelect: remove }],
   ];
   const rename = (name: string) => patchWorkstream(ws.id, { name });
+  /** A new Idea goes under the open one. One that is only proposed or already closed cannot take it. */
+  const under = idea && !idea.pending && idea.status !== "done" && idea.status !== "dropped" ? idea.id : ws.id;
+  const addIdea = async (parent: string, name: string, enter: boolean) => {
+    const { id } = await createIdea(parent, name);
+    setNaming(null);
+    if (enter) go(id);
+    else flash(`Added: ${name}`);
+  };
+  const drawn = naming === null ? ideas : [...ideas, {
+    id: NEW_IDEA, workstreamId: ws.id, parentId: naming === ws.id ? null : naming, name: "New Idea", description: "", status: "open" as const, pending: null,
+    latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false,
+  }];
   const mapProps: Omit<IdeaMapProps, "overview"> = {
     ws, ideas, members, now, flash, renderOpen,
     ideaLinks: snapshot.ideaLinks ?? [],
@@ -175,6 +208,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     <section className={`ov-map-pane is-${view}`} style={view === "split" ? { width: column?.width } : undefined} aria-label="Idea map">
       <IdeaMap
         {...mapProps}
+        ideas={drawn}
         selectedNodeId={idea?.id ?? ws.id}
         // A click beside the cards, or on the open one, leaves you where you are.
         onSelectNode={(id) => id !== null && go(id)}
@@ -183,33 +217,26 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           inspectorHost: null,
           expanded: view === "map",
           onExpandedChange: (full) => setView(full ? "map" : "split"),
+          onAdd: () => setNaming(under),
+          naming: naming === null ? null : {
+            id: NEW_IDEA,
+            onSave: (name, done) => addIdea(naming, name, done === "enter").catch((err: unknown) => flash(errorText(err), true)),
+            onCancel: () => setNaming(null),
+          },
           lead: frame.narrow && <SideToggle frame={frame} />,
           column: {
-            title: renaming
-              ? <NameForm label="Workstream name" initial={ws.name} action="Rename" onSave={rename} onClose={() => setRenaming(false)} />
-              : (
-                <div className="ov-map-title">
-                  <h1 title={ws.name}>{ws.name}</h1>
-                  <MenuButton icon="swap" label="Switch or edit workstream" groups={[
-                    view === "map" ? page.streams.map((s) => ({ label: s.name, mark: <GlyphMark glyph={s.glyph} />, onSelect: () => page.onStream(s.id) })) : [],
-                    streamMenu(() => setRenaming(true)),
-                  ]} />
-                </div>
-              ),
+            // The tabs name the workstream, except on a phone.
+            title: frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>,
             tools: view === "split" && <IconButton icon="sessions" label="Show the map as a list" onClick={() => setView("list")} />,
           },
         }}
       />
-      {view === "split" && <StreamList notes streams={page.streams} title="Other workstreams" onStream={page.onStream} onCreate={page.onCreate} />}
     </section>
   );
   const list = (
     <Sidebar
       width={column?.width}
-      name={ws.name}
-      note={null}
-      menu={streamMenu}
-      onRename={rename}
+      phone={frame.narrow ? { tabs: page.tabs, menu: streamMenu, onRename: rename } : null}
       ideas={ideas}
       ideaMark={(i: IdeaView) => cards.get(i.id)?.glyph ?? null}
       selectedIdeaId={idea?.id ?? null}
@@ -221,12 +248,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         } }] : []),
         { label: "Activity", current: activity && (view !== "map" || frame.split), onSelect: showActivity },
       ]}
-      streams={page.streams}
-      onHub={false}
       onSelectIdea={(id) => go(id)}
-      onAddIdea={(name) => createIdea(ws.id, name)}
-      onStream={page.onStream}
-      onCreate={page.onCreate}
+      ideaNote={(i) => cards.get(i.id)?.short ?? null}
+      onAddIdea={(name) => addIdea(under, name, true)}
+      addLabel={under === ws.id ? "Idea name" : `Idea under “${idea!.name}”`}
     />
   );
 
@@ -259,6 +284,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         targets={targets}
         selectedIdeaId={idea?.id ?? null}
         chatId={chat?.id}
+        about={idea && !chat ? idea.name : null}
         draft={drafts[here] ?? ""}
         onDraft={(text) => onDraft(here, text)}
         onSent={log.reload}
@@ -323,7 +349,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       ) : idea && proposed ? (
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
-        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} chat={chat} state={chat ? chatState(chat, world) : null} openLink={openLink} request={place}
+        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} openLink={openLink} request={place}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
@@ -344,6 +370,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     <FrameView
       frame={frame}
       rail={page.rail}
+      tabs={<StreamTabs key={ws.id} {...page.tabs} menu={streamMenu} onRename={rename} />}
       side={frame.narrow ? list : map || list}
     >
       {frame.narrow && map}
@@ -398,10 +425,15 @@ function Running({ rows, onIdea, onAll }: { rows: ActiveRow[]; onIdea: ((ideaId:
 }
 
 /** Inside an Idea: its conversation, with its findings, logs and settings beside it. */
-function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, now, flash, conversation, details }: {
+function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state, openLink, request, nameOf, now, flash, conversation, details }: {
   idea: IdeaView;
   ws: WorkstreamView;
   ideas: IdeaView[];
+  world: World;
+  /** Follows the chat to the Idea it was moved to. */
+  onMoved: (ideaId: string) => void;
+  undo: ChatUndo | null;
+  onUndo: (undo: ChatUndo | null) => void;
   chat: AgentView | null;
   state: string | null;
   openLink: ReactNode;
@@ -414,8 +446,41 @@ function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, no
   details: ReactNode;
 }) {
   const [picked, setPicked] = useState<{ tab: Tab; from: Place | null } | null>(null);
-  const tab: Tab = picked && picked.from === request ? picked.tab : request?.tab ?? (chat ? "chat" : "details");
+  const tab: Tab = picked && picked.from === request ? picked.tab : request?.tab ?? "chat";
   const found = useFindings(idea);
+  const [choosing, setChoosing] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const run = (work: Promise<unknown>) => work.then(() => true, (err: unknown) => {
+    flash(errorText(err), true);
+    return false;
+  });
+  const here = { wsId: ws.id, ideaId: idea.id };
+  /** A worker, or Main itself, stays where it is. */
+  const own = chat !== null && chat.id !== ws.mainId && ws.threadIds.includes(chat.id);
+  const connect = async ({ agent, seat }: ChatOption) => {
+    if (!(await run(moveChat(agent.id, seat, here)))) return;
+    setChoosing(false);
+    onUndo({ ideaId: idea.id, text: `“${agent.title}” is connected.`, run: async () => {
+      await moveChat(agent.id, here, seat);
+      if (chat) await moveChat(chat.id, null, here);
+    } });
+  };
+  const disconnect = async () => {
+    if (!chat || !(await run(moveChat(chat.id, here, null)))) return;
+    onUndo({ ideaId: idea.id, text: `“${chat.title}” is disconnected. You find it in All sessions.`, run: () => moveChat(chat.id, null, here) });
+  };
+  const move = async (to: IdeaView) => {
+    if (!chat) return;
+    const there = { wsId: ws.id, ideaId: to.id };
+    const replaced = chatOf(to.id, ws, world.agents);
+    if (!(await run(moveChat(chat.id, here, there)))) return;
+    onUndo({ ideaId: to.id, text: `“${chat.title}” now works on this Idea.`, run: async () => {
+      await moveChat(chat.id, there, here);
+      if (replaced) await moveChat(replaced.id, null, there);
+      onMoved(idea.id);
+    } });
+    onMoved(to.id);
+  };
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "chat", label: "Conversation" },
     { id: "findings", label: "Findings", count: found.rows?.length },
@@ -426,7 +491,7 @@ function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, no
     <>
       <div className="ov-idea-head">
         <h1>{idea.name}</h1>
-        {idea.description && <p>{idea.description}</p>}
+        {idea.description ? <p>{idea.description}</p> : !idea.pending && <Describe onSave={(text) => run(patchIdea(idea.id, { description: text }))} />}
         <div>
           <div className="ov-tabs" role="tablist" aria-label="Parts of this Idea">
             {tabs.map(({ id, label, count }) => (
@@ -435,14 +500,47 @@ function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, no
               </button>
             ))}
           </div>
-          {state && <span className="ov-idea-chat ov-quiet">{state}{openLink}</span>}
+          {state && (
+            <span className="ov-idea-chat ov-quiet">
+              {own ? (
+                <MenuButton icon="swap" label="Change the chat of this Idea" text={state} groups={[[
+                  { label: "Use another chat…", onSelect: () => {
+                    setPicked({ tab: "chat", from: request });
+                    setChoosing(true);
+                  } },
+                  { label: "Move it to another Idea…", onSelect: () => setMoving(true) },
+                  { label: "Disconnect", onSelect: () => void disconnect() },
+                ]]} />
+              ) : state}
+              {openLink}
+            </span>
+          )}
         </div>
+        {undo && (
+          <div className="ov-undo" role="status">
+            <span>{undo.text}</span>
+            <button type="button" className="ov-link" onClick={() => {
+              onUndo(null);
+              void run(undo.run());
+            }}>Undo</button>
+            <IconButton icon="close" label="Hide this" onClick={() => onUndo(null)} />
+          </div>
+        )}
       </div>
-      {tab === "chat" && (conversation ?? (
-        <div className="ov-chat-wrap"><div className="ov-chat"><div className="ov-chat-col">
-          <p className="ov-quiet">No chat is linked to this Idea yet. You can link one under Details. Until then, a message goes to Main.</p>
-        </div></div></div>
-      ))}
+      {tab === "chat" && (choosing || !conversation ? (
+        <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label="Conversation">
+          <ConnectChat idea={idea} ideas={ideas} ws={ws} world={world} current={chat} findings={(found.rows ?? []).map((f) => f.text)}
+            onConnect={connect} onCancel={conversation ? () => setChoosing(false) : null} />
+        </div>
+      ) : conversation)}
+      {moving && chat && (
+        <Jump label="Move the chat to another Idea" placeholder={`Move “${chat.title}” to…`} onClose={() => setMoving(false)} groups={[{
+          title: "Ideas in this workstream",
+          rows: ideaRows(ideas).filter(({ idea: to }) => to.id !== idea.id && to.pending !== "new").map(({ idea: to }) => ({
+            key: to.id, label: to.name, mark: null, note: chatOf(to.id, ws, world.agents) ? "Replaces its chat" : "No chat", onPick: () => void move(to),
+          })),
+        }]} />
+      )}
       {tab !== "chat" && (
         <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label={tabs.find((t) => t.id === tab)!.label}>
           <div className="ov-chat-col">
@@ -453,5 +551,31 @@ function IdeaPlace({ idea, ws, ideas, chat, state, openLink, request, nameOf, no
         </div>
       )}
     </>
+  );
+}
+
+/** A new Idea starts with a name only. This asks for the rest where it will stand. */
+function Describe({ onSave }: { onSave: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (text === null) return <button type="button" className="ov-describe" onClick={() => setText("")}>Add a sentence on what it should find out</button>;
+  const save = () => {
+    if (!text.trim()) return setText(null);
+    setBusy(true);
+    void onSave(text.trim()).then((ok) => {
+      setBusy(false);
+      if (ok) setText(null);
+    });
+  };
+  return (
+    <textarea autoFocus className="ov-describe" rows={2} maxLength={4000} aria-label="What it should find out" placeholder="What it should find out" value={text} disabled={busy}
+      onChange={(e) => setText(e.target.value)} onBlur={save}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") setText(null);
+      }} />
   );
 }

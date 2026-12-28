@@ -91,6 +91,8 @@ export interface OverviewCard {
   glyph: Glyph | null;
   /** When the last finding came in, or why there is none. Null leaves the name alone on the card. */
   line: string | null;
+  /** Shown even where cards have names only. */
+  short?: string | null;
 }
 export interface OverviewMap {
   cards: ReadonlyMap<string, OverviewCard>;
@@ -102,8 +104,10 @@ export interface OverviewMap {
   lead?: ReactNode;
   /** The map fills a column beside a conversation. Until it is expanded it shows names only, and nothing can be moved. */
   column?: { title: ReactNode; tools: ReactNode };
-  /** Adds an Idea where the map itself cannot, as on the hub. */
+  /** Adds an Idea in place of the map's own form. */
   onAdd?: () => void;
+  /** The card of an Idea that is being named. It is on the map but not saved. */
+  naming?: { id: string; onSave: (name: string, done: "enter" | "blur") => Promise<unknown>; onCancel: () => void } | null;
 }
 
 export interface IdeaMapProps {
@@ -230,6 +234,7 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   const idea = node.idea;
   const agent = ideaAgent(node, props.ws, props.allAgents);
   const selected = open === node.id;
+  if (props.overview?.naming?.id === node.id) return <NamingNode naming={props.overview.naming} />;
   if (props.overview) return <OverviewNode node={node} depth={depth} />;
   const classes = [
     "idea-node", !movable && "nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
@@ -296,6 +301,39 @@ function overviewShape(node: MapNode, nodes: readonly MapNode[], depth: number, 
   return depth > 1 || card?.line ? "card" : "label";
 }
 
+/** The card of a new Idea while it is named. Return saves and opens it, a click elsewhere only saves it, Escape takes it away. */
+function NamingNode({ naming }: { naming: NonNullable<OverviewMap["naming"]> }) {
+  const [name, setName] = useState("");
+  const busy = useRef(false);
+  const field = useRef<HTMLInputElement | null>(null);
+  // The map brings the card into sight by itself. The browser would scroll the wrong box.
+  useEffect(() => field.current?.focus({ preventScroll: true }), []);
+  const save = (done: "enter" | "blur") => {
+    if (busy.current) return;
+    if (!name.trim()) return naming.onCancel();
+    busy.current = true;
+    void naming.onSave(name.trim(), done).finally(() => { busy.current = false; });
+  };
+  return (
+    <>
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <input ref={field} className="ov-node ov-node-naming nodrag nopan" value={name} maxLength={120} placeholder="Name the new Idea" aria-label="Name the new Idea"
+        onChange={(e) => setName(e.target.value)}
+        onBlur={() => save("blur")}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") save("enter");
+          else if (e.key === "Escape") {
+            e.nativeEvent.stopImmediatePropagation();
+            busy.current = true; // the blur that follows must not save
+            naming.onCancel();
+          }
+        }} />
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </>
+  );
+}
+
 function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
   const { props, nodes, names, open, toggleNode } = useContext(Ctx)!;
   const movable = useContext(CanvasCtx)?.editable ?? false;
@@ -322,6 +360,7 @@ function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
       >
         <span className="ov-node-text">
           <span className="ov-node-name">{idea ? node.name : "Main"}</span>
+          {shape === "name" && card?.short && <span className="ov-node-line">{card.short}</span>}
           {shape === "card" && <span className="ov-node-line">{card?.line ?? "Not started"}</span>}
         </span>
         {idea && <GlyphMark glyph={card?.glyph ?? null} />}
@@ -547,7 +586,7 @@ export function IdeaMap(props: IdeaMapProps) {
       );
       if (overview) {
         const card = overview.cards.get(n.id);
-        return [n.id, n.parentId, n.name, overviewShape(n, nodes, depth, card, names), Boolean(card?.glyph)] as const;
+        return [n.id, n.parentId, n.name, overviewShape(n, nodes, depth, card, names), Boolean(card?.glyph), Boolean(card?.short)] as const;
       }
       return [n.id, n.parentId, n.name, Math.max(0, rightPad - baseRight)] as const;
     }),
@@ -562,7 +601,7 @@ export function IdeaMap(props: IdeaMapProps) {
       const depth = depths.get(node.id) ?? 0;
       if (overview) {
         const card = overview.cards.get(node.id);
-        boxes.set(node.id, measureOverviewBox(node.name, overviewShape(node, nodes, depth, card, names), depth, Boolean(card?.glyph)));
+        boxes.set(node.id, measureOverviewBox(node.name, overviewShape(node, nodes, depth, card, names), depth, Boolean(card?.glyph), Boolean(card?.short)));
         continue;
       }
       const baseRight = basePaddingRight(depth);
@@ -1029,10 +1068,31 @@ export function IdeaMap(props: IdeaMapProps) {
     applyViewport,
   ]);
 
+  // A card that is being named has to be in sight, wherever the user left the map.
+  const newCard = overview?.naming?.id;
+  useEffect(() => {
+    if (!newCard) return;
+    const show = () => {
+      const rf = flow.current;
+      const geom = readCanvasGeometry();
+      const card = positions.get(newCard);
+      const box = boxes.get(newCard);
+      if (rf && geom && card && box) void rf.setViewport(revealNode(card, box, { width: geom.visibleWidth, height: geom.ch }, rf.getViewport()));
+    };
+    const frame = requestAnimationFrame(show);
+    const settled = setTimeout(show, 360); // after the map has fitted its new size
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(settled);
+    };
+  }, [newCard, positions]);
+
   // Free-form editing.
 
   /** Every edit fixes the places of all shown ideas, so what the user sees is what stays. */
-  const pinned = (c: IdeaCanvas): IdeaCanvas => ({ ...c, positions: { ...roundAll(placed), ...c.positions } });
+  const namingId = overview?.naming?.id;
+  const savedPlaces = () => new Map([...placed].filter(([id]) => id !== namingId));
+  const pinned = (c: IdeaCanvas): IdeaCanvas => ({ ...c, positions: { ...roundAll(savedPlaces()), ...c.positions } });
   /** An existing connection returns the same canvas, so nothing is saved and no undo step is added. */
   const connected = (c: IdeaCanvas, from: string, to: string): IdeaCanvas =>
     c.connections.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from))
@@ -1042,7 +1102,7 @@ export function IdeaMap(props: IdeaMapProps) {
     const to = roundAll(targets);
     edit((c) => {
       const base = pinned(c);
-      const ideaMoves = Object.fromEntries(Object.entries(to).filter(([id]) => boxes.has(id)));
+      const ideaMoves = Object.fromEntries(Object.entries(to).filter(([id]) => boxes.has(id) && id !== namingId));
       return { ...base, positions: { ...base.positions, ...ideaMoves }, notes: base.notes.map((n) => ({ ...n, ...to[n.id] })) };
     });
   };
