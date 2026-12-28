@@ -14,7 +14,7 @@ A linked idea thread owns one idea on the map. If you are linked, discuss that i
 Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
 
 - Before starting, check that the brief fits your Idea. If it does not, tell Main in one message and do not start.
-- Send Main one report through `SKILL.md` section 4 when the whole brief is finished, or as soon as it is blocked. If a worker does part of it, report after its result arrives and you have checked it.
+- Send Main one report through `SKILL.md` section 4 for each brief, or for a PR outcome that Main asks for. If two requests cover the same result, report it once. If a merge is expected, send it after you verify that the PR is merged. A clean review alone is not a merge. Otherwise send it when the whole request is finished. If you are blocked and need help, report that at once instead. If a worker does part of it, report after its result arrives and you have checked it.
 - Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
 - Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
 - If the user takes over the task in this chat, follow them. Report the outcome to Main once.
@@ -47,6 +47,8 @@ In enrolled local mode, check `status` with the original job key. A structured `
 Use the same helper with compact JSON containing exactly `op` set to `answer`, the original `key`, the returned `fingerprint` and the listed positive integer `choice`. Never answer from a pane status or screen text. If a blocked worker has no structured decision, retain the user alert. Stop and reconcile a missing or unknown acknowledgment. A changed request or user response supersedes the choice. Never send terminal keys.
 
 ### Agent Manager PR review
+
+For implementation checks, follow “Choosing tests during implementation” in the repository’s `AGENT_README.md`.
 
 Keep one PR per problem area. Put issues that touch the same code in one PR. Before opening a PR, check the open PRs, including drafts. If one already covers that area, add the follow-up there instead of opening another. If a different Idea owns it, ask the user where the follow-up belongs.
 
