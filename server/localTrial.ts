@@ -23,7 +23,7 @@ import { localIdeaService } from "./localIdeaService.ts";
 import { localReviewService } from "./localReviewService.ts";
 import { mainException } from "./mainExceptions.ts";
 import { finishedReview, trialReview } from "./trialReview.ts";
-import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+import { isReviewProject, sameProject } from "./reviewProject.ts";
 
 export function desktopCommands(context:()=>ActionContext, connect=withIdeaResultOwner) {
   const inbox=desktopInbox(context);
@@ -83,14 +83,14 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const pin = db.prepare("SELECT store,project FROM local_trial WHERE workstream=? AND instance=? AND generation=?");
   const receipt = pin.get(ws,m.instance,m.generation);
   if (!receipt || receipt.store !== trialStoreIdentity(path, receipt.store) ||
-      receipt.project !== registry.getWorkstream(ws)?.name) throw Error("Invalid local trial receipt");
-  const writer = receipt.project === PR_REVIEW_WORKSTREAM ? trialReview(m,"verify") : null;
-  if (receipt.project === PR_REVIEW_WORKSTREAM && !writer) throw Error("Missing review binding");
+      !sameProject(receipt.project, registry.getWorkstream(ws)?.name)) throw Error("Invalid local trial receipt");
+  const writer = isReviewProject(receipt.project) ? trialReview(m,"verify") : null;
+  if (isReviewProject(receipt.project) && !writer) throw Error("Missing review binding");
   const enabledLocal = (id:string) => {
     try {
       const current = pin.get(ws,m.instance,m.generation);
       return base.enabledLocal(id) && current?.store === receipt.store &&
-        current?.project === receipt.project && receipt.project === registry.getWorkstream(ws)?.name &&
+        current?.project === receipt.project && sameProject(receipt.project, registry.getWorkstream(ws)?.name) &&
         trialStoreIdentity(path, receipt.store) === receipt.store;
     } catch { return false; }
   };
@@ -145,7 +145,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   });
   review = writer && localReviewService(writer,{...io,runtime,service,main});
   const merge=writer && mergeQueue(writer,{
-    current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
+    current:()=>service.admit(ws) && isReviewProject(io.context().registry.getWorkstream(ws)?.name),
     lookup:idea=>service.owners.byIdea(idea),inbox:desktopInbox(io.context),issue:io.issue,
     main:()=>{
       const chat=mains.get(ws)!();
@@ -187,7 +187,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       }
     },
     async publish(name:string,label?:string|null) {
-      if (!review || name !== PR_REVIEW_WORKSTREAM) return false;
+      if (!review || !isReviewProject(name)) return false;
       if (label?.startsWith("review-pr-")) await reconcile("worker");
       return true;
     },

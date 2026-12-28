@@ -48,7 +48,7 @@ def summarize(values):
 
 
 def report(db, since, until):
-    streams = db.execute("SELECT id FROM workstreams WHERE name = 'Agent Manager'").fetchall()
+    streams = db.execute("SELECT id FROM workstreams WHERE name IN ('Agent Manager', 'Project Atlas')").fetchall()
     if len(streams) != 1:
         raise ValueError("A unique Agent Manager workstream is required")
     assignments = db.execute("""
