@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 676" width="640" height="676" role="img" aria-labelledby="t d">
-<title id="t">Agent Manager architecture map</title>
+<title id="t">Project Atlas architecture map</title>
 <desc id="d">You talk with Main. When you ask, Main passes a task to an Idea chat. That chat asks the server for a worker, the server starts it, and the result returns to the same chat. The chat posts findings on the Idea map. Main and Idea chats can suggest ideas there, and you accept or reject them. A home hub is optional.</desc>
 <style>
 .bg{fill:#fff8f5}.box{fill:#fff;stroke:#8c7771;stroke-width:1.4}.srv{fill:#cde7e8;stroke:#0d7680;stroke-width:1.6}
@@ -37,7 +37,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.
 <path class="e" d="M80,340V411"/><circle class="n" cx="100" cy="376" r="10"/><text class="nt" x="100" y="380.5">3</text><text class="l" x="117" y="381">asks for a worker</text>
 <path class="e" d="M262,412V341"/><circle class="n" cx="282" cy="376" r="10"/><text class="nt" x="282" y="380.5">5</text><text class="l" x="299" y="381">result returns to the chat that asked</text>
 
-<rect class="srv" x="24" y="412" width="592" height="76" rx="10"/><text class="t" x="42" y="442">Agent Manager server</text><text class="s" x="42" y="466">checks the request, picks a provider, delivers each result once</text>
+<rect class="srv" x="24" y="412" width="592" height="76" rx="10"/><text class="t" x="42" y="442">Project Atlas server</text><text class="s" x="42" y="466">checks the request, picks a provider, delivers each result once</text>
 
 <path class="e" d="M80,488V553"/><circle class="n" cx="100" cy="521" r="10"/><text class="nt" x="100" y="525.5">4</text><text class="l" x="117" y="526">starts</text>
 <path class="e" d="M262,554V489"/><text class="l" x="274" y="526">final reply</text>

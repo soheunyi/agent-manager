@@ -60,6 +60,11 @@ describe("the architecture docs", () => {
     expect(all(page, /href="#([^"]+)"/g).filter((id) => !page.includes(`id="${id}"`))).toEqual([]);
   });
 
+  it("use the current name of the repository and its site", () => {
+    const links = all([readme, summary, page].join("\n"), /(?:github\.com\/soheunyi|soheunyi\.github\.io)\/([\w-]+)/g);
+    expect(new Set(links)).toEqual(new Set(["project-atlas"]));
+  });
+
   it("give every flow button its steps and at least one arrow", () => {
     const buttons = all(page, /<button type="button" data-f="([^"]+)"/g);
     expect(all(page, /<section class="flow" id="s-([^"]+)"/g).sort()).toEqual([...buttons].sort());
@@ -72,8 +77,8 @@ describe("the architecture docs", () => {
   });
 
   it("state the worker limit that the server uses", () => {
-    expect(page).toContain(`up to ${DEFAULT_DISPATCH_CAP} per workstream`);
-    expect(page).toContain(`At most ${DEFAULT_DISPATCH_CAP} workers per workstream`);
-    expect(summary).toContain(`at most ${DEFAULT_DISPATCH_CAP} workers per workstream`);
+    expect(page).toContain(`up to ${DEFAULT_DISPATCH_CAP} per project`);
+    expect(page).toContain(`At most ${DEFAULT_DISPATCH_CAP} workers per project`);
+    expect(summary).toContain(`at most ${DEFAULT_DISPATCH_CAP} workers per project`);
   });
 });
