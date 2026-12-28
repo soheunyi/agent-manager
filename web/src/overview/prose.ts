@@ -113,9 +113,12 @@ export function parseBlocks(source: string): Block[] {
 // A target may hold spaces and one level of brackets, as in "/work/run (2)/main.pdf".
 const LINK = /!?\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\((<[^<>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)/;
 const URL_TEXT = /https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
+// Agents write what stands in a message, so another app is only opened by name, and here only to show something.
+const ZOTERO = /^zotero:\/\/(?:open-pdf|open|select)\/[^\s<>"]+$/i;
+const ZOTERO_TEXT = /zotero:\/\/(?:open-pdf|open|select)\/[^\s<>)\]"]*[^\s<>)\].,;:!?'"]/;
 const FILE_URL_TEXT = /file:\/\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
 const INLINE = new RegExp(
-  `(\`+)([^\`]|[^\`][\\s\\S]*?[^\`])\\1(?!\`)|${LINK.source}|(${URL_TEXT.source}|${FILE_URL_TEXT.source})` +
+  `(\`+)([^\`]|[^\`][\\s\\S]*?[^\`])\\1(?!\`)|${LINK.source}|(${URL_TEXT.source}|${ZOTERO_TEXT.source}|${FILE_URL_TEXT.source})` +
   String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])|:codex-annotation\{[^{}\n]*\}|${MATH_WORD}`, "g");
 
 const decoded = (path: string): string => {
@@ -161,7 +164,7 @@ function fileLink(target: string, label: string): Inline | null {
 
 function linkOf(label: string, inside: string): Inline | null {
   const target = inside.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, "").replace(/^<(.*)>$/, "$1").trim();
-  if (/^https?:\/\/[^\s]+$/i.test(target)) return { kind: "link", href: target, children: label ? parseInline(label) : [{ kind: "text", text: target }] };
+  if (/^https?:\/\/[^\s]+$/i.test(target) || ZOTERO.test(target)) return { kind: "link", href: target, children: label ? parseInline(label) : [{ kind: "text", text: target }] };
   return fileLink(target, label);
 }
 

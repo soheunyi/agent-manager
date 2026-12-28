@@ -90,7 +90,10 @@ function inline(parts: Inline[], by: string | null): ReactNode[] {
       case "code": return <code key={i}>{part.text}</code>;
       case "strong": return <strong key={i}>{inline(part.children, by)}</strong>;
       case "em": return <em key={i}>{inline(part.children, by)}</em>;
-      case "link": return <a key={i} href={part.href} target="_blank" rel="noreferrer noopener">{inline(part.children, by)}</a>;
+      case "link": return /^http/i.test(part.href)
+        ? <a key={i} href={part.href} target="_blank" rel="noreferrer noopener">{inline(part.children, by)}</a>
+        // Another app opens this one. A new tab would stay behind empty.
+        : <a key={i} href={part.href} rel="noreferrer">{inline(part.children, by)}</a>;
       case "file": return <FileLink key={i} path={part.path} line={part.line} by={by}>{inline(part.children, by)}</FileLink>;
     }
   });
