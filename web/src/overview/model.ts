@@ -59,17 +59,42 @@ export function clock(at: number, now: number): string {
 const KIND_NAME: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity", "agy-cli": "Antigravity" };
 export const kindName = (a: Pick<AgentView, "kind">): string => KIND_NAME[a.kind.toLowerCase()] ?? a.kind;
 
-/** Antigravity writes "running" at the start of a turn. After a crash nothing takes it back. */
-const AGY_RUN = 10 * MIN;
+/** An app that is closed or crashes leaves its turn open for good. After this long without a sign, nobody can tell. */
+const QUIET = 10 * MIN;
+/** A helper writes all the time while it works. */
+const HELPER_QUIET = 2 * MIN;
+
+/** The turn that a Claude or Codex chat has open, if its records are read and it is not a day old. */
+function openTurn(a: AgentView, world: World) {
+  const turn = a.stopped || a.source === "herdr" ? undefined : world.triage?.byAgentKey[a.key]?.turn;
+  return turn && turn.state !== "closed" && world.now - turn.at < DAY ? turn : undefined;
+}
+
+/** Whether a chat waits for an answer, and not for permission. */
+export const asksUser = (a: AgentView, world: World): boolean => openTurn(a, world)?.state === "asking";
+
+/** A helper that still writes after the chat's own last record keeps the chat at work. */
+function helperWorks(a: AgentView, world: World): boolean {
+  const last = world.triage?.byAgentKey[a.key]?.turn?.at;
+  return last !== undefined && world.agents.some((h) =>
+    h.parentKey === a.key && (h.source === "claude-subagent" || h.parentSource === "codex-spawn") && !h.stopped && h.status !== "done" &&
+    h.lastActivityAt !== null && h.lastActivityAt > last + MIN && world.now - h.lastActivityAt < HELPER_QUIET);
+}
 
 export function agentGlyph(a: AgentView, world: World): Glyph {
   // Antigravity keeps the state of a run, but not whether the user has read the reply.
   if (a.source === "agy-app" && !a.stopped) {
     if (a.status === "blocked") return "need";
-    if (a.status === "working") return a.lastActivityAt !== null && world.now - a.lastActivityAt < AGY_RUN ? "work" : "unsure";
+    if (a.status === "working") return a.lastActivityAt !== null && world.now - a.lastActivityAt < QUIET ? "work" : "unsure";
     return a.status === "unknown" ? "unsure" : "seen";
   }
   const { status } = resolveAgentDot(a, world.triage, world.workstreams, world.now);
+  const turn = openTurn(a, world);
+  if (status !== "blocked" && !a.stopped) {
+    if (turn?.state === "asking") return "need";
+    if ((turn && world.now - turn.at < QUIET) || helperWorks(a, world)) return "work";
+    if (turn) return "unsure";
+  }
   return status === "blocked" ? "need" : status === "working" ? "work" : status === "done" ? "reply" : status === "unknown" ? "unsure" : "seen";
 }
 
@@ -85,7 +110,7 @@ function ideaOf(a: AgentView, world: World): IdeaView | null {
 }
 
 export type Need =
-  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null }
+  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean }
   | { kind: "idea"; id: string; at: number | null; idea: IdeaView }
   | { kind: "held"; id: string; at: number; held: PeerHeldSummaryView };
 
@@ -93,7 +118,7 @@ export type Need =
 export function needsOf(ws: WorkstreamView, world: World): Need[] {
   const agents = crew(ws, world)
     .filter((a) => agentGlyph(a, world) === "need")
-    .map((agent): Need => ({ kind: "agent", id: `agent:${agent.key}`, at: agent.lastActivityAt, agent, idea: ideaOf(agent, world) }));
+    .map((agent): Need => ({ kind: "agent", id: `agent:${agent.key}`, at: agent.lastActivityAt, agent, idea: ideaOf(agent, world), ...(asksUser(agent, world) ? { asks: true } : {}) }));
   return [...agents, ...decisions(ws.id, world.ideas, world.held)];
 }
 
@@ -150,9 +175,10 @@ function stateText(a: AgentView, glyph: Glyph, now: number): string {
 /** What a chat is doing, for the line beside its name. */
 export function chatState(a: AgentView, world: World): string {
   const glyph = agentGlyph(a, world);
-  const what = glyph === "need" ? "waiting for permission"
+  const what = glyph === "need" ? (asksUser(a, world) ? "waiting for your answer" : "waiting for permission")
     : glyph === "work" ? "working"
     : glyph === "reply" ? "new reply"
+    : glyph === "unsure" ? "no sign of its state"
     : a.lastActivityAt ? `seen ${since(world.now - a.lastActivityAt)}` : "";
   return what ? `${kindName(a)}, ${what}` : kindName(a);
 }

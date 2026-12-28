@@ -948,6 +948,8 @@ export interface SessionAttentionView {
   unseenAssistant?: boolean;
   /** True for a working Herdr pane or a fresh, unanswered transcript prompt. */
   turnInProgress?: boolean;
+  /** Where the latest turn stands by the app's own records, and when the last one came. Absent when they do not say. */
+  turn?: { state: "open" | "asking" | "closed"; at: number };
 }
 
 export interface AttentionTriageSnapshot {
