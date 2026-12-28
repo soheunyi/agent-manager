@@ -1531,16 +1531,21 @@ export class Registry {
     }
   }
 
-  /** Adds a top-level thread. A thread is in at most one workstream, so this moves it from another one. */
-  addThread(workstreamId: string, agentId: string, now = Date.now()): void {
-    if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
-    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+  /** Throws when this agent cannot join a workstream as Main or as the chat of an Idea. */
+  private checkThread(agentId: string): void {
     if (this.db.prepare("select id from workstreams where coordinator_id = ?").get(agentId)) {
       throw new RegistryError(409, "a coordinator cannot be Main or an idea's thread");
     }
     if (this.db.prepare("select 1 from dispatch_workers where agent_id = ? and closed_at is null").get(agentId)) {
       throw new RegistryError(409, "a dispatched worker cannot be Main or an idea's thread");
     }
+  }
+
+  /** Adds a top-level thread. A thread is in at most one workstream, so this moves it from another one. */
+  addThread(workstreamId: string, agentId: string, now = Date.now()): void {
+    if (!this.getWorkstream(workstreamId)) throw new RegistryError(404, "unknown workstream");
+    if (!this.get(agentId)) throw new RegistryError(404, "unknown agent");
+    this.checkThread(agentId);
     const before = this.workstreamOf(agentId);
     if (before === workstreamId) return;
     if (before) this.removeThread(before, agentId);
@@ -1791,6 +1796,8 @@ export class Registry {
     if (other !== null && other !== ws) {
       throw new RegistryError(409, `this thread belongs to the workstream "${this.getWorkstream(other)?.name ?? other}"; remove it there first`);
     }
+    // It would join the workstream. Refused here, before the link takes the place of the chat that the Idea has.
+    if (other === null) this.checkThread(agentId);
     return ws;
   }
 
