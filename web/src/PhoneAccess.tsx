@@ -130,7 +130,7 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
         </div>
 
         <p className="phone-sub">
-          Agent Manager keeps its desktop control API strictly on <code>127.0.0.1</code>. Phone access uses a separate
+          Project Atlas keeps its desktop control API strictly on <code>127.0.0.1</code>. Phone access uses a separate
           read-only listener behind private Tailscale Serve with independent revocable credentials.
         </p>
 
@@ -260,7 +260,7 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
         </div>
         <div className="phone-meta-grid">
           <span>
-            <strong>Workstreams:</strong> {preview.summary.workstreamCount}
+            <strong>Projects:</strong> {preview.summary.workstreamCount}
           </span>
           <span>
             <strong>Pending approvals:</strong> {preview.summary.pendingApprovals}

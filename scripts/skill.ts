@@ -6,8 +6,8 @@
 // Claude Code and Codex: a symlink to the skill folder in this repo, so edits reach them at once.
 // Antigravity: `agy plugin install <repo>/plugin`, which copies the plugin. Run install again after
 // editing the skill. Running install twice changes nothing else.
-// The skill is installed as project-atlas and, under its earlier name, as agent-manager. The earlier name
-// must stay: running chats use it, and the role guides and tools live there, at paths the server verifies.
+// The skill is project-atlas. The agent-manager link must stay beside it: that folder has no SKILL.md, so no app
+// lists it, but it holds the role guides and the tools, at paths the server verifies.
 // Only links that point into this repo are replaced or removed; a real folder at a target is left alone.
 //
 // Install also adds a UserPromptSubmit hook (scripts/inbox-hook.ts) to ~/.claude/settings.json and
@@ -29,7 +29,7 @@ export const PLUGIN_DIR = path.join(REPO, "plugin");
 export const SKILL_DIR = path.join(PLUGIN_DIR, "skills", "agent-manager");
 /** The internal name. Tool paths, the Antigravity plugin and its hooks depend on it. */
 const NAME = "agent-manager";
-/** The name that users and new chats see. */
+/** The name of the skill, which users and chats see. */
 const PUBLIC_NAME = "project-atlas";
 
 export interface LinkTarget {
@@ -291,7 +291,7 @@ function main(cmd: string | undefined): void {
       if (cmd === "install" && needs && !isOurLink(needs, REPO)) lines.push(`${label}: skipped: ${needs} is not our link`);
       else if (cmd === "install") lines.push(`${label}: ${ensureLink(link, source)} ${link}`);
       else if (cmd === "uninstall") lines.push(`${label}: ${removeLink(link)} ${link}`);
-      else lines.push(`${label}: ${isOurLink(link, REPO) && fs.existsSync(link) ? "installed" : "not installed"} ${link}`);
+      else lines.push(`${label}: ${[link, needs ?? link].every((l) => isOurLink(l, REPO) && fs.existsSync(l)) ? "installed" : "not installed"} ${link}`);
     }
   }
   for (const t of hookTargets()) {

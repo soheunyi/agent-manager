@@ -1,4 +1,4 @@
-// The skill has a public name (project-atlas) and its earlier name (agent-manager). Both must work.
+// The skill is project-atlas. The folder of its earlier name, agent-manager, holds only the guides and tools.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -40,14 +40,14 @@ function parts(name: string): { name: string | undefined; body: string } {
   return { name: /^name:\s*(\S+)$/m.exec(match[1]!)?.[1], body: match[2]! };
 }
 
-describe("the two skill names", () => {
-  it("have their own header and the same instructions", () => {
-    const now = parts("project-atlas"), earlier = parts("agent-manager");
-    expect([now.name, earlier.name]).toEqual(["project-atlas", "agent-manager"]);
-    expect(now.body).toBe(earlier.body);
+describe("the skill", () => {
+  it("is the only one that an app can list besides relay", () => {
+    const listed = fs.readdirSync(skills).filter((name) => fs.existsSync(path.join(skills, name, "SKILL.md"))).sort();
+    expect(listed).toEqual(["project-atlas", "relay"]);
+    expect(parts("project-atlas").name).toBe("project-atlas");
   });
 
-  it("point at guides and tools that exist in the agent-manager folder", () => {
+  it("points at guides and tools that exist in the agent-manager folder", () => {
     const { body } = parts("project-atlas");
     for (const file of ["main.md", "idea.md", "worker.md", "review-pause.md", "pr_review.py"]) {
       expect(body).toContain(file);
@@ -58,8 +58,8 @@ describe("the two skill names", () => {
   });
 });
 
-describe("installing under both names", () => {
-  it("adds the new name to an earlier install without touching its link or hooks", () => {
+describe("installing the skill beside its tools", () => {
+  it("adds the skill to an earlier install without touching its link or hooks", () => {
     const dir = home();
     run(dir, "install");
     for (const app of [".claude", ".agents"]) fs.unlinkSync(link(dir, app, "project-atlas"));
@@ -90,7 +90,7 @@ describe("installing under both names", () => {
     expect(names(dir, ".agents")).toEqual([]);
   });
 
-  it("keeps a user's own project-atlas folder and still installs the earlier name", () => {
+  it("keeps a user's own project-atlas folder and still installs the tools", () => {
     const dir = home();
     const own = link(dir, ".claude", "project-atlas");
     fs.mkdirSync(own);
@@ -100,10 +100,11 @@ describe("installing under both names", () => {
     expect(fs.readFileSync(path.join(own, "SKILL.md"), "utf8")).toBe("mine");
   });
 
-  it("does not add the new name when the tools folder belongs to someone else", () => {
+  it("does not add the skill when the tools folder belongs to someone else", () => {
     const dir = home();
     fs.mkdirSync(link(dir, ".agents", "agent-manager"));
     expect(run(dir, "install")).toContain("Codex project-atlas: skipped:");
+    expect(run(dir, "status")).toContain("Codex project-atlas: not installed");
     expect(names(dir, ".agents")).toEqual(["agent-manager", "relay"]);
   });
 });

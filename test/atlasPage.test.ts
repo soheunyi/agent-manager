@@ -580,7 +580,7 @@ describe("the page's copy of a research project", () => {
       store.addNote(note("new", ""));
       return next;
     });
-    expect(during).toMatchObject({ ok: false, text: expect.stringContaining("still shows the project before") });
+    expect(during).toMatchObject({ ok: false, text: expect.stringContaining("still shows the folder before") });
     expect(store.get()).toMatchObject({ root: "/work/a", saving: "moved" });
     store.finish("new", "");
 
@@ -594,7 +594,7 @@ describe("the page's copy of a research project", () => {
     at.fail = 0;
     const damaged = { state: "unavailable" as const, root: "/work/b", reason: "not a map" };
     await other.save();
-    expect(await switchProject(other, "/work/b", async () => damaged)).toEqual({ ok: false, text: "Connected, but the research map cannot be read: not a map" });
+    expect(await switchProject(other, "/work/b", async () => damaged)).toEqual({ ok: false, text: "Connected, but the notes cannot be read: not a map" });
   });
 
   it("takes the other version once for two clicks", async () => {

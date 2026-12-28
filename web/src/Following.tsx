@@ -160,7 +160,7 @@ function CreateWorkstreamForm({ create, main, close }: {
       if (await create(name.trim(), main)) close();
       else setSaving(false);
     }}>
-      <input autoFocus aria-label="Workstream name" placeholder="Workstream name" maxLength={80}
+      <input autoFocus aria-label="Project name" placeholder="Project name" maxLength={80}
         value={name} onChange={event => setName(event.target.value)} disabled={saving} />
       <button className="primary" type="submit" disabled={!name.trim() || saving}>Create</button>
       <button className="link" type="button" disabled={saving} onClick={close}>Cancel</button>
@@ -175,7 +175,7 @@ function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; w
   return (
     <select
       className="ws-pick"
-      aria-label="Add to workstream"
+      aria-label="Add to project"
       value=""
       onChange={(e) => {
         const v = e.target.value;
@@ -183,13 +183,13 @@ function WorkstreamPicker({ agent, workstreams, actions }: { agent: AgentView; w
         else if (v) actions.addThread(v, agent);
       }}
     >
-      <option value="">Add to workstream…</option>
+      <option value="">Add to project…</option>
       {workstreams.map((w) => (
         <option key={w.id} value={w.id}>
           {w.name}
         </option>
       ))}
-      <option value="__new">New workstream…</option>
+      <option value="__new">New project…</option>
     </select>
   );
 }
@@ -353,12 +353,12 @@ export function WorkstreamCard(
                 setRenaming(false);
               }}
             >
-              <input autoFocus value={name} maxLength={80} aria-label="Workstream name" onChange={(e) => setName(e.target.value)} />
+              <input autoFocus value={name} maxLength={80} aria-label="Project name" onChange={(e) => setName(e.target.value)} />
               <button type="submit" className="link">Save</button>
             </form>
           ) : (
-            <div className="name" title={`Workstream: ${ws.name}`}>
-              <span className="ws-label">Workstream</span> {ws.name}
+            <div className="name" title={`Project: ${ws.name}`}>
+              <span className="ws-label">Project</span> {ws.name}
             </div>
           )}
           <div className="sub">
@@ -375,7 +375,7 @@ export function WorkstreamCard(
             )}
             {threads.length > 1 && <span className="proj"> · {threads.length} threads</span>}
             {waiting > 0 && (
-              <span className="proj" title="Messages queued for this workstream's desktop-app threads. Each thread gets them with the next prompt you send there.">
+              <span className="proj" title="Messages queued for this project's desktop-app threads. Each thread gets them with the next prompt you send there.">
                 {" "}· {waiting} message{waiting === 1 ? "" : "s"} waiting
               </span>
             )}
@@ -405,7 +405,7 @@ export function WorkstreamCard(
             className={`todo-trigger ${showTodos ? "open" : ""}`}
             aria-expanded={showTodos}
             aria-label={`To-dos for ${ws.name}${todoSummary ? ` (${todoSummary.open} open)` : ""}`}
-            title="Open sticky-note to-do memo for this workstream"
+            title="Open sticky-note to-do memo for this project"
             onClick={(e) => {
               e.stopPropagation();
               setShowTodos((v) => !v);
@@ -473,14 +473,14 @@ export function WorkstreamCard(
                   // Deleting a workstream cannot be undone: ask first, naming what goes with it.
                   const ideas = props.ideas.filter((i) => i.workstreamId === ws.id).length;
                   const ok = window.confirm(
-                    `Delete the workstream "${ws.name}"?\n\n` +
+                    `Delete the project "${ws.name}"?\n\n` +
                       `Its idea map (${ideas} idea${ideas === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
                       `Its ${ws.threadIds.length} thread${ws.threadIds.length === 1 ? "" : "s"} stay${ws.threadIds.length === 1 ? "s" : ""} and move${ws.threadIds.length === 1 ? "s" : ""} to "Not linked"; no agent is stopped. This cannot be undone.`,
                   );
                   if (ok) actions.remove(ws.id);
                 }}
               >
-                Delete workstream
+                Delete project
               </button>
             </span>
           </div>
@@ -579,7 +579,7 @@ export function Following(props: FollowingProps) {
         {creating ? (
           <CreateWorkstreamForm create={actions.create} main={null} close={() => setCreating(false)} />
         ) : (
-          <button className="primary" type="button" onClick={() => setCreating(true)}>New workstream</button>
+          <button className="primary" type="button" onClick={() => setCreating(true)}>New project</button>
         )}
         <label className="toggle">
           <input
@@ -606,15 +606,15 @@ export function Following(props: FollowingProps) {
       ))}
       {workstreams.length === 0 && (
         <p className="notice">
-          No workstreams yet. Create one above, then attach a chat as Main.
+          No projects yet. Create one above, then attach a chat as Main.
         </p>
       )}
       {workstreams.length > 0 && shownWorkstreams.length === 0 && query && (
-        <p className="empty">No workstream matches “{query}”.</p>
+        <p className="empty">No project matches “{query}”.</p>
       )}
       {unavailableRows.length > 0 && (
         <section className="suggest">
-          <h3>Workstream threads not found now</h3>
+          <h3>Project threads not found now</h3>
           <ul>
             {unavailableRows.map((a) => (
               <li key={a.id}>
@@ -625,7 +625,7 @@ export function Following(props: FollowingProps) {
                 </span>
                 {a.ws && (
                   <button type="button" className="follow" onClick={() => actions.removeThread(a.ws!.id, a)}>
-                    Remove from workstream
+                    Remove from project
                   </button>
                 )}
               </li>
@@ -635,12 +635,12 @@ export function Following(props: FollowingProps) {
       )}
       {missing > 0 && unavailable.length === 0 && (
         <p className="empty small">
-          {missing} workstream thread{missing === 1 ? " is" : "s are"} not found now.
+          {missing} project thread{missing === 1 ? " is" : "s are"} not found now.
         </p>
       )}
       {suggested.length > 0 && (
         <section className="suggest">
-          <h3>Threads in no workstream (user-interface role)</h3>
+          <h3>Threads in no project (user-interface role)</h3>
           <ul>
             {suggested.map((a) => {
               const node = findNode(forest, a.key);

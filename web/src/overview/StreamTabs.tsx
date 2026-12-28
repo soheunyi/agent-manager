@@ -51,7 +51,7 @@ export function StreamTabs({ rows, currentId, width, onStream, onCreate, onOrder
     <div className="ov-tab-form" ref={pop}><NameForm label={label} initial={initial} action={action} onSave={save} onClose={() => setForm(null)} /></div>
   );
   return (
-    <nav className="ov-streams" aria-label="Workstreams">
+    <nav className="ov-streams" aria-label="Projects">
       {shown.map((r) => {
         const open = r.id === currentId;
         return (
@@ -78,18 +78,18 @@ export function StreamTabs({ rows, currentId, width, onStream, onCreate, onOrder
               <span className="ov-stream-text"><strong>{r.name}</strong><small>{r.note}</small></span>
             </button>
             {open && <MenuButton icon="more" label={`Edit ${r.name}`} groups={menu(() => setForm("rename"))} />}
-            {open && form === "rename" && name("Workstream name", r.name, "Rename", onRename)}
+            {open && form === "rename" && name("Project name", r.name, "Rename", onRename)}
           </div>
         );
       })}
       {more.length > 0 && (
-        <MenuButton icon="swap" label="More workstreams" text={`${more.length} more`} mark={<GlyphMark glyph={more.find((r) => r.mark === "need") ? "need" : more.find((r) => r.mark === "new") ? "new" : null} />}
+        <MenuButton icon="swap" label="More projects" text={`${more.length} more`} mark={<GlyphMark glyph={more.find((r) => r.mark === "need") ? "need" : more.find((r) => r.mark === "new") ? "new" : null} />}
           groups={[more.map((r) => ({ key: r.id, label: r.name, lead: <GlyphMark glyph={r.mark} />, note: r.note, onSelect: () => onStream(r.id) }))]} />
       )}
       <div className="ov-streams-end">
-        <button type="button" className="ov-tool" aria-label="Jump to a workstream or Idea" title="Jump to a workstream or Idea" onClick={onJump}><Icon name="search" /><kbd>{JUMP_KEYS}</kbd></button>
-        {onCreate && <IconButton icon="plus" label="New workstream" onClick={() => setForm("create")} />}
-        {form === "create" && onCreate && name("Workstream name", "", "Create", onCreate)}
+        <button type="button" className="ov-tool" aria-label="Jump to a project or Idea" title="Jump to a project or Idea" onClick={onJump}><Icon name="search" /><kbd>{JUMP_KEYS}</kbd></button>
+        {onCreate && <IconButton icon="plus" label="New project" onClick={() => setForm("create")} />}
+        {form === "create" && onCreate && name("Project name", "", "Create", onCreate)}
       </div>
     </nav>
   );

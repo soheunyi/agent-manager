@@ -142,7 +142,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
               )}
               {own.records.length > 0 && <RecordList all={own.records} found={records} level={level} onLevel={setLevel} now={now} onOpen={openRecord} />}
               {sources.length > 0 && <section><h3>Sources on the map</h3><ul>{sources.map(sourceRow)}</ul></section>}
-              {own.records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This project has no records yet, and no note names a file."}</p>}
+              {own.records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This folder has no records yet, and no note names a file."}</p>}
               {!of && research.skipped.length > 0 && <p className="ov-quiet">Could not be read: {research.skipped.join(", ")}.</p>}
             </>
           )}

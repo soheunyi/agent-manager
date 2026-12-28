@@ -171,7 +171,7 @@ function RemoteHostCard({
 
       {host.workstreamIds.length > 0 && (
         <div className="remote-host-workstreams">
-          <span className="remote-meta">workstreams:</span>
+          <span className="remote-meta">projects:</span>
           {host.workstreamIds.map((wsId) => (
             <span key={wsId} className="remote-badge rh-muted">
               {workstreamName(wsId, workstreams)}

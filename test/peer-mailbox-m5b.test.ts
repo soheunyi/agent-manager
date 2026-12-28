@@ -566,7 +566,7 @@ describe("M5b noReply terminal disposition & inbox pickup formatting", () => {
     });
     const legacyRows = f.reg.inbox(f.id(f.agents.main1));
     const legacyFormatted = formatInboxPickup(legacyRows, f.makeCtx().agents, f.reg.peerMailbox);
-    expect(legacyFormatted.text).toMatch(/^\[Agent Manager\] 1 message \(reply: agent-manager skill, send to the ref\)\n- from /);
+    expect(legacyFormatted.text).toMatch(/^\[Agent Manager\] 1 message \(reply: project-atlas skill, send to the ref\)\n- from /);
     expect(legacyFormatted.text).not.toContain("Peer FYI");
   });
 });

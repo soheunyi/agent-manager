@@ -5,7 +5,7 @@ description: Hand off a Project Atlas coding task between the laptop and home Ma
 
 # Relay one task
 
-Use Project Atlas for ownership and Codex for the receiving conversation. Read the installed `project-atlas` skill (earlier `agent-manager`) and follow its role and routing rules. A helper must act within the current user's authority. Do not grant a destination the sender's credentials or broader permissions.
+Use Project Atlas for ownership and Codex for the receiving conversation. Read the installed `project-atlas` skill and follow its role and routing rules. A helper must act within the current user's authority. Do not grant a destination the sender's credentials or broader permissions.
 
 ## Choose the scope
 

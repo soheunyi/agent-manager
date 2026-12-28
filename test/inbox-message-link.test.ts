@@ -124,14 +124,14 @@ describe("inbox notice link", () => {
   // These run in order: the origin is module state, set once the server listens.
   it("leaves the link out until the server knows its origin", async () => {
     const { send } = await fakeSession();
-    expect(await send(5)).toBe("[Agent Manager] Inbox message #5 is waiting. See the agent-manager skill.");
+    expect(await send(5)).toBe("[Agent Manager] Inbox message #5 is waiting. See the project-atlas skill.");
   });
 
   it("links to the message on the startup link's origin and keeps the text the confirmation looks for", async () => {
     setMessageViewOrigin("http://127.0.0.1:50510");
     const { send } = await fakeSession();
     const text = await send(958);
-    expect(text).toBe("[Agent Manager] Inbox message #958 is waiting. See the agent-manager skill. View: http://127.0.0.1:50510/?message=958");
+    expect(text).toBe("[Agent Manager] Inbox message #958 is waiting. See the project-atlas skill. View: http://127.0.0.1:50510/?message=958");
     expect(text).toContain("Inbox message #958 is waiting");
   });
 });
