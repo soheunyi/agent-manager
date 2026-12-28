@@ -12,9 +12,21 @@ export interface MessageLog {
   messages: MessageView[];
 }
 
+export interface MessageState {
+  logs: MessageLog[] | null;
+  /** Whose messages `logs` are, also when they could not be loaded. After a change of agents it lags until the first answer. */
+  of: string;
+  failed: boolean;
+}
+
+/** After a failure the messages last loaded stay, but never those of other agents. */
+export function afterLoad(prev: MessageState, key: string, logs: MessageLog[], failed: boolean): MessageState {
+  return { logs: !failed ? logs : prev.of === key ? prev.logs : null, of: key, failed };
+}
+
 /** The latest messages to these agents. The snapshot does not carry them, so they are read again now and then, and when `version` changes. */
-export function useMessages(agentIds: readonly string[], version = ""): { logs: MessageLog[] | null; failed: boolean; reload: () => void } {
-  const [state, setState] = useState<{ logs: MessageLog[] | null; failed: boolean }>({ logs: null, failed: false });
+export function useMessages(agentIds: readonly string[], version = ""): MessageState & { reload: () => void } {
+  const [state, setState] = useState<MessageState>({ logs: null, of: "", failed: false });
   const [turn, setTurn] = useState(0);
   const key = agentIds.join(" ");
   const watch = (state.logs ?? []).some((l) => l.messages.some((m) =>
@@ -27,7 +39,7 @@ export function useMessages(agentIds: readonly string[], version = ""): { logs: 
       if (!current) return;
       const logs = results.flatMap((r, i) => (r.status === "fulfilled" ? [{ to: ids[i]!, messages: r.value }] : []));
       const failed = ids.length > 0 && logs.length === 0;
-      setState((prev) => ({ logs: failed ? prev.logs : logs, failed }));
+      setState((prev) => afterLoad(prev, key, logs, failed));
     };
     void load();
     const timer = setInterval(() => {
