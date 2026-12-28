@@ -168,6 +168,76 @@ describe("the page's copy of a research project", () => {
     expect(store.get()).toMatchObject({ saving: "saved", canUndo: false, map: { notes: [{ text: "theirs" }] } });
   });
 
+  // The page looks at the server every minute and on every return to its window, also while the user writes.
+  describe.each([["is changed", [note("a", "theirs")]], ["is deleted", [] as AtlasNote[]]])("a note that %s in another window while it is open here", (_name, theirs) => {
+    const open = async () => {
+      const server = serverWith([note("a", "original"), note("b")]);
+      const store = new ResearchStore("w", server.api);
+      await store.load();
+      store.set({ selected: "a", editing: "a" });
+      Object.assign(server.at.view, { revision: "r9", map: { notes: [...theirs, note("b")], edges: [] } });
+      await store.load();
+      await store.load();
+      return { ...server, store };
+    };
+
+    it("keeps both texts apart when something was typed", async () => {
+      const { api, map, store } = await open();
+      expect(store.get()).toMatchObject({ saving: "changed", editing: "a" });
+      store.finish("a", "local");
+      store.move("b", 5, 5);
+      await settled(store);
+      await store.load();
+      expect(map().notes).toEqual([...theirs, note("b")]);
+      expect(store.get()).toMatchObject({ saving: "changed", map: { notes: [{ text: "local" }, { x: 5 }] } });
+      expect(api.save).not.toHaveBeenCalled();
+      await store.takeNewer();
+      expect(store.get()).toMatchObject({ saving: "saved", map: { notes: [...theirs, note("b")] } });
+    });
+
+    it("shows the other version once it closes, when nothing was typed", async () => {
+      const { api, map, store } = await open();
+      store.finish("a", "original");
+      await vi.waitFor(() => expect(store.get()).toMatchObject({ saving: "saved", editing: null, map: { notes: [...theirs, note("b")] } }));
+      await settled(store);
+      expect(map().notes).toEqual([...theirs, note("b")]);
+      expect(api.save).not.toHaveBeenCalled();
+    });
+  });
+
+  it("takes changes to other notes in while one is being written, and saves both", async () => {
+    const { at, api, map } = serverWith([note("a", "original"), note("b")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ editing: "a" });
+    Object.assign(at.view, { revision: "r9", map: { notes: [note("a", "original", { x: 7 }), note("b", "theirs")], edges: [] } });
+    await store.load();
+    expect(store.get()).toMatchObject({ saving: "saved", editing: "a" });
+    store.finish("a", "local");
+    await settled(store);
+    expect(map().notes.map((n) => [n.text, n.x])).toEqual([["local", 7], ["theirs", 0]]);
+  });
+
+  it("finds a change made elsewhere when a save under way fails", async () => {
+    const { at, api, map } = serverWith([note("a", "original"), note("b")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ editing: "a" });
+    let answer = () => {};
+    vi.mocked(api.save).mockImplementationOnce(() => new Promise((_, reject) => (answer = () => reject(failed(503)))));
+    store.move("b", 5, 5);
+    Object.assign(at.view, { revision: "r9", map: { notes: [note("a", "theirs"), note("b")], edges: [] } });
+    await store.load();
+    expect(store.get().saving).toBe("saving");
+    answer();
+    await settled(store);
+    expect(store.get().saving).toBe("changed");
+    store.finish("a", "local");
+    await settled(store);
+    expect(map().notes[0]!.text).toBe("theirs");
+    expect(store.get()).toMatchObject({ saving: "changed", map: { notes: [{ text: "local" }, { x: 5 }] } });
+  });
+
   it("knows its own save again when only the answer was lost", async () => {
     const { at, api } = serverWith([note("a")]);
     const store = new ResearchStore("w", api);

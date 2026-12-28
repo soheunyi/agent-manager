@@ -126,12 +126,17 @@ export class ResearchStore {
   get unsaved(): boolean {
     return this.value.map !== this.saved;
   }
+  /** The user has to choose first, so nothing is written. */
+  private get held(): boolean {
+    return this.value.saving === "changed" || this.value.saving === "moved";
+  }
 
   async load(): Promise<void> {
     const turn = this.turn;
     try {
       const view = await this.api.load(this.ws);
-      if (turn === this.turn) this.take(view);
+      // While a save is under way this can be its own result, or a map it is about to be refused for. The save finds out.
+      if (turn === this.turn && !this.busy) this.take(view);
     } catch (err) {
       if (turn !== this.turn) return;
       if (statusOf(err) === 404) this.set({ state: "absent" });
@@ -160,9 +165,10 @@ export class ResearchStore {
     this.keep({ known: true, ...(other ? { view: null } : {}) });
     const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped: view.skipped, links: view.links };
     if (!other && view.revision === this.revision) return this.set(base);
-    // The words being typed belong to a note, so they also need it to be there still.
-    const orphan = editing !== null && map.notes.some((n) => n.id === editing) && !view.map.notes.some((n) => n.id === editing);
-    if (!other && (this.unsaved || orphan)) return this.set({ ...base, saving: "changed" });
+    // Words being typed are not in the map yet. Finishing them on another text of the note would write over that text.
+    const textIn = (at: AtlasMap) => at.notes.find((n) => n.id === editing)?.text;
+    const clash = editing !== null && textIn(map) !== undefined && textIn(view.map) !== textIn(map);
+    if (!other && (this.unsaved || clash)) return this.set({ ...base, saving: "changed" });
     this.revision = view.revision;
     this.saved = view.map;
     this.past = [];
@@ -186,18 +192,28 @@ export class ResearchStore {
     if (!map) return;
     const has = (id: string | null) => (id !== null && map.notes.some((n) => n.id === id) ? id : null);
     this.set({ map, canUndo: this.past.length > 0, selected: has(this.value.selected), editing: null, fresh: null });
+    this.settle();
     void this.save();
+  }
+  /** With nothing of the user's left to lose, there is nothing to choose either. */
+  private settle(): void {
+    if (!this.held || this.unsaved || this.value.editing !== null || this.value.fresh !== null) return;
+    this.set({ saving: "saved" });
+    void this.load();
   }
 
   /** One save at a time, the newest state each time. */
   save(): Promise<void> {
-    if (this.value.saving === "changed" || this.value.saving === "moved") return Promise.resolve();
-    return (this.busy ??= this.write().finally(() => {
+    if (this.held) return Promise.resolve();
+    if (this.busy) return this.busy;
+    const before = this.saved.notes;
+    return (this.busy = this.write().finally(() => {
       this.busy = null;
+      // A note that comes back has its links again, and only the server knows them.
+      if (this.saved.notes.some((n) => !before.some((b) => b.id === n.id))) void this.load();
     }));
   }
   private async write(): Promise<void> {
-    const before = this.saved.notes;
     while (this.unsaved) {
       const { map, root } = this.value;
       if (root === null) return;
@@ -226,8 +242,6 @@ export class ResearchStore {
       this.turn++;
     }
     this.set({ saving: "saved" });
-    // A note that comes back has its links again, and only the server knows them.
-    if (this.saved.notes.some((n) => !before.some((b) => b.id === n.id))) void this.load();
   }
 
   /** Drops the unsaved edits for the map that another window saved. */
@@ -250,11 +264,17 @@ export class ResearchStore {
     const next = text.trim();
     if (fresh?.id === id) {
       if (next) this.draw({ ...map, notes: [...map.notes, { ...fresh, text: next }] }, { ...done, fresh: null });
-      else this.set({ ...done, fresh: null, selected: selected === id ? null : selected });
+      else {
+        this.set({ ...done, fresh: null, selected: selected === id ? null : selected });
+        this.settle();
+      }
       return;
     }
     const note = map.notes.find((n) => n.id === id);
-    if (!note || !next || next === note.text.trim()) return this.set(done);
+    if (!note || !next || next === note.text.trim()) {
+      this.set(done);
+      return this.settle();
+    }
     this.draw({ ...map, notes: map.notes.map((n) => (n.id === id ? { ...n, text: next } : n)) }, done);
   }
   move(id: string, x: number, y: number): void {
