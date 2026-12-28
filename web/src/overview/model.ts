@@ -14,8 +14,8 @@ import type {
 } from "../../../shared/types.ts";
 
 /** The only state marks on the page. Amber is kept for "need". "unsure" is a chat whose state cannot be known,
- *  "seen" one that rests, and "done" an Idea that the user finished. */
-export type Glyph = "need" | "work" | "reply" | "unsure" | "seen" | "done";
+ *  "seen" one that rests, "wait" one that a timer will wake, and "done" an Idea that the user finished. */
+export type Glyph = "need" | "work" | "reply" | "wait" | "unsure" | "seen" | "done";
 
 export interface World {
   agents: AgentView[];
@@ -86,7 +86,7 @@ export function agentGlyph(a: AgentView, world: World): Glyph {
   if (a.source === "agy-app" && !a.stopped) {
     if (a.status === "blocked") return "need";
     if (a.status === "working") return a.lastActivityAt !== null && world.now - a.lastActivityAt < QUIET ? "work" : "unsure";
-    return a.status === "unknown" ? "unsure" : "seen";
+    return a.status === "unknown" ? "unsure" : a.app?.waitsForTimer ? "wait" : "seen";
   }
   const { status } = resolveAgentDot(a, world.triage, world.workstreams, world.now);
   const turn = openTurn(a, world);
@@ -148,7 +148,7 @@ export interface ActiveRow {
   state: string;
 }
 
-const ROW_ORDER: Record<Glyph, number> = { need: 0, work: 1, reply: 2, unsure: 3, seen: 4, done: 5 };
+const ROW_ORDER: Record<Glyph, number> = { need: 0, work: 1, reply: 2, wait: 3, unsure: 4, seen: 5, done: 6 };
 
 /** Agents stopped or working now, then the Idea chats used today. Main has its own button. */
 export function activeRows(ws: WorkstreamView, world: World): ActiveRow[] {
@@ -169,6 +169,7 @@ function stateText(a: AgentView, glyph: Glyph, now: number): string {
   if (glyph === "need") return a.lastActivityAt ? `Waiting ${duration(now - a.lastActivityAt)}` : "Waiting";
   if (glyph === "work") return a.dispatch ? duration(now - a.dispatch.at) : "Working";
   if (glyph === "reply") return "New reply";
+  if (glyph === "wait") return "Waiting for timer";
   return a.lastActivityAt ? `Seen ${since(now - a.lastActivityAt)}` : "";
 }
 
@@ -178,6 +179,7 @@ export function chatState(a: AgentView, world: World): string {
   const what = glyph === "need" ? (asksUser(a, world) ? "waiting for your answer" : "waiting for permission")
     : glyph === "work" ? "working"
     : glyph === "reply" ? "new reply"
+    : glyph === "wait" ? "waiting for timer"
     : glyph === "unsure" ? "no sign of its state"
     : a.lastActivityAt ? `seen ${since(world.now - a.lastActivityAt)}` : "";
   return what ? `${kindName(a)}, ${what}` : kindName(a);
@@ -199,7 +201,7 @@ export function ideaGlyph(idea: IdeaView, world: World): Glyph | null {
   if (marks.some((m) => m.glyph === "need")) return "need";
   if (marks.some((m) => m.glyph === "work")) return "work";
   const own = marks.filter((m) => m.own).map((m) => m.glyph).sort((a, b) => ROW_ORDER[a] - ROW_ORDER[b])[0];
-  return own === "reply" ? own : idea.status === "done" ? "done" : own ?? null;
+  return own === "reply" || own === "wait" ? own : idea.status === "done" ? "done" : own ?? null;
 }
 
 /** The line under an Idea's name. It says when the last finding came in, not what it says: findings are records for
