@@ -343,8 +343,9 @@
 .ov-node-name { font-weight: 500; overflow-wrap: anywhere; }
 .ov-node-line, .ov-node.is-deep .ov-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-node-line { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
-.ov-node.is-root { justify-content: center; border-radius: 10px; background: var(--ov-root); box-shadow: none; color: var(--ov-on-root); }
+.ov-node.is-root { justify-content: center; border-radius: 14px; background: var(--ov-root); box-shadow: none; color: var(--ov-on-root); }
 .ov-node.is-root .ov-node-text { flex: none; }
+.ov-node.is-root .ov-node-name { font-size: 17px; line-height: 22px; font-weight: 600; }
 .ov-node.is-new { background: none; box-shadow: none; outline: 1px dashed var(--ov-dash); outline-offset: -1px; }
 .ov-node.is-finished { background: var(--ov-ground); color: var(--ov-ink-3); }
 .ov .ov-node.selected { outline: 2px solid var(--ov-select-ink); outline-offset: -2px; box-shadow: var(--ov-focus); }
