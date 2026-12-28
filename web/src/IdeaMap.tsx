@@ -1019,7 +1019,8 @@ export function IdeaMap(props: IdeaMapProps) {
       return () => cancelAnimationFrame(moved);
     }
     if (expandedChanged) refit();
-    if (openChanged && open === null && !expandedChanged) {
+    // The overview opens no card while it shows Activity, and has no inspector to close.
+    if (openChanged && open === null && !expandedChanged && !overview) {
       // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
       // current view as held, so a wide map does not snap back to the root.
       userMovedRef.current = true;
