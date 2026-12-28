@@ -33,6 +33,8 @@ export interface Research {
   saving: "saved" | "saving" | "failed" | "changed" | "moved";
   mode: MapMode;
   selected: string | null;
+  /** The chosen line. A note and a line are never chosen together. */
+  line: AtlasMap["edges"][number] | null;
   editing: string | null;
   /** A new note without words. It becomes part of the map with its first text. */
   fresh: AtlasNote | null;
@@ -97,7 +99,7 @@ export class ResearchStore {
     this.kept = readKept(ws);
     this.value = {
       state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved",
-      mode: this.kept.mode, selected: null, editing: null, fresh: null, reading: [], canUndo: false,
+      mode: this.kept.mode, selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false,
     };
   }
 
@@ -107,7 +109,9 @@ export class ResearchStore {
     return () => this.listeners.delete(run);
   };
   set(change: Partial<Research>): void {
-    this.value = { ...this.value, ...change };
+    this.value = { ...this.value, ...change, ...(change.selected ? { line: null } : {}) };
+    // Written, given up or deleted with its note: whatever ended the writing also decided about its words.
+    if (this.value.editing !== this.draft?.id) this.draft = null;
     for (const run of this.listeners) run();
   }
 
@@ -130,11 +134,19 @@ export class ResearchStore {
   get unsaved(): boolean {
     return this.value.map !== this.saved;
   }
-  /** Words in an open note that the map does not have yet. */
-  typing = false;
+  /** The words in the open note as they are typed. They stay here when its field goes away with the page around it. */
+  private draft: { id: string; text: string } | null = null;
+  typed(id: string, text: string): void {
+    if (this.value.editing === id) this.draft = { id, text };
+  }
+  wordsOf(note: AtlasNote): string {
+    return this.draft?.id === note.id ? this.draft.text : note.text;
+  }
   /** Closing the page now would lose something that the user wrote. */
   get atRisk(): boolean {
-    return this.unsaved || this.typing;
+    const { map, fresh, editing } = this.value;
+    const open = fresh?.id === editing ? fresh : map.notes.find((n) => n.id === editing);
+    return this.unsaved || (open ? this.wordsOf(open) !== open.text : this.draft !== null);
   }
   /** The user has to choose first, so nothing is written. */
   private get held(): boolean {
@@ -172,7 +184,7 @@ export class ResearchStore {
         this.revision = null;
         this.past = [];
         this.keep({ view: null });
-        this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, editing: null, fresh: null, reading: [], canUndo: false });
+        this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
       }
       return this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
     }
@@ -206,7 +218,7 @@ export class ResearchStore {
     const map = this.past.pop();
     if (!map) return;
     const has = (id: string | null) => (id !== null && map.notes.some((n) => n.id === id) ? id : null);
-    this.set({ map, canUndo: this.past.length > 0, selected: has(this.value.selected), editing: null, fresh: null });
+    this.set({ map, canUndo: this.past.length > 0, selected: has(this.value.selected), line: null, editing: null, fresh: null });
     this.settle();
     void this.save();
   }
@@ -309,7 +321,7 @@ export class ResearchStore {
   }
   disconnect(from: string, to: string): void {
     const { map } = this.value;
-    this.draw({ ...map, edges: map.edges.filter((e) => e.from !== from || e.to !== to) });
+    this.draw({ ...map, edges: map.edges.filter((e) => e.from !== from || e.to !== to) }, { line: null });
   }
   remove(id: string): void {
     this.draw(withoutNote(this.value.map, id), { selected: null, editing: null });

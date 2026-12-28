@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createElement } from "react";
+import type { ReactFlowProps } from "@xyflow/react";
+import { createElement, type ComponentType, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AtlasMap, AtlasNote, AtlasRecord, AtlasView } from "../shared/projectAtlas.ts";
@@ -591,11 +592,48 @@ describe("leaving the page", () => {
     expect(asks()).toBe(true);
   });
 
-  it("asks also while words are being typed", () => {
-    const store = new ResearchStore("w", serverWith([note("a")]).api);
+  it("asks while an open note has words that are not in the map, and keeps them until the writing ends", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ editing: "a" });
     expect(store.atRisk).toBe(false);
-    store.typing = true;
+    store.typed("a", "one two");
     expect(store.atRisk).toBe(true);
+    // The field can go away with its page. Nothing is saved by that, and the words are there when it comes back.
+    expect(store.wordsOf(store.get().map.notes[0]!)).toBe("one two");
+    expect(api.save).not.toHaveBeenCalled();
+    store.finish("a", "one two");
+    await settled(store);
+    expect(store.atRisk).toBe(false);
+    expect((at.view as Ready).map.notes[0]!.text).toBe("one two");
+  });
+
+  it("does not bring back words that were given up", async () => {
+    const { at, api } = serverWith([note("a", "one")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const type = () => {
+      store.set({ editing: "a" });
+      store.typed("a", "mine");
+    };
+    type();
+    store.remove("a");
+    expect(store.atRisk).toBe(true); // the deletion itself is not saved yet
+    await settled(store);
+    expect(store.atRisk).toBe(false);
+    store.undo();
+    await settled(store);
+    store.set({ editing: "a" });
+    expect(store.wordsOf(store.get().map.notes[0]!)).toBe("one");
+    type();
+    at.view = { ...(at.view as Ready), revision: "r9", map: { notes: [note("a", "theirs")], edges: [] } };
+    await store.load();
+    expect(store.get().saving).toBe("changed");
+    await store.takeNewer();
+    store.set({ editing: "a" });
+    expect(store.wordsOf(store.get().map.notes[0]!)).toBe("theirs");
+    expect(store.atRisk).toBe(false);
   });
 });
 
@@ -618,7 +656,59 @@ describe("the research map on the page", () => {
     for (const gone of ["Add to message", "Kept words", "New note", "Delete note"]) expect(html).not.toContain(gone);
   });
 
-  it("hands over the notes also on a page without a clipboard", async () => {
+  it("chooses a line, removes it, and shows the words of a field that comes back", async () => {
+    let flow: ReactFlowProps = {};
+    vi.resetModules();
+    vi.doMock("@xyflow/react", async (original) => ({
+      ...(await original<object>()),
+      Handle: () => null,
+      BaseEdge: () => null,
+      EdgeLabelRenderer: ({ children }: { children: ReactNode }) => children,
+      useInternalNode: () => ({ internals: { positionAbsolute: { x: 0, y: 0 } }, measured: { width: 1, height: 1 } }),
+      ReactFlow: (props: ReactFlowProps) => {
+        flow = props;
+        const parts = (list: readonly object[] = [], types: object = {}) => list.map((part) => {
+          const { id, type } = part as { id: string; type: string };
+          return createElement((types as Record<string, ComponentType<object>>)[type]!, { key: id, ...part });
+        });
+        return [...parts(props.edges, props.edgeTypes), ...parts(props.nodes, props.nodeTypes)];
+      },
+    }));
+    try {
+      const fresh: { ResearchMap: typeof ResearchMap } = await import("../web/src/research/ResearchMap.tsx");
+      const { at, api } = serverWith([note("a"), note("b"), note("c")]);
+      const store = new ResearchStore("w", api);
+      await store.load();
+      store.connect("a", "b");
+      store.connect("b", "c");
+      const page = () => renderToStaticMarkup(createElement(fresh.ResearchMap, {
+        store, research: store.get(), places: [], lead: null, expanded: false, hidden: false,
+        onExpanded: () => {}, onCarry: () => {}, onProject: () => {}, flash: () => {},
+      }));
+      store.set({ selected: "a" });
+      expect(page()).not.toContain("Remove this line");
+      flow.onEdgesChange!([{ type: "select", id: flow.edges![1]!.id, selected: true }]);
+      expect(store.get()).toMatchObject({ selected: null, line: { from: "b", to: "c" } });
+      expect(page().split('aria-label="Remove this line"')).toHaveLength(2);
+      expect(flow.edges!.map((e) => e.selected)).toEqual([false, true]);
+      store.set({ selected: "a" });
+      expect(page()).not.toContain("Remove this line");
+      store.disconnect("b", "c");
+      await settled(store);
+      expect((at.view as Ready).map.edges).toEqual([{ from: "a", to: "b" }]);
+      store.undo();
+      expect(store.get().map.edges).toHaveLength(2);
+
+      store.set({ editing: "a" });
+      store.typed("a", "half a thought");
+      expect(page()).toContain(">half a thought</textarea>");
+    } finally {
+      vi.doUnmock("@xyflow/react");
+      vi.resetModules();
+    }
+  });
+
+  it("hands over the notes also on a page without a clipboard, or with one that refuses", async () => {
     const { at, api } = serverWith([note("a", "one"), note("b", "two")]);
     const store = new ResearchStore("w", api);
     await store.load();
@@ -626,13 +716,16 @@ describe("the research map on the page", () => {
     store.move("a", 1, 1);
     await settled(store);
     const prompt = vi.fn();
-    vi.stubGlobal("navigator", {});
     vi.stubGlobal("window", { prompt });
     const line = SaveLine({ store, research: store.get(), flash: () => {} })!;
     const find = (el: { props: { children?: unknown; onClick?: () => void } }): (() => void) | undefined =>
       el.props.children === "Copy my notes" ? el.props.onClick : [el.props.children].flat().flatMap((c) => (c && typeof c === "object" && "props" in c ? find(c as typeof el) ?? [] : []))[0];
-    find(line)!();
-    expect(prompt).toHaveBeenCalledWith("Copy your notes:", "one\n\n---\n\ntwo");
+    for (const navigator of [{}, { clipboard: { writeText: () => Promise.reject(new Error("Not allowed")) } }]) {
+      vi.stubGlobal("navigator", navigator);
+      prompt.mockClear();
+      find(line)!();
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledWith("Copy your notes:", "one\n\n---\n\ntwo"));
+    }
   });
 });
 

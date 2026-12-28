@@ -70,7 +70,11 @@ export function FileLink({ path, line, by, children }: { path: string; line: str
       onPointerLeave={(e) => e.pointerType === "mouse" && later(hide, HIDE_AFTER_MS)}
       onFocus={(e) => e.target.matches(":focus-visible") && show()}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && hide()}
-      onKeyDown={(e) => e.key === "Escape" && shown && hide()}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !shown) return;
+        e.stopPropagation(); // the page around it stays open
+        hide();
+      }}
     >
       <button type="button" onClick={() => (read ? read() : void open())}>{children}</button>
       {shown && (

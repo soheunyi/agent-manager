@@ -10,6 +10,8 @@
 .rs-map .react-flow__node { transition: none; }
 .rs-map .react-flow__edge-path { stroke: var(--ov-dash); stroke-width: 1.2; }
 .rs-map .react-flow__edge:is(:hover, .selected) .react-flow__edge-path { stroke: var(--ov-select-ink); }
+/* A line can run behind a note that it does not belong to. The button that removes it stays in reach. */
+.rs-map .react-flow__edgelabel-renderer { z-index: 1; }
 
 .rs-note { --note: transparent; display: flex; flex-direction: column; align-items: stretch; gap: 6px; box-sizing: border-box; height: auto; padding: 10px 13px; cursor: grab; }
 .rs-note[data-color="indigo"] { --note: #5b63c9; }

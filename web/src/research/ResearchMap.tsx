@@ -29,11 +29,8 @@ const useHeld = () => useContext(Held)!;
 
 function Editor({ note }: { note: AtlasNote }) {
   const { store } = useHeld();
-  const [text, setText] = useState(note.text);
+  const [text, setText] = useState(() => store.wordsOf(note));
   const field = useRef<HTMLTextAreaElement | null>(null);
-  useEffect(() => () => {
-    store.typing = false;
-  }, [store]);
   useEffect(() => {
     // A new card is hidden until it is measured, and a hidden field takes no focus.
     let frame = 0;
@@ -57,7 +54,7 @@ function Editor({ note }: { note: AtlasNote }) {
     <textarea ref={field} className="rs-edit nodrag nopan nowheel" rows={1} placeholder="Write a thought" aria-label="Note text" value={text}
       onChange={(e) => {
         setText(e.target.value);
-        store.typing = e.target.value !== note.text;
+        store.typed(note.id, e.target.value);
       }} onBlur={() => store.finish(note.id, text)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
@@ -287,6 +284,9 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   const toggle = (place: string) => {
     if (carried) store.link(carried.id, place, !linked.includes(place)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
+  const lines = (ready ? map.edges : []).map((e, i): Edge => ({
+    id: `${e.from}-${e.to}-${i}`, source: e.from, target: e.to, type: "line", selected: research.line?.from === e.from && research.line.to === e.to,
+  }));
   const held = useMemo(() => ({ store, research }), [store, research]);
   const readFile = useMemo(() => (written: string) => {
     const ref = refWithin(store.get(), "", written);
@@ -321,11 +321,19 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
                 e.preventDefault();
                 store.undo();
-              } else if (e.key === "Escape") store.set({ selected: null });
+              } else if (e.key === "Escape") store.set({ selected: null, line: null });
             }}>
             <ReactFlow
               nodes={ready ? nodes : []}
-              edges={(ready ? map.edges : []).map((e, i): Edge => ({ id: `${e.from}-${e.to}-${i}`, source: e.from, target: e.to, type: "line" }))}
+              edges={lines}
+              onEdgesChange={(changes) => {
+                for (const c of changes) {
+                  const line = c.type === "select" && lines.find((l) => l.id === c.id);
+                  if (!line) continue;
+                  if (c.selected) store.set({ selected: null, line: { from: line.source, to: line.target } });
+                  else if (line.selected) store.set({ line: null });
+                }
+              }}
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
               defaultViewport={store.kept.view ?? undefined}
@@ -360,7 +368,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 if (moved.current) store.keepView(view);
                 look();
               }}
-              onPaneClick={() => store.set({ selected: null })}
+              onPaneClick={() => store.set({ selected: null, line: null })}
               connectionMode={ConnectionMode.Loose}
               connectOnClick={false}
               deleteKeyCode={null}
@@ -423,9 +431,12 @@ export function SaveLine({ store, research, flash }: { store: ResearchStore; res
   const fail = (err: unknown) => flash(err instanceof Error ? err.message : String(err), true);
   const copy = async () => {
     const text = allText(research.map);
-    // There is no clipboard outside a secure page.
-    if (!navigator.clipboard?.writeText) return void window.prompt("Copy your notes:", text);
-    await navigator.clipboard.writeText(text).then(() => flash("Copied the text of every note"), fail);
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("Copied the text of every note");
+    } catch {
+      window.prompt("Copy your notes:", text); // no clipboard outside a secure page, or the browser refused it
+    }
   };
   return (
     <div className="rs-save" role="alert">
