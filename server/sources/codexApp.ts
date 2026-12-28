@@ -7,6 +7,7 @@
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { typedTitle } from "../../shared/typedMessage.ts";
 import type { AgentView } from "../../shared/types.ts";
 import { appStatus } from "./status.ts";
 import { VIEW_DEFAULTS } from "../snapshot.ts";
@@ -49,7 +50,8 @@ export function codexRowToView(row: CodexThreadRow, now: number): AgentView {
     session: { product: "codex-app", id: row.id },
     source: "codex-app",
     kind: "codex",
-    title: row.name || row.title || "(untitled)",
+    // Without a name of its own, a thread is called after its first message, with what Codex put around it.
+    title: row.name || typedTitle(row.title ?? "").trim() || "(untitled)",
     status: appStatus(last, now),
     projects: row.cwd ? [row.cwd] : [],
     lastActivityAt: last,

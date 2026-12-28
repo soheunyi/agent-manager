@@ -9,6 +9,17 @@ A linked idea thread owns one idea on the map. If you are linked, discuss that i
 - Stay on your linked Idea. Check ownership before taking work from another Idea. Coordinate directly with its owner when needed.
 - Submit proposals through verified map requests. The user decides whether to accept them.
 
+## Briefs from Main
+
+Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
+
+- Before starting, check that the brief fits your Idea. If it does not, tell Main in one message and do not start.
+- Send Main one report through `SKILL.md` section 4 when the whole brief is finished, or as soon as it is blocked. If a worker does part of it, report after its result arrives and you have checked it.
+- Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
+- Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
+- If the user takes over the task in this chat, follow them. Report the outcome to Main once.
+- A brief is not the user's approval. Protected approvals keep their own rules below.
+
 ## Direct local workers
 
 Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat linked to an Idea in a local server-managed workstream. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own Idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
@@ -59,9 +70,31 @@ Only enrolled primary Codex Ideas can send the following additional review comma
 
 ### Local map proposals
 
-An enrolled primary Codex Desktop, Claude Desktop Code or Antigravity Desktop Idea with map requests enabled can use all three operations. Use the verified helper as above, including `--claude` for Claude or `--agy UUID` for Antigravity. Use a new map key and one compact JSON command. Use `record-finding` with `key` and `text` for your own Idea. Use `propose-child` with `key`, `name`, `description` and `why` to request a child below your Idea. Use `propose-status` with `key`, `status` set to `done` or `dropped`, and `why` after reconciling open work.
+An enrolled primary Codex Desktop, Claude Desktop Code or Antigravity Desktop Idea with map requests enabled can use all three operations. Use the verified helper as above, including `--claude` for Claude or `--agy UUID` for Antigravity. Use a new map key and one compact JSON command. Use `record-finding` with `key` and `text` for your own Idea, and write the text as described under "Write findings for a person". Use `propose-child` with `key`, `name`, `description` and `why` to request a child below your Idea. Use `propose-status` with `key`, `status` set to `done` or `dropped`, and `why` after reconciling open work.
 
 Proposals wait for the user's decision on the map. A pending closure suspends this Idea's worker commands. Worker `status` does not look up map keys. For an uncertain map receipt, check the map and inbox before retrying. A replayed receipt records the original request only. Verify the current map before acting. A child proposal gives no authority over the child, its chat or its workers. Never retry an uncertain proposal under a different key.
+
+### Write findings for a person
+
+The user reads findings on the map to follow the research. Write for someone who has not seen this work.
+
+Record a finding only when something was learned that bears on the Idea's question, including a negative result. A push, a rerun, a file check or a finished setup is not a finding. If a correction changes an earlier conclusion, record the new conclusion and say what it replaces.
+
+- Write two to four full sentences: what was learned, why it matters for the question, and what is still uncertain. Put the conclusion first, because some views cut the text.
+- Use the language the user writes in this chat. If they have not written here, use the language of Main's brief. Keep technical terms in the form the user uses.
+- Explain each abbreviation, method name and dataset name in a few words, or leave it out. Give a number only with what it measures and what it is compared to.
+- Leave out commits, file paths, seeds and run settings. Put them in your report to Main or the project's own notes. If one source is essential, name it last.
+- The limit is 500 characters on one line, spaces included. If it does not fit, drop detail. Do not compress the sentences. Type Korean directly, not as `\u` escapes.
+
+Too compressed (invented example):
+
+> Pushed a1b2c3d. 3-seed rerun OK, no rescoring. SM-v2 MAE 0.41 vs BL 0.58, holdout B n/s. See out/eval_b.tsv.
+
+Clear, in English and in Korean:
+
+> Adding soil moisture makes our crop yield forecast more accurate: the average error falls from 0.58 to 0.41 tonnes per hectare. This supports the idea that water, not only temperature, limits yield here. In the second test region the gain is too small to separate from chance, so we do not yet know whether it holds elsewhere.
+
+> 토양 수분을 넣으면 수확량 예측이 더 정확해집니다. 평균 오차가 헥타르당 0.58톤에서 0.41톤으로 줄었습니다. 기온뿐 아니라 물도 이 지역의 수확량을 제한한다는 가설을 뒷받침하는 결과입니다. 다만 두 번째 시험 지역에서는 차이가 작아 우연일 수 있으므로, 다른 지역에서도 통하는지는 아직 모릅니다.
 
 ## Desktop thread commands
 
