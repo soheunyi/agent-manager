@@ -2,7 +2,7 @@
 import unittest
 
 import server_merge as base
-from pr_approval import REASONS, approval_question
+from pr_approval import REASONS, approval_question, approval_reasons
 from server_merge import HEAD, fixture, merge, r
 
 
@@ -165,6 +165,55 @@ class MainAnswers(unittest.TestCase):
         self.run_pass()
         self.assertEqual(len(self.m.notices), 1)
         self.assertEqual(len(self.to_main), 1)
+
+    def test_a_question_that_reached_nobody_goes_to_the_main_that_leads_later(self):
+        for first in ("", "link-1"):
+            with self.subTest(first=first):
+                self.setUp()
+                self.ask_again()
+                self.idea_up = self.main_up = False
+                self.link = first
+                self.assertEqual(self.run_pass(), "new")
+                self.assertEqual(self.run_pass(), "new")
+                self.main_up = True
+                self.link = "link-2"
+                self.assertEqual(self.run_pass(), "waiting")
+                code = self.code()
+                self.assertEqual([nonce for nonce, _ in self.to_main], [code])
+                self.assertNotIn("replaces", self.to_main[0][1])  # Nobody saw the earlier code.
+                self.idea_up = True
+                self.run_pass()
+                self.run_pass()
+                self.assertEqual((len(self.m.notices), self.code()), (1, code))
+                self.say("main", "approved")
+                self.assertEqual(self.run_pass(), "merged")
+
+    def test_an_unsent_question_from_before_this_rule_is_asked(self):
+        for link in ("link-1", ""):
+            with self.subTest(link=link):
+                self.setUp()
+                self.ask_again()
+                self.idea_up = self.main_up = False
+                self.run_pass()
+                with r.ledger() as db:
+                    db.execute("drop table merge_mains")
+                self.idea_up = self.main_up = True
+                self.link = link
+                self.assertEqual(self.run_pass(), "waiting")
+                self.run_pass()
+                self.assertEqual((len(self.m.notices), len(self.to_main)), (1, 1 if link else 0))
+
+    def test_a_late_copy_also_says_that_it_replaces_the_earlier_code(self):
+        self.idea_up = False
+        self.link = "link-2"
+        self.run_pass()
+        self.idea_up = True
+        self.run_pass()
+        self.assertEqual(len(self.m.notices), 2)
+        self.assertIn("replaces the earlier one", self.m.notices[1]["text"])
+
+    def test_a_change_to_the_stored_link_needs_the_user(self):
+        self.assertEqual(approval_reasons([fixture.edit("server/mainBinding.ts")]), ["approval-rules"])
 
     def test_the_longest_new_question_fits_the_notice(self):
         text = approval_question(12345, "f" * 16, sorted(REASONS), True)

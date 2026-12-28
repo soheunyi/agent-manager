@@ -29,7 +29,7 @@ def schema(db):
     # The link to Main that each code was issued for. A code without a row was issued before this table existed.
     db.execute("""CREATE TABLE IF NOT EXISTS merge_mains(
         pr INTEGER PRIMARY KEY, nonce TEXT NOT NULL, main TEXT NOT NULL,
-        idea_told INTEGER NOT NULL DEFAULT 0, main_told INTEGER NOT NULL DEFAULT 0)""")
+        replaces INTEGER NOT NULL, idea_told INTEGER NOT NULL DEFAULT 0, main_told INTEGER NOT NULL DEFAULT 0)""")
 
 
 def gate(db, actor, n, sha):
@@ -91,12 +91,13 @@ def asked_main(db, row):
     return db.execute("SELECT * FROM merge_mains WHERE pr=? AND nonce=?",(row["pr"],row["nonce"])).fetchone()
 
 
-def ask(db, actor, pin, row, text):
+def ask(db, actor, pin, row):
     """Sends the question to each chat that does not have it yet. True when at least one chat has it: an Idea chat
     that cannot be woken must not keep the server from reading Main."""
     saved=asked_main(db,row)
     if not saved:
         return False
+    text=approval_question(row["pr"],row["nonce"],row["protection"].split(","),bool(saved["replaces"]))
     idea,main=bool(saved["idea_told"]),bool(saved["main_told"])
     if not idea:
         idea=tell(actor,pin,row["pr"],row["head"],text)
@@ -147,9 +148,10 @@ def eligible(db,actor,n,sha):
     if row and row["head"]==sha and row["state"]=="denied":
         return
     pin = owner(actor,node)
-    renew=False
+    renew=replaces=False
     if row and (row["head"],row["owner"])==(sha,pin):
-        if row["state"]=="waiting":
+        # A new question reached no chat yet. It needs a new code too when another Main leads now.
+        if row["state"]=="waiting" or (row["state"]=="new" and row["protection"]):
             # A question asked under reasons that no longer exist is judged again, unless the user declined it.
             retired=not set(row["protection"].split(","))<=REASONS.keys()
             reply,renew=answer(db,actor,pin,row)
@@ -157,9 +159,13 @@ def eligible(db,actor,n,sha):
                 decide(db,row,reply)
                 if reply["decision"]=="denied":
                     return
-            elif not retired and not renew:
-                ask(db,actor,pin,row,approval_question(n,row["nonce"],row["protection"].split(",")))
+            elif not retired and not renew and row["state"]=="waiting":
+                ask(db,actor,pin,row)
                 return
+            else:
+                saved=asked_main(db,row)
+                renew=renew or not saved
+                replaces=row["state"]=="waiting" or bool(saved and saved["replaces"])
         elif row["decision"] and declined(db,actor,pin,row):
             return
     node,base,protection=evidence(db,actor,n,sha)
@@ -167,12 +173,12 @@ def eligible(db,actor,n,sha):
         nonce=secrets.token_hex(8)
         # Name the Main before anyone sees the code, so a Main that takes over later can never answer it.
         main=actor.request("owner",idea=node,main=True).get("main") if protection else None
-        db.execute("INSERT OR REPLACE INTO merge_mains(pr,nonce,main) VALUES(?,?,?)",(n,nonce,main or ""))
+        db.execute("INSERT OR REPLACE INTO merge_mains(pr,nonce,main,replaces) VALUES(?,?,?,?)",(n,nonce,main or "",replaces))
         db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
                    (n,sha,pin,nonce,int(time.time()*1000),protection,"new"))
     row=record(db,n)
     if protection and not row["decision"]:
-        if ask(db,actor,pin,row,approval_question(n,row["nonce"],protection.split(","),renew)):
+        if ask(db,actor,pin,row):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return
     # Integration tests the merge onto this tip; send() merges only while main is still here.

@@ -15,7 +15,7 @@ from pr_review import COMMENT_PREFIX, TEST, changed_lines
 GATE_PATHS = {"plugin/skills/agent-manager/pr_approval.py", "plugin/skills/agent-manager/pr_merge.py",
               "plugin/skills/agent-manager/pr_integration.py", "plugin/skills/agent-manager/pr_runtime.py",
               "plugin/skills/agent-manager/pr_review.py",
-              "server/mergeApproval.ts", "server/mergeQueue.ts"}
+              "server/mainBinding.ts", "server/mergeApproval.ts", "server/mergeQueue.ts"}
 REASONS = {
     "approval-rules": "it changes how merges are reviewed or when they need the user's approval",
     "existing-data": "it can change or delete data that is already stored",
