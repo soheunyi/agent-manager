@@ -72,6 +72,51 @@ and `constraints`. Omit unused fields. Other input keys are discarded.
 }
 ```
 
+### Research evidence
+
+When a decision depends on a research result, keep the rationale in its
+original record. Pick one decision and its primary result for this transfer.
+Review both files and the expected run or version with the sender. Only name
+files already approved to travel. Never collect a personal map, private
+History or other notes automatically. A normal untracked file can travel.
+An ignored file can be absent even from `skipped`. Check the base as well.
+
+Use relative paths from the exact checkout root. A link inside a Markdown
+note is relative to that note. Resolve it to the approved original manually
+and use the root-relative result in the checkpoint. Do not follow symlinks
+or leave the checkout. If a file is missing or unsuitable, describe the gap
+in `constraints` and hold the affected conclusion. Do not create a second
+source of truth or force-add a private file.
+
+For a supported pair, set these existing strings. Replace each placeholder
+with the lowercase SHA-256 of the reviewed file bytes. For example, from
+the sending root use `shasum -a 256 -- project-history/choice.md results/run.csv`
+only after checking both paths and every parent are local and free of symlinks.
+Get the expected run independently of the filename, such as from the
+experiment record. Use the chosen ID exactly, including case.
+
+```json
+{
+  "task": "Compare errors on the paired sample",
+  "done": "Scored run R2",
+  "decisions": "decision-v1 <decision-sha256> project-history/choice.md",
+  "evidence": "run-v1 R2 <result-sha256> results/run.csv",
+  "constraints": "Hold the ranking if R2 or its sample is uncertain. The test harness is independent.",
+  "next": "Check coverage before ranking. Compare case IDs first."
+}
+```
+
+Each reference occupies its entire field. The decision must be nonempty UTF-8
+text. The original result must be a simple unquoted UTF-8 CSV or TSV table
+with a first column named `run`, `run_id` or `version`, at least one other
+column and one or more data rows. Each row must carry the same expected ID
+and a value. IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens
+and start with a letter or digit. Both files must be distinct regular files
+up to 1 MiB each. Hidden paths, private paths and links are unsupported.
+Other formats or additional claims need separate manual source verification.
+
+### Capture the checkpoint
+
 Once the sender has stopped, capture the checkpoint and working files together.
 
 ```sh
@@ -103,6 +148,9 @@ git -C "$source_checkout" push --no-follow-tags --recurse-submodules=no --force-
 node scripts/hub-relay-snapshot.ts receive "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
 ```
 
+For research, [check the received evidence](#check-the-received-evidence) now.
+Repeat after recovery and on the return leg with the new transfer's files.
+
 5. Check the receipt came from the intended machine and matches the transfer ID, path, revision and ref. Return it to the hub privately. If the source has a bound chat, obtain the exact receiving Codex or Claude chat ID before acceptance. A newly authorized receiving thread may wait read-only for ownership. Use no placeholder IDs. If unavailable, leave the move pending or cancel it safely.
 6. A Codex-created receiving thread can be absent from the ordinary desktop report even when it is running. For an authorized synthetic or real handoff only, follow **Select a receiving thread** below. Never enable visibility during a preview.
 
@@ -126,6 +174,38 @@ node scripts/hub-relay-owner.ts status "$worktree_id"
 ```
 
 8. Require no pending move, the intended writable machine, the expected advanced generation and the right chat binding. For a new bound Codex transfer, [confirm the receiving thread](#confirm-the-receiving-codex-thread) before edits. Only then resume the destination with the verified checkout and checkpoint. Read back its host, revision and first result or next action. A message to the old chat, an idle pane or an earlier acceptance is insufficient.
+
+## Check the received evidence
+
+For a tagged checkpoint, `receive` and `recover` compute `research` on the
+receipt independently of ownership. On the intended receiver, before any
+edits, recheck from the exact new checkout. Use absolute paths to the trusted
+manager installation, the private report and the local receipt. Compare the
+receipt digest with the sender's original and verify its transfer, checkout
+and revision. Do not rely on a saved verdict or a default checkout's history
+notification. The receiving chat must know any holds before work resumes.
+
+```sh
+(cd "$new_checkout" && node "$manager/scripts/hub-relay-snapshot.ts" check-evidence "$report" "$receipt" "$transfer_id")
+```
+
+- Exit 0, `matched`, confirms the referenced bytes in the checked-out revision
+  and on disk, and the run ID in every row. Read the decision and original
+  rows in this checkout. Compare the rationale, sample, version and result
+  with the task before using them. A matching file can still support the
+  wrong interpretation. State what remains and the next safe action.
+- Exit 2, `hold`, means the references are absent, incomplete, unavailable,
+  changed, unsupported or disagree on the run. Legacy checkpoints without a
+  check are unverified. Hold the affected conclusion and report the gap.
+  Resume unrelated authorized work only after ordinary acceptance and any
+  required chat confirmation. Never fetch outside evidence automatically.
+- Any other failure means the check did not complete. Stop and reconcile the
+  report, receipt, transfer and checkout before proceeding. Do not repair a
+  mismatch by changing the report, editing a received checkout or reusing an
+  earlier receipt.
+
+This check cannot accept a transfer, approve work or replace the receiving
+chat's acknowledgment. A new return requires its own checkpoint and review.
 
 ## Confirm the receiving Codex thread
 
@@ -273,6 +353,9 @@ If the receiving checkout exists but the receipt was lost, run this on the recei
 ```sh
 node scripts/hub-relay-snapshot.ts recover "$report" "$new_checkout" "$receiving_repo" "$transfer_id" > "$receipt"
 ```
+
+For research, repeat [the evidence check](#check-the-received-evidence)
+with the recovered receipt before continuing.
 
 While pending, keep both writers paused. The source operator may cancel only before acceptance after proving the receiver cannot write. Record that cancellation on the hub.
 

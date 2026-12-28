@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { checkpointDigest, checksum, handoffFields, privateJson, verifyCheckpoint } from "../server/relayCheckpoint.ts";
+import { checkRelayEvidence } from "../server/relayEvidence.ts";
 import { uniqueId } from "../shared/hubProtocol.ts";
 
 const maxNewFile = 50_000_000;
@@ -227,7 +228,7 @@ export function createRelaySnapshot(cwd: string, expectedPreview?: string) {
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
-type RelayReceipt = Pick<ReturnType<typeof createRelaySnapshot>, "base" | "revision" | "relayRef" | "changed">;
+type RelayReceipt = Pick<ReturnType<typeof createRelaySnapshot>, "base" | "revision" | "relayRef" | "changed"> & { handoff?: unknown };
 
 function relayReceipt(value: unknown): value is RelayReceipt {
   if (!value || typeof value !== "object") return false;
@@ -251,6 +252,44 @@ function verifyRelayReport(git: Git, manifest: unknown): asserts manifest is Rel
   if (JSON.stringify(actual) !== JSON.stringify([...changed].sort()) || actual.some(skipPrivate)) {
     throw new Error("The received snapshot has unexpected changed paths.");
   }
+}
+
+// Clean Git status alone can hide line-ending or filter transformations. Check the
+// actual file while writers are paused, only after confirming a regular Git blob.
+function matchesCheckout(root: string, path: string, blob: Buffer) {
+  const parts = path.split("/");
+  let dir = root;
+  for (const part of parts.slice(0, -1)) {
+    dir = join(dir, part);
+    if (!lstatSync(dir).isDirectory()) return false;
+  }
+  const file = join(root, path);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size !== blob.length) return false;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || stat.dev !== opened.dev || stat.ino !== opened.ino) return false;
+    const bytes = Buffer.alloc(blob.length + 1);
+    return readSync(fd, bytes) === blob.length && bytes.subarray(0, blob.length).equals(blob);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function researchReceipt(checkout: string, revision: string, fields: Record<string, string>) {
+  if (!fields.decisions?.startsWith("decision-v1") && !fields.evidence?.startsWith("run-v1")) return {};
+  const git = gitAt(checkout, undefined, true);
+  const research = checkRelayEvidence(fields, path => {
+    if (skipPrivate(path)) return;
+    const entries = list(git(["ls-tree", "--full-tree", "-lz", revision, "--", path]));
+    const match = /^(?:100644|100755) blob ([a-f0-9]+) +([0-9]+)\t(.+)$/.exec(entries[0] ?? "");
+    if (entries.length !== 1 || !match || match[3] !== path || Number(match[2]) > 1024 * 1024) return;
+    const blob = git(["cat-file", "blob", match[1]!]);
+    return matchesCheckout(checkout, path, blob) ? blob : undefined;
+  });
+  if (line(git, "rev-parse", "--verify", "HEAD") !== revision) throw new Error("The receiving revision changed.");
+  return { research };
 }
 
 export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination: string, transferId?: string, recover = false) {
@@ -313,11 +352,36 @@ export function receiveRelaySnapshot(cwd: string, manifest: unknown, destination
   if (local(["status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none", "-z"]).length) {
     throw new Error("The receiving worktree has local changes.");
   }
+  const evidence = checkpointSha256
+    ? researchReceipt(checkout, revision, handoffFields(manifest.handoff))
+    : {};
   if (finalize) {
     linkSync(pending, marker); // Publish atomically without overwriting a concurrent recovery.
     unlinkSync(pending);
   }
-  return { checkout: checkpointSha256 ? realpathSync(checkout) : checkout, revision, relayRef, ...(transferId && { transferId }), ...(checkpointSha256 && { checkpointSha256 }) };
+  return {
+    checkout: checkpointSha256 ? realpathSync(checkout) : checkout, revision, relayRef,
+    ...(transferId && { transferId }), ...(checkpointSha256 && { checkpointSha256 }), ...evidence,
+  };
+}
+
+// Recompute from the receiver's current checkout. Never trust a saved research
+// verdict or change directory based on a path supplied by the report.
+function checkEvidence(reportFile: string, receiptFile: string, transferId: string) {
+  const report = privateJson(reportFile);
+  const receipt = privateJson(receiptFile) as Record<string, unknown>;
+  const cwd = realpathSync(process.cwd());
+  if (!relayReceipt(report) || !uniqueId.test(transferId) || receipt?.transferId !== transferId ||
+      receipt.checkout !== cwd || receipt.revision !== report.revision || receipt.relayRef !== report.relayRef ||
+      receipt.checkpointSha256 !== verifyCheckpoint(report)) {
+    throw new Error("The receipt does not match this checkout and transfer.");
+  }
+  const dir = line(gitAt(cwd, undefined, true), "rev-parse", "--absolute-git-dir");
+  if (!lstatSync(join(dir, "am-relay-receipt"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("Recover the original receipt before checking evidence.");
+  }
+  const current = receiveRelaySnapshot(cwd, report, cwd, transferId, true);
+  return current.research ?? { status: "hold", reason: "no-verified-references" };
 }
 
 // Run from the new Codex thread after acceptance and before its first edit.
@@ -337,9 +401,13 @@ function acknowledge(file: string, transferId: string, challenge: string) {
 if (import.meta.main) {
   try {
     const [command, a, b, extra, transferId] = process.argv.slice(2);
-    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--preview] [worktree] or --handoff WORKTREE [--expect-preview DIGEST] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]] or acknowledge REPORT TRANSFER CHALLENGE";
+    const usage = "Usage: node scripts/hub-relay-snapshot.ts [--preview] [worktree] or --handoff WORKTREE [--expect-preview DIGEST] or {receive|recover} REPORT DESTINATION [repository [transfer-uuid]] or check-evidence REPORT RECEIPT TRANSFER or acknowledge REPORT TRANSFER CHALLENGE";
     let result;
-    if (command === "acknowledge") {
+    if (command === "check-evidence") {
+      if (!a || !b || !extra || process.argv.length !== 6) throw new Error(usage);
+      result = checkEvidence(a, b, extra);
+      if (result.status !== "matched") process.exitCode = 2;
+    } else if (command === "acknowledge") {
       if (!a || !b || !extra || process.argv.length !== 6) throw new Error("Expected acknowledge REPORT TRANSFER CHALLENGE");
       result = acknowledge(a, b, extra);
     } else if (command === "receive" || command === "recover") {
