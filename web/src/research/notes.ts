@@ -81,7 +81,8 @@ export function recordAt(records: readonly AtlasRecord[], path: string): AtlasRe
 }
 
 /** What the page can show itself. Anything else opens in its own app. */
-export const canRead = (path: string): boolean => /\.(?:md|markdown|txt|tex|bib|csv|tsv|json|ya?ml|toml|log|png|jpe?g|gif|webp|svg)$/i.test(path);
+export const READABLE = "md txt tex bib csv tsv json yaml yml toml log png jpg jpeg gif webp".split(" ");
+export const canRead = (path: string): boolean => READABLE.includes((/\.([^./]+)$/.exec(path)?.[1] ?? "").toLowerCase());
 
 /** The date of a record, which has no time of day. */
 export function dayOf(date: string, now: number): string {
@@ -119,5 +120,7 @@ export function tableOf(text: string, separator: "," | "\t"): string[][] {
 
 const shapeOf = ({ notes, edges }: AtlasMap): string =>
   JSON.stringify([notes.map((n) => [n.id, n.text, n.x, n.y, n.width, n.height, n.color, n.group, n.files, n.history]), edges.map((e) => [e.from, e.to])]);
+/** Every note as plain text, to keep before the notes on the page are dropped. */
+export const allText = (map: AtlasMap): string => map.notes.map((n) => n.text.trim()).join("\n\n---\n\n");
 /** The same notes and lines, whatever order the fields are in. */
 export const sameMap = (a: AtlasMap, b: AtlasMap): boolean => shapeOf(a) === shapeOf(b);

@@ -6,7 +6,7 @@ import type { AtlasNote } from "../../../shared/projectAtlas.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, MenuButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { PlainProse, Prose } from "../overview/Prose.tsx";
-import { newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
+import { allText, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
 import type { MapMode, Research, ResearchStore } from "./store.ts";
 
 const SIDES = [Position.Right, Position.Bottom, Position.Left, Position.Top];
@@ -180,6 +180,8 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   flash: (text: string, bad?: boolean) => void;
 }) {
   const { map, fresh, selected, editing } = research;
+  /** The notes from before a project went away stay in the store. Shown, they would look as if they could be changed. */
+  const ready = research.state === "ready";
   const flow = useRef<ReactFlowInstance | null>(null);
   const canvas = useRef<HTMLDivElement | null>(null);
   /** The user chose what the map shows. Until then it follows the width of its column. */
@@ -270,7 +272,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
         <div className="ov-map-head">
           {lead}
           <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>
-          {research.state === "ready" && (
+          {ready && (
             <>
               {research.canUndo && <ToolGroup><IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => store.undo()} /></ToolGroup>}
               <ToolGroup>
@@ -280,21 +282,22 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               </ToolGroup>
             </>
           )}
+          {research.state !== "ready" && expanded && <ToolGroup><IconButton icon="shrink" label="Close full view" onClick={() => onExpanded(false)} /></ToolGroup>}
         </div>
         <SaveLine store={store} research={research} flash={flash} />
         <div className="idea-layout">
           <div ref={canvas} className="idea-canvas is-free" tabIndex={-1}
-            onDoubleClick={(e) => research.state === "ready" && (e.target as Element).classList.contains("react-flow__pane") && add({ x: e.clientX - 12, y: e.clientY - 18 })}
+            onDoubleClick={(e) => ready && (e.target as Element).classList.contains("react-flow__pane") && add({ x: e.clientX - 12, y: e.clientY - 18 })}
             onKeyDown={(e) => {
-              if (e.target instanceof HTMLTextAreaElement) return;
+              if (e.target instanceof HTMLTextAreaElement || !ready) return;
               if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
                 e.preventDefault();
                 store.undo();
               } else if (e.key === "Escape") store.set({ selected: null });
             }}>
             <ReactFlow
-              nodes={nodes}
-              edges={map.edges.map((e, i): Edge => ({ id: `${e.from}-${e.to}-${i}`, source: e.from, target: e.to, type: "line" }))}
+              nodes={ready ? nodes : []}
+              edges={(ready ? map.edges : []).map((e, i): Edge => ({ id: `${e.from}-${e.to}-${i}`, source: e.from, target: e.to, type: "line" }))}
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
               defaultViewport={store.kept.view ?? undefined}
@@ -355,16 +358,16 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 </ToolGroup>
               </div>
             )}
-            {research.state === "ready" && shown.length === 0 && (
+            {ready && shown.length === 0 && (
               <div className="rs-blank"><h2>No notes yet</h2><p>Double-click anywhere to write one.</p></div>
             )}
-            {!carried && !fresh && partly && research.state === "ready" && (
+            {ready && !carried && !fresh && partly && (
               <div className="rs-tools"><ToolGroup><ToolButton onClick={() => {
                 moved.current = true;
                 void flow.current?.fitView({ ...FIT, duration: 220 }).then(look);
               }}>Show all notes</ToolButton></ToolGroup></div>
             )}
-            {carried && editing !== carried.id && (
+            {ready && carried && editing !== carried.id && (
               <div className="rs-tools">
                 <ToolGroup>
                   <ToolButton onClick={() => onCarry(carried)}>Add to message</ToolButton>
@@ -386,22 +389,25 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
 }
 
 /** Says so when an edit is not in the file. A save that works needs no words. */
-function SaveLine({ store, research, flash }: { store: ResearchStore; research: Research; flash: (text: string, bad?: boolean) => void }) {
+export function SaveLine({ store, research, flash }: { store: ResearchStore; research: Research; flash: (text: string, bad?: boolean) => void }) {
   if (research.saving === "saved" || research.saving === "saving") return null;
   const fail = (err: unknown) => flash(err instanceof Error ? err.message : String(err), true);
-  const copy = () => navigator.clipboard.writeText(research.map.notes.map((n) => n.text.trim()).join("\n\n---\n\n")).then(() => flash("Copied the text of every note"), fail);
+  const copy = async () => {
+    const text = allText(research.map);
+    // There is no clipboard outside a secure page.
+    if (!navigator.clipboard?.writeText) return void window.prompt("Copy your notes:", text);
+    await navigator.clipboard.writeText(text).then(() => flash("Copied the text of every note"), fail);
+  };
   return (
     <div className="rs-save" role="alert">
       <span>{research.saving === "failed" ? "Your last change is not saved yet."
         : research.saving === "changed" ? "This map was changed in another window. Your last change is not saved."
         : "Another window changed the project of this workstream. Your last change is not saved."}</span>
+      <button type="button" className="ov-link" onClick={() => void copy()}>Copy my notes</button>
       {research.saving === "failed" ? <button type="button" className="ov-link" onClick={() => void store.save()}>Try again</button> : (
-        <>
-          <button type="button" className="ov-link" onClick={() => void copy()}>Copy my notes</button>
-          <button type="button" className="ov-link" onClick={() => {
-            if (window.confirm(`${research.saving === "moved" ? "Show what the other window chose" : "Show the other version of the map"}?\n\nThe changes you made here since then are dropped. Copy your notes first if you need them.`)) store.takeNewer().catch(fail);
-          }}>{research.saving === "moved" ? "Show the other project" : "Show the other version"}</button>
-        </>
+        <button type="button" className="ov-link" onClick={() => {
+          if (window.confirm(`${research.saving === "moved" ? "Show what the other window chose" : "Show the other version of the map"}?\n\nThe changes you made here since then are dropped. Copy your notes first if you need them.`)) store.takeNewer().catch(fail);
+        }}>{research.saving === "moved" ? "Show the other project" : "Show the other version"}</button>
       )}
     </div>
   );

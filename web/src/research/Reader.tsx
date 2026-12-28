@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AtlasRecord, AtlasSource } from "../../../shared/projectAtlas.ts";
-import { openAtlasSource, readAtlasSource } from "../api.ts";
+import { openAtlasSource, openFile, readAtlasSource } from "../api.ts";
 import { ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { clock } from "../overview/model.ts";
 import { FileReader, Prose } from "../overview/Prose.tsx";
@@ -165,7 +165,12 @@ function useSource(ws: string, store: ResearchStore, root: string | null, at: Re
 function OpenInApp({ ws, root, at }: { ws: string; root: string; at: Extract<Ref, { kind: "source" }> }) {
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => setNote(null), [keyOf(at)]);
-  const open = () => openAtlasSource(ws, { root, path: at.path, from: at.from }).then(
+  // The project's own routes take only the kinds of file they know. The page can still open the others as it does for a chat.
+  const place = insideProject(root, at.from === "record" ? HISTORY : "", at.path);
+  const open = () => openAtlasSource(ws, { root, path: at.path, from: at.from }).catch((err: unknown) => {
+    if ((err as { status?: number }).status === 415 && place !== null) return openFile(`${root}/${place}`, null);
+    throw err;
+  }).then(
     ({ result }) => setNote(result === "missing" ? "No file here now" : result === "revealed" ? "Shown in Finder" : null),
     (err: unknown) => setNote(err instanceof Error ? err.message : String(err)),
   );

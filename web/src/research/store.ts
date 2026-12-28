@@ -83,8 +83,10 @@ export class ResearchStore {
   /** The map as the file has it. */
   private saved: AtlasMap = EMPTY;
   private past: AtlasMap[] = [];
-  /** Goes up with every save and every change of project, so that a slower answer from before is not taken for news. */
+  /** Goes up when the page takes over what the server has, so that a save from before leaves it alone. */
   private turn = 0;
+  /** Goes up with everything that makes an earlier look at the server old, so that its slower answer is not taken for news. */
+  private look = 0;
   private busy: Promise<void> | null = null;
 
   constructor(ws: string, api: ResearchApi) {
@@ -132,13 +134,13 @@ export class ResearchStore {
   }
 
   async load(): Promise<void> {
-    const turn = this.turn;
+    const look = this.look;
     try {
       const view = await this.api.load(this.ws);
       // While a save is under way this can be its own result, or a map it is about to be refused for. The save finds out.
-      if (turn === this.turn && !this.busy) this.take(view);
+      if (look === this.look && !this.busy) this.take(view);
     } catch (err) {
-      if (turn !== this.turn) return;
+      if (look !== this.look) return;
       if (statusOf(err) === 404) this.set({ state: "absent" });
       // What is already on the page stays. Before that, the Agents map is there until a later look succeeds.
       else if (this.value.state === "loading" && this.kept.known) this.set({ state: "unavailable", reason: err instanceof Error ? err.message : String(err) });
@@ -150,8 +152,11 @@ export class ResearchStore {
     const { root, map, editing, fresh: writing } = this.value;
     const other = root !== null && (view.state === "off" || view.root !== root);
     if (other && (this.unsaved || editing !== null || writing !== null)) return this.set({ saving: "moved" });
+    // The words being typed come first. Saving them then says that the project is away.
+    if (view.state === "unavailable" && (editing !== null || writing !== null)) return;
+    this.turn++;
+    this.look++;
     if (view.state !== "ready") {
-      this.turn++;
       this.keep({ known: view.state === "unavailable" });
       if (view.state === "off") {
         this.saved = EMPTY;
@@ -217,8 +222,8 @@ export class ResearchStore {
     while (this.unsaved) {
       const { map, root } = this.value;
       if (root === null) return;
-      this.turn++;
-      const turn = this.turn;
+      this.look++;
+      const { turn } = this;
       this.set({ saving: "saving" });
       try {
         const { revision } = await this.api.save(this.ws, { root, revision: this.revision, map });
@@ -238,8 +243,7 @@ export class ResearchStore {
         this.revision = view.revision;
         this.saved = map;
       }
-      // A second look at the server that began before this save would bring back the map from before it.
-      this.turn++;
+      this.look++;
     }
     this.set({ saving: "saved" });
   }
@@ -247,7 +251,6 @@ export class ResearchStore {
   /** Drops the unsaved edits for the map that another window saved. */
   async takeNewer(): Promise<void> {
     const view = await this.api.load(this.ws);
-    this.turn++;
     this.saved = this.value.map;
     this.revision = "";
     this.set({ saving: "saved", editing: null, fresh: null });
@@ -301,8 +304,12 @@ export class ResearchStore {
     await this.save();
     const { root } = this.value;
     if (root === null) return;
+    if (this.unsaved || this.held) throw new Error("Not linked: the last change to this map is not saved yet");
     try {
       const { links } = await this.api.link(this.ws, { root, noteId, place, on });
+      // The page can show another project by now.
+      if (this.value.root !== root) return;
+      this.look++;
       this.set({ links });
     } catch (err) {
       if (statusOf(err) === 409) await this.load();

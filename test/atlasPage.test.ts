@@ -1,12 +1,17 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AtlasMap, AtlasNote, AtlasRecord, AtlasView } from "../shared/projectAtlas.ts";
+import { readSource, sourcePath } from "../server/researchMap.ts";
 import { validateFixtureDataset } from "../web/src/fixtureMode.ts";
 import { answerAtlas, buildResearchDataset } from "../web/src/fixtures/researchFixtures.ts";
 import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
-import { insideProject, movedNote, newNote, noteName, noteParts, recordAt, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
+import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
 import { refFor } from "../web/src/research/Reader.tsx";
+import { ResearchMap, SaveLine } from "../web/src/research/ResearchMap.tsx";
 import { ResearchStore, type ResearchApi } from "../web/src/research/store.ts";
 
 const note = (id: string, text = id, more: Partial<AtlasNote> = {}): AtlasNote => ({ ...newNote(id, 0, 0), text, ...more });
@@ -45,6 +50,8 @@ function serverWith(notes: AtlasNote[], root = "/work/a") {
 const settled = async (store: ResearchStore) => {
   for (let i = 0; i < 6; i++) await store.save();
 };
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("notes of the research map", () => {
   it("takes the first line as the title, and a text that begins with a list as text", () => {
@@ -97,6 +104,23 @@ describe("links to the project", () => {
     expect(refFor(at, "", "/elsewhere/t.csv")).toBeNull();
     store.set({ state: "unavailable" });
     expect(refFor(store.get(), "", "/work/a/results/t.csv")).toBeNull();
+  });
+
+  it("reads here only what the server gives it", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "am-atlas-page-")));
+    try {
+      for (const kind of READABLE) {
+        fs.writeFileSync(path.join(root, `x.${kind}`), "x");
+        const source = await readSource(root, await sourcePath(root, `x.${kind}`, null));
+        expect([kind, source.kind]).toEqual([kind, /^(?:png|jpe?g|gif|webp)$/.test(kind) ? "image" : "text"]);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+    const store = new ResearchStore("w", serverWith([]).api);
+    store.set({ state: "ready", root: "/work/a" });
+    expect(refFor(store.get(), "", "/work/a/figure.SVG")).toBeNull();
+    expect(refFor(store.get(), "", "/work/a/figure.PNG")).toEqual({ kind: "source", path: "figure.PNG" });
   });
 
   it("finds a record under the name it had before it was superseded", () => {
@@ -316,6 +340,79 @@ describe("the page's copy of a research project", () => {
     expect(store.get().root).toBe("/work/b");
   });
 
+  it("does not link while the user has to choose between two maps", async () => {
+    const { at, api } = serverWith([note("a"), note("b")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    Object.assign(at.view, { revision: "r9" });
+    store.move("a", 5, 5);
+    await settled(store);
+    expect(store.get().saving).toBe("changed");
+    await expect(store.link("b", "idea-1", true)).rejects.toThrow("Not linked");
+    expect(api.link).not.toHaveBeenCalled();
+  });
+
+  it("keeps the links of a project apart from a late answer about the one before", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    let answer = () => {};
+    vi.mocked(api.link).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve({ links: [{ noteId: "a", place: "old" }] }))));
+    const linking = store.link("a", "old", true);
+    await settled(store);
+    store.take({ ...(at.view as Ready), root: "/work/b", links: [{ noteId: "a", place: "new" }] });
+    answer();
+    await linking;
+    expect(store.get().links).toEqual([{ noteId: "a", place: "new" }]);
+  });
+
+  it("does not go back to the project before for a look that began there", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const before = structuredClone(at.view);
+    let answer = () => {};
+    vi.mocked(api.load).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(before))));
+    const looking = store.load();
+    store.take({ ...(at.view as Ready), root: "/work/b", project: "b" });
+    store.set({ editing: "a" });
+    answer();
+    await looking;
+    expect(store.get()).toMatchObject({ project: "b", saving: "saved" });
+  });
+
+  it("does not take a link back for a look that began before it", async () => {
+    const { at, api } = serverWith([note("a")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    const before = structuredClone(at.view);
+    let answer = () => {};
+    vi.mocked(api.load).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(before))));
+    const looking = store.load();
+    await store.link("a", "idea-1", true);
+    answer();
+    await looking;
+    expect(store.get().links).toHaveLength(1);
+  });
+
+  it("lets the user finish a note while the folder goes away, and keeps it", async () => {
+    const { at, api } = serverWith([note("a", "original")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ editing: "a" });
+    const there = at.view;
+    at.view = { state: "unavailable", root: "/work/a", reason: "the folder is gone" };
+    await store.load();
+    expect(store.get()).toMatchObject({ state: "ready", editing: "a" });
+    store.finish("a", "local");
+    await settled(store);
+    expect(store.get()).toMatchObject({ state: "unavailable", saving: "failed", map: { notes: [{ text: "local" }] } });
+    at.view = there;
+    await store.load();
+    await store.save();
+    expect((at.view as Ready).map.notes[0]!.text).toBe("local");
+  });
+
   it("leaves the Agents map alone on a server without projects", async () => {
     const store = new ResearchStore("w", { ...serverWith([]).api, load: async () => Promise.reject(failed(404)) });
     await store.load();
@@ -342,6 +439,43 @@ describe("the page's copy of a research project", () => {
     at.view = { ...(at.view as Ready), root: "/work/b" };
     await store.load();
     expect(store.kept.view).toBeNull();
+  });
+});
+
+describe("the research map on the page", () => {
+  const drawn = (store: ResearchStore) => renderToStaticMarkup(createElement(ResearchMap, {
+    store, research: store.get(), places: [{ id: "w", name: "Main" }], lead: null, expanded: true, hidden: false,
+    onExpanded: () => {}, onCarry: () => {}, onProject: () => {}, flash: () => {},
+  }));
+
+  it("offers nothing to do with the notes of a project that cannot be read", async () => {
+    const { api } = serverWith([note("a", "Kept words")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    store.set({ selected: "a" });
+    expect(drawn(store)).toContain("Add to message");
+    store.take({ state: "unavailable", root: "/work/a", reason: "the folder is gone" });
+    const html = drawn(store);
+    expect(html).toContain("The folder is gone.");
+    expect(html).toContain("Close full view");
+    for (const gone of ["Add to message", "Kept words", "New note", "Delete note"]) expect(html).not.toContain(gone);
+  });
+
+  it("hands over the notes also on a page without a clipboard", async () => {
+    const { at, api } = serverWith([note("a", "one"), note("b", "two")]);
+    const store = new ResearchStore("w", api);
+    await store.load();
+    at.fail = 500;
+    store.move("a", 1, 1);
+    await settled(store);
+    const prompt = vi.fn();
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("window", { prompt });
+    const line = SaveLine({ store, research: store.get(), flash: () => {} })!;
+    const find = (el: { props: { children?: unknown; onClick?: () => void } }): (() => void) | undefined =>
+      el.props.children === "Copy my notes" ? el.props.onClick : [el.props.children].flat().flatMap((c) => (c && typeof c === "object" && "props" in c ? find(c as typeof el) ?? [] : []))[0];
+    find(line)!();
+    expect(prompt).toHaveBeenCalledWith("Copy your notes:", "one\n\n---\n\ntwo");
   });
 });
 
