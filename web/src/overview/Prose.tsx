@@ -10,7 +10,7 @@ const SHOW_AFTER_MS = 250;
 const HIDE_AFTER_MS = 180;
 
 /** Opens the file through the server, since a web page may not. What it really points to shows on hover, because a chat chose the words. */
-function FileLink({ path, line, by, children }: { path: string; line: string | null; by: string | null; children: ReactNode }) {
+export function FileLink({ path, line, by, children }: { path: string; line: string | null; by: string | null; children: ReactNode }) {
   const [shown, setShown] = useState<{ below: boolean; shift: number } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);

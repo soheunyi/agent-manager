@@ -2,10 +2,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listEligibleRouterDestinations } from "../../../shared/router.ts";
-import type { AgentView, SessionAttentionView, TranscriptMessageView } from "../../../shared/types.ts";
+import { parseTyped, typedText } from "../../../shared/typedMessage.ts";
+import type { AgentView, SessionAttentionView, TranscriptMessageView, TranscriptSearchHit } from "../../../shared/types.ts";
 import { openAgent } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { useSearchTriage } from "../SearchTriage.tsx";
+import { TypedContext } from "./ChatPane.tsx";
 import { GlyphMark, IconButton, PushButton, ToolButton, ToolGroup } from "./controls.tsx";
 import { FrameView, SideToggle } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
@@ -159,7 +161,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
                           <button type="button" aria-current={selection?.match?.hit === hit || undefined} onClick={() => setSelection({ sessionId: hit.sessionId, match: { ...request!, hit } })}>
                             <span className="ov-hit-title"><span>{titleOf(a, hit.agentTitle ?? "Untitled chat")}</span><time>{clock(hit.at, now)}</time></span>
                             <small>{whereOf(a, hit.provider)}</small>
-                            <span className="ov-hit-text">{marked(hit.snippet, request!.query)}</span>
+                            <span className="ov-hit-text">{marked(snippetOf(hit, request!.query), request!.query)}</span>
                           </button>
                         </li>
                       );
@@ -265,10 +267,26 @@ function Messages({ messages, matchSeq, you, chat, by, now, status }: {
         {messages?.map((m) => (
           <li key={m.seq} ref={m.seq === matchSeq ? match : undefined} aria-current={m.seq === matchSeq || undefined}>
             <div><strong>{m.role === "user" ? you : chat}</strong><time>{clock(m.at, now)}</time></div>
-            <Prose source={m.body} by={by} />
+            <Said message={m} by={by} />
           </li>
         ))}
       </ol>
     </div>
   );
+}
+
+/** The server cuts the snippet from the whole message. When that is not all the user's own words, it is cut again from those. */
+export function snippetOf(hit: Pick<TranscriptSearchHit, "role" | "body" | "snippet">, query: string): string {
+  if (hit.role !== "user" || !parseTyped(hit.body)) return hit.snippet;
+  const text = typedText(hit.body).replace(/\s+/g, " ").trim();
+  const low = text.toLowerCase();
+  const at = Math.max(0, query.toLowerCase().split(/\s+/).filter(Boolean).map((w) => low.indexOf(w)).find((i) => i >= 0) ?? 0);
+  const from = at > 60 ? text.indexOf(" ", at - 60) + 1 : 0;
+  return `${from > 0 ? "..." : ""}${text.slice(from, from + 160)}${text.length > from + 160 ? "..." : ""}`;
+}
+
+function Said({ message, by }: { message: TranscriptMessageView; by: string | null }) {
+  const typed = message.role === "user" ? parseTyped(message.body) : null;
+  if (!typed) return <Prose source={message.body} by={by} />;
+  return <><div className="ov-typed"><TypedContext typed={typed} by={by} whole /></div>{typed.request && <Prose source={typed.request} by={by} />}</>;
 }

@@ -14,7 +14,7 @@ import {
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
 import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview/activityLog.ts";
-import { marked } from "../web/src/overview/SearchPage.tsx";
+import { marked, snippetOf } from "../web/src/overview/SearchPage.tsx";
 import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
 import { chatOptions, newChat, startNote } from "../web/src/overview/ideaChat.ts";
 import { matching } from "../web/src/overview/Jump.tsx";
@@ -532,4 +532,22 @@ describe("the chat of an Idea", () => {
     expect(newChat(options, "claude", new Set(["free"]), "Audit")).toBeNull();
     expect(newChat(options, "codex", new Set(), "Audit")).toBeNull();
   });
+});
+
+it("cuts a search result from the user's own words, not from what the app put around them", () => {
+  const body = `# Response annotations:\nInstructions about noise.\n<response-annotations>\n[{"id":"x1","text":"Site 9 is noisy","annotation":"Leave it out"}]\n</response-annotations>\n\n## My request:\nThen rerun`;
+  const hit = { role: "user" as const, body, snippet: '...[{"id":"x1"...' };
+  expect(snippetOf(hit, "rerun")).toBe("“Site 9 is noisy” Leave it out Then rerun");
+  expect(snippetOf({ ...hit, role: "assistant" }, "rerun")).toBe(hit.snippet);
+});
+
+it("names the comment that a Codex answer is about", () => {
+  expect(plainText(':codex-annotation{index="2" id="x1"} Agreed.')).toBe("Comment 2 Agreed.");
+  expect(plainText('`:codex-annotation{index="2"}`')).toBe(':codex-annotation{index="2"}');
+});
+
+it("does not show the end of a background task as something the user said", () => {
+  const at = { sessionId: "s", at: NOW, role: "user" as const };
+  const rows = [{ ...at, seq: 1, body: "<task-notification>\n<status>completed</status>\n</task-notification>" }, { ...at, seq: 2, body: "Go on" }] as unknown as TranscriptMessageView[];
+  expect(mergeConversation(rows, [], { chat: "Main", nameOf: (id) => id, hasMore: false }).map((e) => e.text)).toEqual(["Go on"]);
 });

@@ -113,7 +113,7 @@ const URL_TEXT = /https?:\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
 const FILE_URL_TEXT = /file:\/\/\/[^\s<>)\]]*[^\s<>)\].,;:!?'"]/;
 const INLINE = new RegExp(
   `(\`+)([^\`]|[^\`][\\s\\S]*?[^\`])\\1(?!\`)|${LINK.source}|(${URL_TEXT.source}|${FILE_URL_TEXT.source})` +
-  String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])`, "g");
+  String.raw`|\*\*(?=\S)([\s\S]*?\S)\*\*|(?<![\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])|:codex-annotation\{[^{}\n]*\}`, "g");
 
 const decoded = (path: string): string => {
   try {
@@ -177,7 +177,12 @@ export function parseInline(text: string): Inline[] {
     else if (m[4] !== undefined) part = linkOf(m[3]!, m[4]);
     else if (m[5] !== undefined) part = m[5].startsWith("file:") ? fileLink(m[5], "") : { kind: "link", href: m[5], children: [{ kind: "text", text: m[5] }] };
     else if (m[6] !== undefined) part = { kind: "strong", children: parseInline(m[6]) };
-    else part = { kind: "em", children: parseInline(m[7]!) };
+    else if (m[7] !== undefined) part = { kind: "em", children: parseInline(m[7]) };
+    else {
+      // Codex marks which comment of the user it answers.
+      const n = /\bindex="?(\d+)/.exec(m[0])?.[1];
+      part = n ? { kind: "strong", children: [{ kind: "text", text: `Comment ${n}` }] } : { kind: "text", text: "" };
+    }
     if (!part) continue; // it stays in the text before the next match
     if (m.index > end) out.push({ kind: "text", text: text.slice(end, m.index) });
     end = m.index + m[0].length;

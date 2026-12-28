@@ -627,6 +627,13 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-said time, .ov-said footer, .ov-report time { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-said.is-you { display: flex; flex-direction: column; align-self: flex-end; align-items: flex-end; max-width: min(500px, 86%); }
 .ov-said.is-you > div { padding: 9px 14px; border-radius: 12px; background: var(--ov-fill); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ov-said.is-you p, .ov-remark blockquote { margin: 0; }
+.ov-said.is-you > div > * + * { margin-top: 10px; }
+.ov-remark blockquote { padding-left: 10px; border-left: 2px solid var(--ov-line-strong); color: var(--ov-ink-2); font-size: 13px; line-height: 20px; white-space: pre-wrap; }
+.ov .ov-remark > p { margin-top: 4px; }
+.ov-attached { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ov-typed { display: grid; gap: 10px; }
+.ov-typed p { margin: 0; }
 .ov-said > header small { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-said.is-you footer .ov-link { padding: 0; font-size: 12px; line-height: 16px; }
 .ov-said.is-you footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }

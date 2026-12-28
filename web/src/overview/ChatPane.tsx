@@ -1,16 +1,19 @@
 // A conversation: what was said in the chat, what was sent to it from here, and what changed since the last look.
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
 import { mergeConversation, sentState, type Entry } from "./conversation.ts";
 import { clock, kindName } from "./model.ts";
-import { Prose } from "./Prose.tsx";
+import { FileLink, Prose } from "./Prose.tsx";
 import { plainText } from "./prose.ts";
 import type { MessageLog } from "./useMessages.ts";
 import { useTranscript, type Transcript } from "./useTranscript.ts";
 
 const LONG_MESSAGE = 900;
+/** A selected passage only has to be recognised. */
+const LONG_QUOTE = 280;
 const NEAR_END = 48;
 /** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
 const opened = new Set<string>();
@@ -171,6 +174,26 @@ function Unreadable({ state, agent, chat, empty, onOpen }: { state: Transcript["
   );
 }
 
+const cut = (text: string, at: number): string => (text.length > at ? `${text.slice(0, at).trimEnd()}…` : text);
+
+/** What a message of the user came with: the passages they commented on, and the files they attached. */
+export function TypedContext({ typed, by, whole }: { typed: TypedMessage; by: string | null; whole: boolean }) {
+  return (
+    <>
+      {typed.quotes.map((q, i) => (
+        <div key={i} className="ov-remark">
+          <blockquote>{whole ? q.text : cut(q.text, LONG_QUOTE)}</blockquote>
+          {q.comment && <p>{q.comment}</p>}
+        </div>
+      ))}
+      {typed.files.length > 0 && (
+        <p className="ov-attached">{typed.files.map((f, i) => <span key={i}><FileLink path={f.path} line={null} by={by}>{f.name}</FileLink></span>)}</p>
+      )}
+      {typed.editor && <p className="ov-quiet">Sent with what was open in your editor</p>}
+    </>
+  );
+}
+
 function Message({ entry, by, now, folded, sent, onOpen }: {
   entry: Entry;
   /** The chat that wrote it. */
@@ -194,10 +217,15 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     );
   }
   if (entry.from === "you") {
-    const long = entry.text.length > LONG_MESSAGE && !whole;
+    const typed = parseTyped(entry.text);
+    const text = typed ? typed.request : entry.text;
+    const long = !whole && (text.length > LONG_MESSAGE || Boolean(typed?.quotes.some((q) => q.text.length > LONG_QUOTE)));
     return (
       <article className="ov-said is-you" aria-label="You">
-        <div>{long ? `${entry.text.slice(0, LONG_MESSAGE).trimEnd()}…` : entry.text}</div>
+        <div>
+          {typed && <TypedContext typed={typed} by={by} whole={whole} />}
+          {text && <p>{whole ? text : cut(text, LONG_MESSAGE)}</p>}
+        </div>
         {long && <button type="button" className="ov-link" onClick={() => setWhole(true)}>Show all</button>}
         <footer>
           {sent && <span role="status">{sent.text}</span>}

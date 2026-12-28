@@ -57,7 +57,9 @@ export function mergeConversation(
         state: twin ? null : m.outcome === "error" ? "Not confirmed" : m.outcome === "queued" && m.readAt === null ? "Not read yet" : null,
       }];
     });
-  const said = transcript.filter((m) => !shownOnce.has(m)).map((m): Entry => ({
+  // Claude records the end of a background task as if the user had said it.
+  const notice = (m: TranscriptMessageView) => m.role === "user" && /^\s*<task-notification>/.test(m.body);
+  const said = transcript.filter((m) => !shownOnce.has(m) && !notice(m)).map((m): Entry => ({
     key: m.messageUid ?? `seq:${m.seq}`,
     from: m.role === "user" ? "you" : "chat",
     who: m.role === "user" ? "You" : options.chat,
