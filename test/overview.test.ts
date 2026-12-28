@@ -17,7 +17,7 @@ import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview
 import { marked } from "../web/src/overview/SearchPage.tsx";
 import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
 import { columnOf } from "../web/src/overview/columns.ts";
-import { mergeConversation, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
+import { mergeConversation, sentState, withEarlier, withLatest } from "../web/src/overview/conversation.ts";
 import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
 import { Prose } from "../web/src/overview/Prose.tsx";
 import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
@@ -223,6 +223,20 @@ describe("conversation", () => {
 
   it("does not match a message with one that was said before it was sent", () => {
     expect(mergeConversation([said(1, "user", "ok", 1_000)], [sent(7, "ok", 60_000)], options)).toHaveLength(2);
+  });
+
+  it("says whether a message was picked up, and to open the chat when it was not", () => {
+    const at = (rows: ReturnType<typeof mergeConversation>, working: boolean, now: number) => rows.map((r) => sentState(r, "Codex", working, now));
+    const waiting = mergeConversation([said(1, "assistant", "Hi", 100)], [sent(9, "Hello", 1_000, { outcome: "queued", readAt: null })], options);
+    expect(at(waiting, false, 2_000)).toEqual([null, { text: "Waiting for Codex to read it", open: false }]);
+    expect(at(waiting, true, 90_000)[1]).toEqual({ text: "Codex is busy and has not read this yet", open: false });
+    expect(at(waiting, false, 90_000)[1]).toEqual({ text: "Codex has not read this. Its chat may be closed.", open: true });
+
+    const log = [sent(8, "First", 500), sent(9, "Hello", 1_000, { outcome: "queued", readAt: 1_500 })];
+    expect(at(mergeConversation([], log, options), false, 2_000)).toEqual([null, { text: "Received, no reply yet", open: false }]);
+    expect(at(mergeConversation([], log, options), true, 2_000)[1]!.text).toBe("Codex is working on it");
+    expect(at(mergeConversation([said(1, "assistant", "Hi", 3_000)], log, options), false, 4_000)).toEqual([null, null, null]);
+    expect(at(mergeConversation([], [sent(9, "Hello", 1_000, { outcome: "error" })], options), false, 2_000)).toEqual([{ text: "Not confirmed", open: false }]);
   });
 
   it("leaves out the server's notices, and sent messages older than the loaded part", () => {

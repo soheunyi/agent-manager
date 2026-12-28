@@ -73,7 +73,9 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
       onDraft("");
       setNote(sent.deliveryState === "uncertain"
         ? { text: sent.deliveryNote, bad: true }
-        : { text: sent.deliveryState === "queued" ? `Sent. ${targetName(target)} reads it on its next turn.` : `Sent to ${targetName(target)}.`, bad: false });
+        // The conversation above says how the message fares. Only one sent elsewhere needs a word here.
+        : target.agent.id === chatId ? null
+        : { text: ["submitted", "picked_up"].includes(sent.deliveryState) ? `Sent to ${targetName(target)}.` : `Sent to ${targetName(target)}, which had not read it yet.`, bad: false });
       onSent();
     } catch (err) {
       setNote({ text: `Not sent. ${err instanceof Error ? err.message : String(err)}`, bad: true });
@@ -82,7 +84,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
     }
   };
 
-  const shown = note ?? (hint ? { text: hint, bad: false } : null);
+  const shown = busy ? { text: `Sending to ${target ? targetName(target) : "the chat"}…`, bad: false } : note ?? (hint ? { text: hint, bad: false } : null);
   return (
     <div className="ov-composer">
       {open && (

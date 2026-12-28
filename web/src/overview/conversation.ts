@@ -11,6 +11,8 @@ export interface Entry {
   at: number;
   /** Set while a message is not known to have arrived. */
   state: string | null;
+  /** What a message sent from here still waits for: the chat has not picked it up, or it has and nothing was said since. */
+  waits?: "pickup" | "reply";
 }
 
 const same = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -48,6 +50,7 @@ export function mergeConversation(
         who: m.fromAgentId ? options.nameOf(m.fromAgentId) : "You",
         text: m.text,
         at: m.sentAt,
+        ...(!twin && m.outcome === "queued" && m.readAt === null ? { waits: "pickup" as const } : {}),
         state: twin ? null : m.outcome === "error" ? "Not confirmed" : m.outcome === "queued" && m.readAt === null ? "Not read yet" : null,
       }];
     });
@@ -59,7 +62,23 @@ export function mergeConversation(
     at: m.at,
     state: null,
   }));
-  return [...said, ...sent].sort((a, b) => a.at - b.at);
+  const all = [...said, ...sent].sort((a, b) => a.at - b.at);
+  const asked = all.findLast((e) => e.from !== "agent");
+  if (asked?.from === "you" && asked.state === null) asked.waits = "reply";
+  return all;
+}
+
+/** A chat that is open takes a message within seconds. After this it may well be closed, and the user should know. */
+const PICKUP_MS = 60_000;
+
+/** What to say under a message the user sent, and whether opening the chat is the next step. */
+export function sentState(entry: Entry, app: string, working: boolean, now: number): { text: string; open: boolean } | null {
+  if (entry.waits === "reply") return { text: working ? `${app} is working on it` : "Received, no reply yet", open: false };
+  if (entry.waits !== "pickup") return entry.state === null ? null : { text: entry.state, open: false };
+  if (working) return { text: `${app} is busy and has not read this yet`, open: false };
+  return now - entry.at < PICKUP_MS
+    ? { text: `Waiting for ${app} to read it`, open: false }
+    : { text: `${app} has not read this. Its chat may be closed.`, open: true };
 }
 
 /** Adds the newest page to the older ones already loaded. A rebuilt index numbers messages anew, and then only the page counts. */
