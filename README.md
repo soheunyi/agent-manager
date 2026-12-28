@@ -121,7 +121,7 @@ To decline:
 decline #N CODE
 ```
 
-Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. After a server restart or a change of Main, a code from before that point works only in the Idea chat. The server does not accept an agent's answer or a line sent through the Agent Manager page.
+Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. A code keeps working after a server restart. When another chat becomes Main, both chats get a new code and the old one stops working. After a decline the server does not ask again for the same commit. The server does not accept an agent's answer or a line sent through the Agent Manager page.
 
 Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
 

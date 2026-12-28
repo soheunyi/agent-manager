@@ -2,6 +2,7 @@ import { localFileIdentity } from "./localFileIdentity.ts";
 import { mergeQueue, needsMain } from "./mergeQueue.ts";
 import { agyId } from "./agyIdea.ts";
 import { watchMain } from "./mergeApproval.ts";
+import { mainBinding } from "./mainBinding.ts";
 // The operator must prepare the existing store and registry while stopped.
 import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts";
 import { claudeHost } from "./claudeIdea.ts";
@@ -101,6 +102,8 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   };
   // One watch per workstream. A second one could restart the time that merge answers in Main rely on.
   const mains = new Map(streams.map(({workstream:id}) => [id,watchMain(db,id,main)]));
+  // Before the service starts: its owner lookups stop for good when the stored schema changes after that.
+  const binding = mainBinding(db,ws);
   // The watch keeps a clock time, which can repeat. Count its updates, so that no two bindings of Main are equal.
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS main_changes(workstream TEXT PRIMARY KEY, n INTEGER NOT NULL);
     CREATE TEMP TRIGGER IF NOT EXISTS main_changed AFTER UPDATE ON temp.main_since
@@ -143,7 +146,15 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   review = writer && localReviewService(writer,{...io,runtime,service,main});
   const merge=writer && mergeQueue(writer,{
     current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
-    lookup:idea=>service.owners.byIdea(idea),main:mains.get(ws)!,inbox:desktopInbox(io.context),issue:io.issue,
+    lookup:idea=>service.owners.byIdea(idea),inbox:desktopInbox(io.context),issue:io.issue,
+    main:()=>{
+      const chat=mains.get(ws)!();
+      return chat && {...chat,binding:binding()};
+    },
+    ask:async (asked,pr,nonce,text)=>{
+      const permits=(id:string,agent:string,thread:string)=>main(id,agent,thread) && binding()===asked;
+      return (await mainException(io.context(),{workstream:ws,permits},{kind:"merge-approval",pr,nonce,text})).status==="recorded";
+    },
   });
   const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {

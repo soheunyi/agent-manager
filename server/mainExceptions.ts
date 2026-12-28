@@ -7,9 +7,11 @@ import { locationOf } from "./snapshot.ts";
 
 export type ExceptionItem =
   | { kind: "blocked" | "uncertain-execution" | "uncertain-delivery" | "worker-unavailable"; id: string }
-  | { kind: "review-dispute" | "merge-request" | "deployment-request"; pr: number; head: string };
+  | { kind: "review-dispute" | "merge-request" | "deployment-request"; pr: number; head: string }
+  // The server's own question to the user, with the exact answer lines. One for each code.
+  | { kind: "merge-approval"; pr: number; nonce: string; text: string };
 
-const labels = {
+const labels: Record<Exclude<ExceptionItem["kind"], "merge-approval">, string> = {
   blocked: "A worker is waiting for a user decision. Check the original request before continuing.",
   "uncertain-execution": "Worker execution is unconfirmed. Reconcile the attempt before dispatching again.",
   "uncertain-delivery": "Delivery is unconfirmed. Check the recipient before resending.",
@@ -24,6 +26,9 @@ function reference(item: ExceptionItem) {
     case "review-dispute": case "merge-request": case "deployment-request":
       if (Number.isSafeInteger(item.pr) && item.pr > 0 && typeof item.head === "string" &&
           /^[a-f0-9]{40}$/.test(item.head)) return "#" + item.pr + " " + item.head;
+      break;
+    case "merge-approval":
+      if (Number.isSafeInteger(item.pr) && item.pr > 0 && /^[a-f0-9]{16}$/.test(item.nonce)) return "#" + item.pr + " " + item.nonce;
       break;
     case "blocked": case "uncertain-execution": case "uncertain-delivery": case "worker-unavailable":
       if (typeof item.id === "string" && /^[A-Za-z0-9._:-]{1,160}$/.test(item.id)) return item.id;
@@ -84,7 +89,7 @@ export async function mainException(ctx: ActionContext, scope: Scope, item: Exce
           ? { status: "recorded", id: row.id } as const : { status: "held" } as const;
       }
       const row = registry.logMessage({ from_agent_id: null, to_agent_id: recipient, via: "am",
-        text: "[Agent Manager] " + labels[kind] + " " + ref, sent_at: now, outcome: "queued", error: null });
+        text: "[Agent Manager] " + (item.kind === "merge-approval" ? item.text : labels[item.kind] + " " + ref), sent_at: now, outcome: "queued", error: null });
       db.prepare("INSERT INTO main_exceptions VALUES(?,?,?,?,?)").run(workstream, kind, ref, row.id, recipient);
       db.exec("COMMIT");
       return row;

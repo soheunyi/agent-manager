@@ -76,11 +76,12 @@ export function isAnswerLine(text:string){
   return !!line && (APPROVE.has(line[1]!) || DENY.has(line[1]!));
 }
 
-export interface MainChat {workstream:string;agent:string;threadId:string;since:number}
+// `binding` is the stored ID of this link (mainBinding.ts). Without it only `since` can tell whether Main changed.
+export interface MainChat {workstream:string;agent:string;threadId:string;since:number;binding?:string|null}
 
 // The registry stores no time for a change of Main. This process is its only writer, so temporary triggers on
 // that connection record when the current binding began. Nothing is stored: after a restart the watch starts
-// again, and a challenge issued before it counts only in the Idea chat.
+// again. mainBinding.ts keeps the proof that lasts across a restart.
 export function watchMain(db:DatabaseSync,workstream:string,verify:(ws:string,agent:string,thread:string)=>boolean):()=>MainChat|null{
   // Rounded up, so a challenge in the same millisecond as the change never counts.
   const now="CAST(unixepoch('now','subsec')*1000 AS INTEGER)+1";
