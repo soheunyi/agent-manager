@@ -32,15 +32,21 @@ describe("the activity line of an agent's card", () => {
     expect(line([agent("chat", 5 * MIN), worker("w", 20 * MIN)])).toBe("Last active 5 min ago");
   });
 
+  const stopped = { paneId: "w1:p1", agentSession: null } as AgentView["stopped"];
+  const native: Partial<AgentView> = { source: "claude-subagent", parentKey: "claude-app:chat", parentSource: "claude-subagent" };
   it.each<[string, AgentView]>([
     ["Main", agent("main", MIN)],
     ["a chat of another project", agent("elsewhere", MIN)],
     ["a chat that was connected before", agent("former", MIN)],
     ["a chat that is connected to another agent", agent("chat-2", MIN, { ideaId: "i-other" })],
-    ["a helper that an app started for itself", agent("helper", MIN, { source: "claude-subagent", parentKey: "claude-app:chat", parentSource: "claude-subagent" })],
-    ["a stopped worker", worker("gone", MIN, { stopped: { paneId: "w1:p1", agentSession: null } as AgentView["stopped"] })],
+    ["a helper that an app started for itself", agent("helper", MIN, native)],
+    ["a stopped helper with a task", worker("helper-2", MIN, { ...native, stopped })],
+    ["a stopped worker", worker("gone", MIN, { stopped })],
+    ["a stopped worker without a time", worker("gone-2", null, { stopped })],
   ])("does not count %s", (_who, extra) => {
     expect(line([agent("chat", 3 * HOUR), extra])).toBe("Last active 3 h ago");
+    // Alone, it must not look like a chat or worker that is there.
+    expect(line([extra])).toBeNull();
   });
 
   it("makes up no time from a dispatch, a first sight or a finding", () => {

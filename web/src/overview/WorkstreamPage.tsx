@@ -145,7 +145,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     const hub = i.hubChat && hubChatShort(i.hubChat);
     const alone = !hub && !glyph && !i.pending && i.status !== "dropped" && !ideas.some((x) => x.parentId === i.id) && !chatOf(i.id, ws, agents);
     // The state of a chat on the hub goes before the time of a worker here. An Idea with findings has been started, also without a chat.
-    const line = (i.pending === "new" ? null : hub) ?? ideaLine(i, agents, ws.mainId, now, places) ?? (alone || i.latestFinding ? "No chat" : null);
+    // Without a line of its own, a chat that is still found here has stopped or has left this project.
+    const old = chatOf(i.id, ws, agents);
+    const line = (i.pending === "new" ? null : hub) ?? ideaLine(i, agents, ws.mainId, now, places)
+      ?? (old?.stopped ? "Chat stopped" : old || alone || i.latestFinding ? "No chat" : null);
     return [i.id, { glyph, line, short: hub ?? (alone ? "No chat" : null) }];
   }));
   if (main) cards.set(ws.id, { glyph: agentGlyph(main, world), line: null });

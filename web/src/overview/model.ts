@@ -1,6 +1,6 @@
 // What the workstream overview shows, worked out from the snapshot. Pure, so it is unit-tested.
 
-import { isHiddenHelper, isNativeSubagent, workstreamWorkers } from "../../../shared/following.ts";
+import { isNativeSubagent, workstreamWorkers } from "../../../shared/following.ts";
 import type { PlaceIndex } from "../../../shared/places.ts";
 import { resolveAgentDot } from "../../../shared/statusDot.ts";
 import type {
@@ -223,9 +223,7 @@ export function ideaLine(idea: IdeaView, agents: readonly AgentView[], mainId: s
   }
   const times = agents.flatMap((a) => (a.lastActivityAt !== null && worksFor(a, idea, mainId, places) ? [a.lastActivityAt] : []));
   if (times.length > 0) return `Last active ${since(now - Math.max(...times))}`;
-  return agents.some((a) => a.ideaId === idea.id && !a.stopped && !isHiddenHelper(a)) || agents.some((a) => a.ideaId === idea.id && a.dispatch)
-    ? "No activity time"
-    : null;
+  return agents.some((a) => worksFor(a, idea, mainId, places)) ? "No activity time" : null;
 }
 
 export interface Change {
