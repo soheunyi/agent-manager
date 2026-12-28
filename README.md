@@ -35,9 +35,11 @@ Requirements:
 
 Steps:
 
-1. Install the dependencies and build the page:
+1. Get the code, install the dependencies and build the page:
 
    ```bash
+   git clone https://github.com/soheunyi/project-atlas.git
+   cd project-atlas
    npm install
    npm run build
    ```
@@ -160,8 +162,8 @@ Agents are also told to ask first when a change would do something you did not r
 *The same project with the Agents map open. One suggestion waits for an answer.*
 
 - **Projects**: one tab per project along the top. The open one shows a map beside a conversation. Drag the line between them to give either one more room. **⌘K** jumps to any project or idea.
-- **Agents map**: the idea map, with Main at the root and the ideas around it. Click an idea to open it, or Main to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped ideas are hidden until you press **Show done**.
-- **Research map**: your notes, once you connect a project folder. **Research | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft and **Link** ties it to Main or an idea; neither sends anything. Without a folder you see only the Agents map.
+- **Agents map**: the idea map, with Main at the root and the ideas around it. Click an idea to open it, or Main to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped ideas are hidden until you press the button that shows them, for example **Show 3 done**.
+- **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft and **Link** ties it to Main or an idea; neither sends anything. Without a folder you see only the Agents map.
 - **Conversation**: read the chat of Main or of the open idea, and write to it in the box below. Each idea also has its **Findings**, **Logs** and **Details**. The app cannot read Antigravity chats, so there you see only what you sent.
 - **Needs you**: what waits for your answer, above the message box: suggested ideas with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
 - **Activity**: who is working now, then the messages, findings and decisions of the project.
