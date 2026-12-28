@@ -410,6 +410,8 @@
    20px that measureOverviewBox counts for the mark, so no line runs under it and no card changes size. */
 .ov-node > .ov-glyph { position: absolute; top: 7px; right: 7px; }
 .ov-node:not(.is-root):has(> .ov-glyph) { padding-right: 33px; }
+/* On a low card the wider grab area of the connection dot would reach under the mark. */
+.react-flow__node:has(.ov-glyph) .connect-dot.react-flow__handle-right::after { left: 0; }
 .ov-node-name, .ov-node-line { display: block; }
 .ov-node-name { font-weight: 500; overflow-wrap: anywhere; }
 .ov-node-line, .ov-node.is-deep .ov-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
