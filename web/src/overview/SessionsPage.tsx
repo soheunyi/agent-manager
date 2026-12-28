@@ -106,7 +106,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
               <table className="ov-table">
                 <colgroup><col /><col /><col /><col /><col /></colgroup>
                 <thead className={i > 0 ? "is-hidden" : ""}>
-                  <tr><th>Session</th><th>Idea</th><th>Agent</th><th>Runs on</th><th>Last active</th></tr>
+                  <tr><th>Session</th><th>Agent</th><th>App</th><th>Runs on</th><th>Last active</th></tr>
                 </thead>
                 <tbody>
                   {g.rows.map((r) => (

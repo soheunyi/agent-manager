@@ -87,7 +87,7 @@ export function StreamTabs({ rows, currentId, width, onStream, onCreate, onOrder
           groups={[more.map((r) => ({ key: r.id, label: r.name, lead: <GlyphMark glyph={r.mark} />, note: r.note, onSelect: () => onStream(r.id) }))]} />
       )}
       <div className="ov-streams-end">
-        <button type="button" className="ov-tool" aria-label="Jump to a project or Idea" title="Jump to a project or Idea" onClick={onJump}><Icon name="search" /><kbd>{JUMP_KEYS}</kbd></button>
+        <button type="button" className="ov-tool" aria-label="Jump to a project or agent" title="Jump to a project or agent" onClick={onJump}><Icon name="search" /><kbd>{JUMP_KEYS}</kbd></button>
         {onCreate && <IconButton icon="plus" label="New project" onClick={() => setForm("create")} />}
         {form === "create" && onCreate && name("Project name", "", "Create", onCreate)}
       </div>

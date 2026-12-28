@@ -74,7 +74,7 @@ interface MapNode {
   parentId: string | null;
 }
 
-const PENDING_LABEL: Record<string, string> = { new: "new idea", done: "mark done", dropped: "drop" };
+const PENDING_LABEL: Record<string, string> = { new: "new agent", done: "mark done", dropped: "drop" };
 
 /**
  * Rejecting a proposed new idea deletes it with its reason and plan, so ask first. Rejecting a proposed
@@ -83,7 +83,7 @@ const PENDING_LABEL: Record<string, string> = { new: "new idea", done: "mark don
 export function confirmReject(idea: IdeaView): boolean {
   if (idea.pending !== "new") return true;
   return window.confirm(
-    `Reject the proposed idea "${idea.name}"?\n\nIt is deleted with its saved reason and plan. This cannot be undone.`,
+    `Reject the proposed agent "${idea.name}"?\n\nIt is deleted with its saved reason and plan. This cannot be undone.`,
   );
 }
 
@@ -321,7 +321,7 @@ function NamingNode({ naming }: { naming: NonNullable<OverviewMap["naming"]> }) 
   return (
     <>
       <Handle type="target" position={Position.Left} isConnectable={false} />
-      <input ref={field} className="ov-node ov-node-naming nodrag nopan" value={name} maxLength={120} placeholder="Name the new Idea" aria-label="Name the new Idea"
+      <input ref={field} className="ov-node ov-node-naming nodrag nopan" value={name} maxLength={120} placeholder="Name the new agent" aria-label="Name the new agent"
         onChange={(e) => setName(e.target.value)}
         onBlur={() => save("blur")}
         onKeyDown={(e) => {
@@ -1329,7 +1329,7 @@ export function IdeaMap(props: IdeaMapProps) {
         );
       }}
     >
-      <input autoFocus value={draft} maxLength={120} placeholder="New idea" aria-label="New idea" onChange={(e) => setDraft(e.target.value)} />
+      <input autoFocus value={draft} maxLength={120} placeholder="New agent" aria-label="New agent" onChange={(e) => setDraft(e.target.value)} />
       <button type="submit" className="link">Add</button>
       <button type="button" className="link" onClick={() => setAdding(false)}>Cancel</button>
     </form>
@@ -1363,18 +1363,18 @@ export function IdeaMap(props: IdeaMapProps) {
       {overview ? (
         <div className="ov-map-head">
           {expanded && overview.lead}
-          {column ? !(compact && adding) && column.title : <h2>Idea map</h2>}
+          {column ? !(compact && adding) && column.title : <h2>Agents map</h2>}
           {addForm}
           {!compact && !fixed && doneToggle && <ToolGroup>{doneToggle}</ToolGroup>}
           {editable && (expanded || fixed || free || canUndo) && (
             <ToolGroup>
               {(expanded || fixed) && <ToolButton icon="note" onClick={addNote} title="Or double-click empty space">Note</ToolButton>}
-              {free && <ToolButton icon="tidy" onClick={tidyUp} title="Put the ideas back in a tree. Notes and connections stay.">Tidy up</ToolButton>}
+              {free && <ToolButton icon="tidy" onClick={tidyUp} title="Put the agents back in a tree. Notes and connections stay.">Tidy up</ToolButton>}
               {canUndo && <IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => sync.undo()} />}
             </ToolGroup>
           )}
           <ToolGroup>
-            <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an Idea" : "New Idea"} onClick={() => (overview.onAdd ? overview.onAdd() : props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
+            <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an agent" : "New agent"} onClick={() => (overview.onAdd ? overview.onAdd() : props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
             {column?.tools}
             {!fixed && <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => showExpanded(!expanded)} />}
           </ToolGroup>
@@ -1382,7 +1382,7 @@ export function IdeaMap(props: IdeaMapProps) {
       ) : (
       <div className="workers-head">
         <span className="ideas-title" onClick={(e) => e.stopPropagation()}>
-          Ideas ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
+          Agents ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
           {pendingLinks > 0 && (
             <span className="pill p-blocked" title="Collab link proposals waiting for your approval">
               {" "}{pendingLinks} link{pendingLinks === 1 ? "" : "s"} to approve
@@ -1394,17 +1394,17 @@ export function IdeaMap(props: IdeaMapProps) {
             </button>
           )}
           {props.hubInspector ? (
-            <button type="button" className="link" onClick={() => setOpen(ws.id)}>Edit root or add idea</button>
+            <button type="button" className="link" onClick={() => setOpen(ws.id)}>Edit root or add agent</button>
           ) : adding ? addForm : (
-            <button type="button" className="link add-idea" onClick={() => setAdding(true)} title="Add an idea under the project. For a sub-idea, click its parent on the map.">
-              + Add idea
+            <button type="button" className="link add-idea" onClick={() => setAdding(true)} title="Add a persistent agent under the project. To add one under another agent, click that agent on the map.">
+              + Add agent
             </button>
           )}
           {!props.hubInspector && <button
             type="button"
             className={`link edge-activity-trigger ${edgeDrawer.open ? "open" : ""}`}
             aria-expanded={edgeDrawer.open}
-            title="Inspect passive peer mailbox exchanges across linked ideas (dedicated human read cursor)"
+            title="Inspect passive peer mailbox exchanges across linked agents (dedicated human read cursor)"
             onClick={() => setEdgeDrawer((prev) => ({ open: !prev.open, edgeKey: prev.open ? null : prev.edgeKey }))}
           >
             Edge activity
@@ -1421,8 +1421,8 @@ export function IdeaMap(props: IdeaMapProps) {
         {!props.hubInspector && <span className="links">
           {ws.workerRouting?.mode==="server" ? (
             <span className="no-coord">Server dispatch · {ws.workerRouting.state==="active"
-              ? ws.workerRouting.eligibleIdeas.length===1 ? "1 eligible Idea" : ws.workerRouting.eligibleIdeas.length+" eligible Ideas"
-              : ws.workerRouting.state==="no-eligible-idea" ? "No eligible Ideas" : ws.workerRouting.state}</span>
+              ? ws.workerRouting.eligibleIdeas.length===1 ? "1 eligible agent" : ws.workerRouting.eligibleIdeas.length+" eligible agents"
+              : ws.workerRouting.state==="no-eligible-idea" ? "No eligible agents" : ws.workerRouting.state}</span>
           ) : <span className="no-coord">Worker dispatch unavailable</span>}
         </span>}
       </div>
@@ -1563,7 +1563,7 @@ export function IdeaMap(props: IdeaMapProps) {
                   <button type="button" onClick={addNote} title="Or double-click empty space">+ Note</button>
                   <button type="button" aria-pressed={expanded} onClick={() => showExpanded(!expanded)}>{expanded ? "Close full view" : "Full view"}</button>
                   {/* These two come and go, so they sit last and never shift another button under the pointer. */}
-                  {free && <button type="button" onClick={tidyUp} title="Put the ideas back in a tree. Notes and connections stay.">Tidy up</button>}
+                  {free && <button type="button" onClick={tidyUp} title="Put the agents back in a tree. Notes and connections stay.">Tidy up</button>}
                   {canUndo && <button type="button" onClick={() => sync.undo()} title="Undo the last map change (⌘Z)">Undo</button>}
                 </Panel>
               )}
@@ -1741,7 +1741,7 @@ function IdeaPanel({
           </label>
           <label className="wide">
             Description
-            <input value={desc} maxLength={4000} placeholder="what this idea is about" onChange={(e) => setDesc(e.target.value)} />
+            <input value={desc} maxLength={4000} placeholder="what this agent is for" onChange={(e) => setDesc(e.target.value)} />
           </label>
           <div className="actions">
             <button
@@ -1749,11 +1749,11 @@ function IdeaPanel({
               onClick={() => {
                 // Deleting cannot be undone: ask first, naming what goes with the idea.
                 const ok = window.confirm(
-                  `Delete the idea "${node.name}"?\n\nIts findings, its reason and plan, and its link to an idea agent are deleted too. This cannot be undone.`,
+                  `Delete the persistent agent "${node.name}"?\n\nIts findings, its reason and plan, and its link to a connected chat are deleted too. This cannot be undone.`,
                 );
                 if (ok) run(deleteIdea(idea.id), `Deleted: ${node.name}`);
               }}
-              title="Only an idea with no sub-ideas can be deleted"
+              title="Only an agent with no agents under it can be deleted"
             >
               Delete
             </button>
@@ -1773,7 +1773,7 @@ function IdeaPanel({
             if (name) void createIdea(node.id, name).then(() => { setSub(""); props.flash(`Added: ${name}`); }, (err: unknown) => props.flash(err instanceof Error ? err.message : String(err), true));
           }}
         >
-          <input value={sub} maxLength={120} placeholder={idea ? "Add a sub-idea" : "Add an idea"} onChange={(e) => setSub(e.target.value)} />
+          <input value={sub} maxLength={120} placeholder={idea ? "Add an agent under this one" : "Add an agent"} onChange={(e) => setSub(e.target.value)} />
           <button type="submit" className="idea-btn">
             Add
           </button>
@@ -1782,17 +1782,17 @@ function IdeaPanel({
           <p className="empty small">{
             ws.workerRouting.state === "draining" ? "Worker dispatch is draining. New requests are paused."
             : ws.workerRouting.state === "unavailable" || ws.workerRouting.state === "stopped" ? "Worker dispatch is unavailable for this project."
-            : !idea ? "Link a Desktop chat to an Idea to request workers automatically."
-            : idea.pending || idea.status === "done" || idea.status === "dropped" ? "Worker requests require an open or active Idea with no pending decision."
-            : !agent || !ws.threadIds.includes(agent.id) ? "Link a Desktop chat to this Idea to enable worker requests."
+            : !idea ? "Connect a Desktop chat to a persistent agent to request workers automatically."
+            : idea.pending || idea.status === "done" || idea.status === "dropped" ? "Worker requests require an open or active agent with no pending decision."
+            : !agent || !ws.threadIds.includes(agent.id) ? "Connect a Desktop chat to this agent to enable worker requests."
             : ws.workerRouting.eligibleIdeas.some(o => o.idea === idea.id && o.agent === agent.id)
-              ? "Request workers from this Idea chat."
-              : "Direct worker requests are unavailable for this Idea. The server checks the linked Desktop chat automatically."
+              ? "Request workers from the connected chat."
+              : "Direct worker requests are unavailable for this agent. The server checks the connected Desktop chat automatically."
           }</p>
         ) : null}
       </div>
       <div className="idea-section agent-section">
-        <span className="idea-section-label">{idea ? "Idea agent" : "Main (the root's agent)"}</span>
+        <span className="idea-section-label">{idea ? "Connected chat" : "Main (the root's agent)"}</span>
         {agent ? (() => {
           const agentDot = resolveAgentDot(agent, props.triage, props.workstreams ?? [ws], now);
           const sessionInfo = resolveExplicitTranscriptSession(agent);
@@ -1847,14 +1847,14 @@ function IdeaPanel({
         {idea ? (
           <select
             className="idea-select"
-            aria-label="Set idea agent"
+            aria-label="Set connected chat"
             value=""
             onChange={(e) => {
               const t = threads.find((x) => x.id === e.target.value);
-              if (t) run(patchAgent(t.id, { ideaId: idea.id }), `“${t.title}” is now the agent for “${node.name}”`);
+              if (t) run(patchAgent(t.id, { ideaId: idea.id }), `“${t.title}” is now the connected chat of “${node.name}”`);
             }}
           >
-            <option value="">{agent ? "Replace with another thread…" : "Set idea agent…"}</option>
+            <option value="">{agent ? "Replace with another chat…" : "Set connected chat…"}</option>
             {threads.map((t) => (
               <option key={t.id} value={t.id}>
                 {formatThreadOption(t)}
@@ -1981,7 +1981,7 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
     <div className="idea-section collab-links-section">
       <span className="idea-section-label">Collab links</span>
       <span className="sub">
-        Parent and direct sub-ideas share read-only context and passive peer mailbox automatically.{" "}
+        An agent and the agents directly under it share read-only context and passive peer mailbox automatically.{" "}
         <button
           type="button"
           className="link"
@@ -2098,11 +2098,11 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
         >
           <select
             className="idea-select"
-            aria-label="Link with another idea"
+            aria-label="Link with another agent"
             value={targetId}
             onChange={(e) => setTargetId(e.target.value)}
           >
-            <option value="">Link with another idea…</option>
+            <option value="">Link with another agent…</option>
             {targets.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

@@ -64,8 +64,8 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
       <section>
         <h2>{current ? "Use another chat" : "Connect a chat you already have"}</h2>
         <p>{current
-          ? `“${current.title}” then leaves this project. It is not deleted, and the findings stay here.`
-          : "An Idea has one chat. It keeps the context, and you talk to it here."}</p>
+          ? `“${current.title}” then leaves this project. It is not deleted, and the agent keeps its role and findings.`
+          : "A persistent agent has one connected chat, and you talk to it here. You can replace the chat later. The agent keeps its role and findings."}</p>
         <label className="ov-connect-find">
           <Icon name="search" />
           <input aria-label="Find a chat" placeholder="Find a chat" value={query} onChange={(e) => {
@@ -89,7 +89,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
           <div className="ov-connect-row">
             <div>
               <h2>Start a new one</h2>
-              <p>You get a short note to paste, with this Idea and what is known so far.</p>
+              <p>You get a short note to paste, with this agent’s role and what is known so far.</p>
             </div>
             <PickMenu label="App for the new chat" value={app} options={APPS} onPick={setApp} />
             <PushButton onClick={() => void copy()}>Copy the note</PushButton>
@@ -123,7 +123,7 @@ export function ConnectChat({ idea, ideas, ws, world, current, findings, onConne
         <section>
           <h2>{ws.mainId ? "Or leave it with Main" : "This project has no Main chat"}</h2>
           <p>{ws.mainId
-            ? "Nothing to set up. Main looks after this Idea until it has a chat, and a message you write below goes to Main."
+            ? "Nothing to set up. Main looks after this agent’s work until it has a chat, and a message you write below goes to Main."
             : "The first chat that joins a project becomes its Main. To avoid that, choose the Main chat first, under Main."}</p>
         </section>
       )}

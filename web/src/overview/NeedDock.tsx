@@ -13,8 +13,8 @@ export interface NeedActions {
   selectIdea: (ideaId: string) => void;
 }
 
-const PROPOSAL: Record<string, string> = { new: "New Idea", done: "Mark as done", dropped: "Drop" };
-const OWN_PROPOSAL: Record<string, string> = { new: "Add this Idea", done: "Mark this Idea as done", dropped: "Drop this Idea" };
+const PROPOSAL: Record<string, string> = { new: "New agent", done: "Mark as done", dropped: "Drop" };
+const OWN_PROPOSAL: Record<string, string> = { new: "Add this agent", done: "Mark this agent as done", dropped: "Drop this agent" };
 
 /** `inIdea` leaves out the name of the Idea it stands in. */
 function NeedItem({ need, act, inIdea }: { need: Need; act: NeedActions; inIdea: boolean }) {

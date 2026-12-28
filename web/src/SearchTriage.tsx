@@ -458,12 +458,12 @@ export function SearchTriageView(props: SearchTriageViewProps) {
           ) : (
             <>
               <h2 className="triage-section-heading">
-                {scope === "ideas" ? "Idea chats" : "Indexed sessions"} ({attentionSessions.length})
+                {scope === "ideas" ? "Main and persistent agents" : "Indexed sessions"} ({attentionSessions.length})
               </h2>
               {attentionSessions.length === 0 ? (
                 <p className="triage-empty">
                   {scope === "ideas"
-                    ? "No indexed idea chats yet. Turn on All sessions to see every transcript."
+                    ? "No indexed chats of Main or persistent agents yet. Turn on All sessions to see every transcript."
                     : "No indexed Codex or Claude transcripts yet."}
                 </p>
               ) : (

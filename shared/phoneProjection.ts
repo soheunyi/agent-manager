@@ -475,7 +475,7 @@ export function buildPhoneHandoffGuide(): PhoneHandoffGuide {
   return {
     mode: "read-only",
     readOnlyNotice:
-      "This phone view is strictly read-only. It never approves ideas, prompts panes, consumes inboxes, or changes projects. Use the native mobile remote-control tools below to steer or approve agents.",
+      "This phone view is strictly read-only. It never approves proposed agents, prompts panes, consumes inboxes, or changes projects. Use the native mobile remote-control tools below to steer or approve agents.",
     customDeepLinksClaimed: false,
     targets: [
       {

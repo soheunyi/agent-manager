@@ -42,7 +42,7 @@ export function streamRow(ws: WorkstreamView, world: World, root: FindingView | 
   // Only the latest finding of each Idea is known here, so this counts Ideas and not findings.
   const fresh = seen === null ? 0 : latestFindings(world.ideas.filter((i) => i.workstreamId === id), root).filter((f) => f.at > seen).length;
   if (fresh > 0) {
-    const news = fresh === 1 ? "New finding" : `New findings in ${fresh} Ideas`;
+    const news = fresh === 1 ? "New finding" : `New findings from ${fresh} agents`;
     return { id, name, needs, mark: "new", note: working > 0 ? `${news}, ${working} working` : news };
   }
   if (working > 0) return { id, name, needs, mark: "work", note: `${working} working` };

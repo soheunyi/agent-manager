@@ -121,7 +121,7 @@ export function Inspector({
             <button onClick={() => void save({ op: "resolve", node, accept: true })}>Accept proposal</button>
             <button
               onClick={() => {
-                if (idea.pending !== "new" || window.confirm("Reject and remove this proposed idea and its plan?"))
+                if (idea.pending !== "new" || window.confirm("Reject and remove this proposed agent and its plan?"))
                   void save({ op: "resolve", node, accept: false });
               }}
             >
@@ -185,10 +185,10 @@ export function Inspector({
             }}
           >
             <label>
-              New child idea
+              New agent under this one
               <input name="child" maxLength={120} required />
             </label>
-            <button>Add idea</button>
+            <button>Add agent</button>
           </form>
           {idea && (
             <div className="idea-section">
@@ -221,9 +221,9 @@ export function Inspector({
                     });
                   }}
                 >
-                  <select name="other" aria-label="Related idea" required defaultValue="">
+                  <select name="other" aria-label="Related agent" required defaultValue="">
                     <option value="" disabled>
-                      Choose an idea
+                      Choose an agent
                     </option>
                     {targets.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -231,10 +231,10 @@ export function Inspector({
                       </option>
                     ))}
                   </select>
-                  <button>Link ideas</button>
+                  <button>Link agents</button>
                 </form>
               ) : (
-                !links.length && <span className="sub">No other eligible ideas</span>
+                !links.length && <span className="sub">No other eligible agents</span>
               )}
             </div>
           )}

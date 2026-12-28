@@ -243,9 +243,9 @@ export function newFindingsLine(findings: readonly Change[], since: number | nul
   const ideas = fresh.filter((f) => f.idea);
   const places = [
     ...(fresh.length > ideas.length ? ["Main"] : []),
-    ...(ideas.length > 0 ? [ideas.length === 1 ? ideas[0]!.idea!.name : `${ideas.length} Ideas`] : []),
+    ...(ideas.length > 0 ? [ideas.length === 1 ? ideas[0]!.idea!.name : `${ideas.length} agents`] : []),
   ];
-  return places.length > 0 ? `New findings in ${places.join(" and ")}` : null;
+  return places.length > 0 ? `New findings from ${places.join(" and ")}` : null;
 }
 
 export interface Note {

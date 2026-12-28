@@ -285,7 +285,7 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
                 <strong>{ws.name}</strong>
                 <span className="phone-meta">
                   {ws.counts.pendingApprovals} pending · {ws.counts.working} working · {ws.counts.blocked} blocked ·{" "}
-                  {ws.counts.openTodos} open to-dos · {ws.ideas.length} ideas
+                  {ws.counts.openTodos} open to-dos · {ws.ideas.length} persistent agents
                 </span>
               </li>
             ))}

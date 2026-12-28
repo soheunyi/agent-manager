@@ -229,7 +229,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
   const remove = () => {
     const threads = ws.threadIds.length;
     const ok = window.confirm(
-      `Delete the project "${ws.name}"?\n\nIts idea map (${ideas.length} idea${ideas.length === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
+      `Delete the project "${ws.name}"?\n\nIts Agents map (${ideas.length} persistent agent${ideas.length === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
         `Its ${threads} chat${threads === 1 ? " stays and moves" : "s stay and move"} to "Not linked"; no agent is stopped. This cannot be undone.`,
     );
     if (ok) void attempt(deleteWorkstream(ws.id), `Deleted: ${ws.name}`);
@@ -252,7 +252,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     else flash(`Added: ${name}`);
   };
   const drawn = naming === null ? ideas : [...ideas, {
-    id: NEW_IDEA, workstreamId: ws.id, parentId: naming === ws.id ? null : naming, name: "New Idea", description: "", status: "open" as const, pending: null,
+    id: NEW_IDEA, workstreamId: ws.id, parentId: naming === ws.id ? null : naming, name: "New agent", description: "", status: "open" as const, pending: null,
     latestFinding: null, rationale: null, pendingReason: null, proposedBy: null, proposedAt: null, hasPlan: false,
   }];
   const mapProps: Omit<IdeaMapProps, "overview"> = {
@@ -301,7 +301,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     : <SideToggle frame={frame} />);
 
   const map = (connected || !covered) && (
-    <section className={`ov-map-pane is-${view} ${connected && covered ? "is-away" : ""}`} inert={connected && covered} style={view === "split" ? { width: column?.width } : undefined} aria-label={connected ? "Map" : "Idea map"}>
+    <section className={`ov-map-pane is-${view} ${connected && covered ? "is-away" : ""}`} inert={connected && covered} style={view === "split" ? { width: column?.width } : undefined} aria-label={connected ? "Map" : "Agents map"}>
       {connected && (
         <div className="rs-layer" inert={!onResearch || reading}>
           <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new").map((i) => ({ id: i.id, name: i.name, dropped: i.status === "dropped" }))]}
@@ -380,7 +380,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       selectedIdeaId={idea?.id ?? null}
       pages={[
         { label: "Main", mark: main && agentGlyph(main, world), current: idea === null && !activity && !alone, onSelect: () => go(null) },
-        ...(frame.narrow ? [{ label: connected ? "Map" : "Idea map", current: view === "map", onSelect: () => {
+        ...(frame.narrow ? [{ label: connected ? "Map" : "Agents map", current: view === "map", onSelect: () => {
           setView("map");
           frame.closeDrawer();
         } }] : []),
@@ -389,7 +389,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       onSelectIdea={(id) => go(id)}
       ideaNote={(i) => cards.get(i.id)?.short ?? null}
       onAddIdea={(name) => addIdea(under, name, true)}
-      addLabel={under === ws.id ? "Idea name" : `Idea under “${idea!.name}”`}
+      addLabel={under === ws.id ? "Agent name" : `Agent under “${idea!.name}”`}
     />
   );
 
@@ -489,7 +489,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       [
         { label: "Experiment logs", onSelect: () => setSheet("logs") },
         { label: "Timeline", onSelect: () => setSheet("timeline") },
-        { label: "Messages between Ideas", onSelect: () => setExchange({ edge: null }) },
+        { label: "Messages between agents", onSelect: () => setExchange({ edge: null }) },
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
       ],
       research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Project folder…" : "Connect project folder…", onSelect: () => setSheet("project") }],
@@ -595,7 +595,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         </Sheet>
       )}
       {exchange && (
-        <Sheet title="Messages between Ideas" onClose={() => setExchange(null)}>
+        <Sheet title="Messages between agents" onClose={() => setExchange(null)}>
           <EdgeActivity
             ws={ws}
             initialEdgeKey={exchange.edge}
@@ -678,14 +678,14 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   };
   const disconnect = async () => {
     if (!chat || !(await run(moveChat(chat.id, here, null)))) return;
-    onUndo({ ideaId: idea.id, text: `“${chat.title}” is disconnected. You find it in All sessions.`, run: () => moveChat(chat.id, null, here) });
+    onUndo({ ideaId: idea.id, text: `“${chat.title}” is disconnected. The agent keeps its role and findings. You find the chat in All sessions.`, run: () => moveChat(chat.id, null, here) });
   };
   const move = async (to: IdeaView) => {
     if (!chat) return;
     const there = { wsId: ws.id, ideaId: to.id };
     const replaced = chatOf(to.id, ws, world.agents);
     if (!(await run(moveChat(chat.id, here, there)))) return;
-    onUndo({ ideaId: to.id, text: `“${chat.title}” now works on this Idea.`, run: async () => {
+    onUndo({ ideaId: to.id, text: `“${chat.title}” is now the connected chat of this agent.`, run: async () => {
       await moveChat(chat.id, there, here);
       if (replaced) await moveChat(replaced.id, null, there);
       onMoved(idea.id);
@@ -704,7 +704,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         <h1>{idea.name}</h1>
         {idea.description ? <p>{idea.description}</p> : !idea.pending && <Describe onSave={(text) => run(patchIdea(idea.id, { description: text }))} />}
         <div>
-          <div className="ov-tabs" role="tablist" aria-label="Parts of this Idea">
+          <div className="ov-tabs" role="tablist" aria-label="Parts of this agent">
             {tabs.map(({ id, label, count }) => (
               <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => pick(id)}>
                 {label}{count ? <span>{count}</span> : null}
@@ -714,12 +714,12 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
           {state && (
             <span className="ov-idea-chat ov-quiet">
               {own ? (
-                <MenuButton icon="swap" label="Change the chat of this Idea" text={state} mark={mark} groups={[[
+                <MenuButton icon="swap" label="Change the connected chat of this agent" text={state} mark={mark} groups={[[
                   { label: "Use another chat…", onSelect: () => {
                     pick("chat");
                     setChoosing(true);
                   } },
-                  { label: "Move it to another Idea…", onSelect: () => setMoving(true) },
+                  { label: "Move it to another agent…", onSelect: () => setMoving(true) },
                   { label: "Disconnect", onSelect: () => void disconnect() },
                 ]]} />
               ) : <>{mark}{state}</>}
@@ -745,8 +745,8 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         </div>
       ) : conversation)}
       {moving && chat && (
-        <Jump label="Move the chat to another Idea" placeholder={`Move “${chat.title}” to…`} onClose={() => setMoving(false)} groups={[{
-          title: "Ideas in this project",
+        <Jump label="Move the chat to another agent" placeholder={`Move “${chat.title}” to…`} onClose={() => setMoving(false)} groups={[{
+          title: "Agents in this project",
           rows: ideaRows(ideas).filter(({ idea: to }) => to.id !== idea.id && to.pending !== "new").map(({ idea: to }) => ({
             key: to.id, label: to.name, mark: null, note: chatOf(to.id, ws, world.agents) ? "Replaces its chat" : "No chat", onPick: () => void move(to),
           })),

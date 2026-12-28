@@ -20,7 +20,7 @@ export interface LogDay {
 }
 
 const PROPOSED: Record<string, (name: string) => string> = {
-  new: (name) => `Proposed an Idea, ${name}`,
+  new: (name) => `Proposed an agent, ${name}`,
   done: (name) => `Proposed closing ${name}`,
   dropped: (name) => `Proposed dropping ${name}`,
 };

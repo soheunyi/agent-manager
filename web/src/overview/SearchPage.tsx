@@ -106,7 +106,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
               ...(request ? [{ key: "results", label: "Search results", count: hits?.length, current: showing === "results", onSelect: () => show("results") }] : []),
               { key: "need", label: "Needs input", count: count("need"), glyph: count("need") > 0 ? "need" as const : undefined, current: showing === "need", onSelect: () => show("need") },
               { key: "done", label: "Finished, unread", count: count("done"), current: showing === "done", onSelect: () => show("done") },
-              { key: "all", label: scope === "ideas" ? "All Idea chats" : "All transcripts", count: count("all"), current: showing === "all", onSelect: () => show("all") },
+              { key: "all", label: scope === "ideas" ? "Main and agents" : "All transcripts", count: count("all"), current: showing === "all", onSelect: () => show("all") },
             ] },
             { title: "Projects", rows: [{ id: "all", name: "All projects" }, ...workstreams].map((w) => ({
               key: w.id, label: w.name, current: wsFilter === w.id, onSelect: () => chooseWs(w.id),
@@ -127,7 +127,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
           {frame.narrow && <SideToggle frame={frame} />}
           <label>
             <Icon name="search" />
-            <input ref={input} value={query} placeholder="Search what was said" aria-label="Search transcripts" onChange={(e) => {
+            <input ref={input} value={query} placeholder={frame.narrow ? "Search" : "Search what was said"} aria-label="Search transcripts" onChange={(e) => {
               setQuery(e.target.value);
               if (request) run("");
             }} />
@@ -138,13 +138,13 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
             }} />}
           </label>
           <PushButton type="submit" primary disabled={!query.trim() || (request !== null && hits === null)}>Search</PushButton>
-          <button type="button" className="ov-toggle" aria-pressed={scope === "ideas"} onClick={() => {
+          <button type="button" className="ov-toggle" aria-pressed={scope === "ideas"} title="Show only the chats of Main and the persistent agents" onClick={() => {
             const next = scope === "ideas" ? "all" : "ideas";
             setScope(next);
             if (request) search.startSearch(request.query, next, wsFilter);
           }}>
             {scope === "ideas" && <Icon name="check" />}
-            {frame.narrow ? "Ideas" : "Idea chats only"}
+            {frame.narrow ? "Main + agents" : "Main and agents only"}
           </button>
         </form>
         <div className="ov-search-body">
@@ -212,7 +212,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
                       <PushButton disabled={search.marking} onClick={() => void search.handleMarkSessionRead(history.sessionId, history.latestAssistantSeq, history.latestAssistantUid)}>Mark as read</PushButton>
                     )}
                     {agent && wsOf(agent)
-                      ? <PushButton onClick={() => onPlace(wsOf(agent)!, places.of(agent).kind === "main" ? null : agent.ideaId ?? null)}>{places.of(agent).kind === "main" ? "Open Main" : "Open Idea"}</PushButton>
+                      ? <PushButton onClick={() => onPlace(wsOf(agent)!, places.of(agent).kind === "main" ? null : agent.ideaId ?? null)}>{places.of(agent).kind === "main" ? "Open Main" : "Open agent"}</PushButton>
                       : agent?.id && <PushButton onClick={() => open(agent.id)}>Open chat</PushButton>}
                   </header>
                   <Messages

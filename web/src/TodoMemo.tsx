@@ -338,7 +338,7 @@ export function TodoMemo({
                             {ownerOptions.length > 1 && (
                               <select
                                 className="todo-move-select"
-                                aria-label={`Move "${todo.body}" to another idea`}
+                                aria-label={`Move "${todo.body}" to another agent`}
                                 value={`${todo.ownerKind}:${todo.ownerId}`}
                                 disabled={busy}
                                 onChange={(e) => handleMoveToOwner(todo, e.target.value)}

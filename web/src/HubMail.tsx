@@ -133,7 +133,7 @@ export function HubMail({
             setMap(!map);
           }}
         >
-          {map ? "Close map" : "View idea map"}
+          {map ? "Close map" : "View Agents map"}
         </button>
         {create}
       </div>

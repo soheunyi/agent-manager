@@ -29,7 +29,7 @@ export function Proposal({ idea, by, now, plan: given, onEdit }: {
   const plan = given ?? detail?.plan;
   const when = idea.proposedAt === null ? "" : clock(idea.proposedAt, now).replace(/^(?=\d\d:)/, "at ").replace(/^Yesterday/, "yesterday");
   return (
-    <div className="ov-chat" tabIndex={0} role="region" aria-label="Proposed Idea">
+    <div className="ov-chat" tabIndex={0} role="region" aria-label="Proposed agent">
       <div className="ov-chat-col is-top ov-proposal">
         <header>
           <h1>{idea.name}</h1>

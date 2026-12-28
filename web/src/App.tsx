@@ -285,18 +285,18 @@ function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
 function placeChip(p: Place): ReactNode {
   switch (p.kind) {
     case "main":
-      return <span className="main-badge" title={`Main of the project "${p.ws.name}" (the root idea's thread)`}>★ Main</span>;
+      return <span className="main-badge" title={`Main of the project "${p.ws.name}" (the chat you talk to for the whole project)`}>★ Main</span>;
     case "idea":
       return p.idea ? (
-        <span className="idea-badge" title="This thread is the agent for this idea">idea: {p.idea}</span>
+        <span className="idea-badge" title="The connected chat of this persistent agent">agent: {p.idea}</span>
       ) : (
-        <span className="idea-badge for" title="A thread of this project that is not linked to an idea yet">thread, no idea yet</span>
+        <span className="idea-badge for" title="A chat of this project that is not connected to a persistent agent yet">chat, no agent yet</span>
       );
     case "coordinator":
       return null;
     case "worker":
       return (
-        <span className="idea-badge for" title="Worker assigned to this idea">
+        <span className="idea-badge for" title="Worker for this persistent agent">
           {p.idea ? `for: ${p.idea}` : "for: the whole project"}
           {p.label ? ` · ${p.label}` : ""}
         </span>
@@ -1051,8 +1051,8 @@ export function App() {
               <h2
                 title={
                   ws
-                    ? "Project: Main, Idea chats, workers and subagents."
-                    : "Agents in no project. Link a thread to an idea on the map."
+                    ? "Project: Main, persistent agents, workers and subagents."
+                    : "Chats in no project. Connect one to a persistent agent on the map."
                 }
               >
                 {ws ? ws.name : "Not linked"}

@@ -62,7 +62,7 @@ describe("the head of the Agents map", () => {
     const html = head({ expanded: false, column: { title: null, tools: "to the list", fixed: true } });
     expect(html).not.toMatch(/full view/i);
     expect(html).toContain("to the list");
-    expect(html).toContain('aria-label="New Idea"');
+    expect(html).toContain('aria-label="New agent"');
     expect(html).toContain("react-flow__controls");
   });
 

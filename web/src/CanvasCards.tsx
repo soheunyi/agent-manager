@@ -83,8 +83,8 @@ export function NoteCard({ data: { note }, selected }: NodeProps<FlowNode<NoteNo
             onClick={() => canvas.setColor(note.id, color)}
           />
         ))}
-        <button type="button" title={`Adds an idea under “${canvas.ideaParentName(note.id)}” and removes the note`} onClick={() => canvas.makeIdea(note.id)}>
-          Make idea
+        <button type="button" title={`Adds a persistent agent under “${canvas.ideaParentName(note.id)}” and removes the note`} onClick={() => canvas.makeIdea(note.id)}>
+          Make agent
         </button>
         <button type="button" onClick={() => canvas.removeNote(note.id)}>
           Delete

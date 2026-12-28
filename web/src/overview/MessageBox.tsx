@@ -77,9 +77,9 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   const aboutIdea = about !== null && !only && !picked && !ofIdea && target?.placeKind === "main" ? about : null;
   const hint = !target
     ? targets.length > 0 ? "This project has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
-    : selectedIdeaId && !ofIdea && !picked && !aboutIdea ? `This Idea has no chat, so the message goes to ${targetName(target)}.` : null;
+    : selectedIdeaId && !ofIdea && !picked && !aboutIdea ? `This agent has no connected chat, so the message goes to ${targetName(target)}.` : null;
   const text = draft.trim();
-  const sentText = text && withNotes(aboutIdea ? `About the Idea "${aboutIdea}":\n\n${text}` : text, mentions);
+  const sentText = text && withNotes(aboutIdea ? `About the persistent agent "${aboutIdea}":\n\n${text}` : text, mentions);
   const tooLong = sentText.length > MAX_TEXT
     ? `This is ${sentText.length.toLocaleString("en-US")} characters, and a message can have ${MAX_TEXT.toLocaleString("en-US")}. Shorten it${mentions.length > 0 ? " or remove a note" : ""}.` : null;
 
@@ -178,7 +178,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
             onClick={() => setOpen(!open)}
           >
             <span className="ov-to-label">To:</span>
-            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea && !only ? "This Idea" : aboutIdea ? "Main, about this Idea" : targetName(target)}</span>
+            <span className="ov-to-name">{!target ? "Choose" : target === ofIdea && !only ? "This agent" : aboutIdea ? "Main, about this agent" : targetName(target)}</span>
             {!only && <Icon name="swap" />}
           </button>
           <button type="submit" className="ov-send" aria-label="Send" title="Send (⌘Enter)" disabled={!text || tooLong !== null || !target || busy}>

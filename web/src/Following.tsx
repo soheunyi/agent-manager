@@ -383,8 +383,8 @@ export function WorkstreamCard(
         </div>
         <div className="thread-actions">
           {pendingIdeas > 0 && (
-            <span className="pill p-blocked" title="Idea-map changes awaiting your approval">
-              {pendingIdeas} idea{pendingIdeas === 1 ? "" : "s"} to approve
+            <span className="pill p-blocked" title="Changes on the Agents map awaiting your approval">
+              {pendingIdeas} agent{pendingIdeas === 1 ? "" : "s"} to approve
             </span>
           )}
           <button
@@ -439,7 +439,7 @@ export function WorkstreamCard(
                 type="button"
                 className="link"
                 disabled={copyingHandoff}
-                title="Copy a concise markdown handoff (active ideas, findings, to-dos, live workers, and recent Main turns) to paste into a fresh Main chat"
+                title="Copy a concise markdown handoff (active persistent agents, findings, to-dos, live workers, and recent Main turns) to paste into a fresh Main chat"
                 onClick={() => {
                   setCopyingHandoff(true);
                   void getMainHandoff(ws.id)
@@ -474,7 +474,7 @@ export function WorkstreamCard(
                   const ideas = props.ideas.filter((i) => i.workstreamId === ws.id).length;
                   const ok = window.confirm(
                     `Delete the project "${ws.name}"?\n\n` +
-                      `Its idea map (${ideas} idea${ideas === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
+                      `Its Agents map (${ideas} persistent agent${ideas === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
                       `Its ${ws.threadIds.length} thread${ws.threadIds.length === 1 ? "" : "s"} stay${ws.threadIds.length === 1 ? "s" : ""} and move${ws.threadIds.length === 1 ? "s" : ""} to "Not linked"; no agent is stopped. This cannot be undone.`,
                   );
                   if (ok) actions.remove(ws.id);

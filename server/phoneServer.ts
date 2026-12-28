@@ -259,7 +259,7 @@ function escapeHtml(text: string): string {
 export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHandoffGuide): string {
   const wsHtml =
     projected.workstreams.length === 0
-      ? `<p class="muted">No workstreams currently tracked.</p>`
+      ? `<p class="muted">No projects currently tracked.</p>`
       : projected.workstreams
           .map((ws) => {
             const ideaRows = ws.ideas
@@ -277,7 +277,7 @@ export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHa
             return `<section class="card">
   <div class="row"><h2>${escapeHtml(ws.name)}</h2><span class="badge">${ws.counts.pendingApprovals} pending</span></div>
   <p class="meta">Working ${ws.counts.working} · Blocked ${ws.counts.blocked} · Idle ${ws.counts.idle} · Queued ${ws.counts.queuedMessages} · Open to-dos ${ws.counts.openTodos}</p>
-  ${ideaRows ? `<ul class="list">${ideaRows}</ul>` : `<p class="muted">No ideas yet.</p>`}
+  ${ideaRows ? `<ul class="list">${ideaRows}</ul>` : `<p class="muted">No persistent agents yet.</p>`}
 </section>`;
           })
           .join("");
@@ -315,7 +315,7 @@ export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHa
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agent Manager · Read-Only Phone Status</title>
+  <title>Project Atlas · Read-Only Phone Status</title>
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f6f4ef; color: #1f2421; line-height: 1.45; }
     main { max-width: 680px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -336,10 +336,10 @@ export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHa
   <main>
     <header class="card">
       <div class="row">
-        <h1>Agent Manager</h1>
+        <h1>Project Atlas</h1>
         <span class="badge">read-only phone view</span>
       </div>
-      <p class="meta">Workstreams ${projected.summary.workstreamCount} · Pending approvals ${projected.summary.pendingApprovals} · Blocked ${projected.summary.blockedAgents} · Working ${projected.summary.workingAgents} · Open to-dos ${projected.summary.openTodos}</p>
+      <p class="meta">Projects ${projected.summary.workstreamCount} · Pending approvals ${projected.summary.pendingApprovals} · Blocked ${projected.summary.blockedAgents} · Working ${projected.summary.workingAgents} · Open to-dos ${projected.summary.openTodos}</p>
       <p class="meta">${escapeHtml(handoff.readOnlyNotice)}</p>
     </header>
     ${wsHtml}

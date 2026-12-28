@@ -265,12 +265,12 @@ it("renders the server header and per-Idea controls even with a parked coordinat
   }));
   try {
     const root=card(ws.id);
-    expect(root).toContain("Server dispatch · 1 eligible Idea");
+    expect(root).toContain("Server dispatch · 1 eligible agent");
     expect(root).not.toMatch(/Start coordinator|Rotate coordinator|ask the coordinator/);
-    expect(card(b.owner.idea)).toContain("Request workers from this Idea chat.");
+    expect(card(b.owner.idea)).toContain("Request workers from the connected chat.");
     route.eligibleIdeas=[];
     route.state="no-eligible-idea";
-    expect(card(b.owner.idea)).toContain("Direct worker requests are unavailable for this Idea.");
+    expect(card(b.owner.idea)).toContain("Direct worker requests are unavailable for this agent.");
   }finally{await run.close();}
 });
 
