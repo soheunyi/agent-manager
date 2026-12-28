@@ -637,7 +637,9 @@
 .ov-said time, .ov-said footer, .ov-report time { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-said.is-you { display: flex; flex-direction: column; align-self: flex-end; align-items: flex-end; max-width: min(500px, 86%); }
 .ov-said.is-you > div { padding: 9px 14px; border-radius: 12px; background: var(--ov-fill); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.ov-said.is-you footer { display: flex; gap: 8px; padding-top: 4px; }
+.ov-said > header small { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
+.ov-said.is-you footer .ov-link { padding: 0; font-size: 12px; line-height: 16px; }
+.ov-said.is-you footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 4px; }
 .ov-report summary { display: flex; align-items: baseline; gap: 6px; color: var(--ov-ink-3); cursor: pointer; list-style: none; }
 .ov-report summary::-webkit-details-marker { display: none; }
 .ov-report summary strong { flex: none; max-width: 45%; overflow: hidden; color: var(--ov-ink-2); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }

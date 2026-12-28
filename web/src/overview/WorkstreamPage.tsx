@@ -17,7 +17,7 @@ import { Divider } from "./Divider.tsx";
 import { Findings, useFindings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
 import { MessageBox } from "./MessageBox.tsx";
-import { activeRows, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
+import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { NameForm, Sidebar, StreamList, type StreamRow } from "./Sidebar.tsx";
 import { NeedDock, type NeedActions } from "./SidePanel.tsx";
 import { useLook } from "./useLook.ts";
@@ -241,6 +241,7 @@ export function WorkstreamPage({ ws, snapshot, drafts, onDraft, renderOpen, ...p
       agent={chat}
       chat={idea ? kindName(chat) : "Main"}
       isMain={idea === null}
+      working={agentGlyph(chat, world) === "work"}
       triage={world.triage}
       logs={log.logs}
       nameOf={nameOf}

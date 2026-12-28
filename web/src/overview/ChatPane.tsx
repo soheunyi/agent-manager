@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { mergeConversation, type Entry } from "./conversation.ts";
+import { mergeConversation, sentState, type Entry } from "./conversation.ts";
 import { clock, kindName } from "./model.ts";
 import { Prose } from "./Prose.tsx";
 import { plainText } from "./prose.ts";
@@ -15,11 +15,12 @@ const NEAR_END = 48;
 /** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
 const opened = new Set<string>();
 
-export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
+export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
   /** What the chat is called above its messages. */
   chat: string;
   isMain: boolean;
+  working: boolean;
   triage: AttentionTriageSnapshot | undefined;
   /** Null while they load. */
   logs: MessageLog[] | null;
@@ -115,6 +116,14 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
     }, () => setFailed(true)).finally(() => setBusy(false));
   };
 
+  const app = kindName(agent);
+  // Without a transcript a reply cannot be seen, so its absence says nothing.
+  const said = state === "ready" || state === "missing";
+  const onOpenChat = { label: agent.herdr ? "Go to pane" : `Open in ${app}`, run: onOpen };
+  const message = (e: Entry) => (
+    <Message key={e.key} entry={e} now={now} folded={isMain} onOpen={onOpenChat}
+      sent={e.from === "you" && (said || e.waits !== "reply") ? sentState(e, app, working, now) : null} />
+  );
   const divider = marked && (
     <div ref={mark} className="ov-since"><span>New since {clock(since!, now).replace(/^Yesterday/, "yesterday")}</span></div>
   );
@@ -136,9 +145,9 @@ export function ChatPane({ agent, chat, isMain, triage, logs, nameOf, news, sinc
           )}
           {ready && <Unreadable state={state} agent={agent} chat={chat} empty={entries.length === 0} onOpen={onOpen} />}
           {!ready && <p className="ov-quiet">Loading the conversation…</p>}
-          {ready && entries.slice(0, markAt).map((e) => <Message key={e.key} entry={e} now={now} folded={isMain} />)}
+          {ready && entries.slice(0, markAt).map(message)}
           {ready && summary}
-          {ready && entries.slice(markAt).map((e) => <Message key={e.key} entry={e} now={now} folded={isMain} />)}
+          {ready && entries.slice(markAt).map(message)}
         </div>
       </div>
       {away && ready && <button type="button" className="ov-to-end" onClick={toEnd}>Newest message</button>}
@@ -162,7 +171,15 @@ function Unreadable({ state, agent, chat, empty, onOpen }: { state: Transcript["
   );
 }
 
-function Message({ entry, now, folded }: { entry: Entry; now: number; folded: boolean }) {
+function Message({ entry, now, folded, sent, onOpen }: {
+  entry: Entry;
+  now: number;
+  folded: boolean;
+  /** Where a message of the user has got to. Null for the messages of others. */
+  sent: ReturnType<typeof sentState>;
+  /** Opens the chat in its own app. */
+  onOpen: { label: string; run: () => void };
+}) {
   const [whole, setWhole] = useState(false);
   const time = <time dateTime={new Date(entry.at).toISOString()}>{clock(entry.at, now)}</time>;
   if (entry.from === "agent" && folded) {
@@ -180,13 +197,17 @@ function Message({ entry, now, folded }: { entry: Entry; now: number; folded: bo
       <article className="ov-said is-you" aria-label="You">
         <div>{long ? `${entry.text.slice(0, LONG_MESSAGE).trimEnd()}…` : entry.text}</div>
         {long && <button type="button" className="ov-link" onClick={() => setWhole(true)}>Show all</button>}
-        <footer>{entry.state && <span>{entry.state}</span>}{time}</footer>
+        <footer>
+          {sent && <span role="status">{sent.text}</span>}
+          {sent?.open && <button type="button" className="ov-link" onClick={onOpen.run}>{onOpen.label}</button>}
+          {time}
+        </footer>
       </article>
     );
   }
   return (
     <article className="ov-said" aria-label={entry.who}>
-      <header><strong>{entry.who}</strong>{time}</header>
+      <header><strong>{entry.who}</strong>{time}{entry.state && <small>{entry.state}</small>}</header>
       <Prose source={entry.text} />
     </article>
   );
