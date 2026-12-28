@@ -1,6 +1,6 @@
 // The map of the research: notes placed by hand, lines between them, and ways into the records and sources behind them.
 
-import { applyNodeChanges, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlow, useStore, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { applyNodeChanges, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlow, type Edge, type EdgeProps, type InternalNode, type Node, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { AtlasNote } from "../../../shared/projectAtlas.ts";
@@ -18,6 +18,8 @@ const SIDES = [Position.Right, Position.Bottom, Position.Left, Position.Top];
 const READABLE = 0.8;
 /** The zoom a map opens at when all of it would be too small, and the least one a chosen note is brought into view with. */
 const OPENING = 0.9;
+/** On a map seen from far away the lines get wider, so that they do not fade. It goes in steps, so most zooming draws nothing again. */
+const farOf = (zoom: number): number => Math.min(2.5, Math.max(1, Math.round(8 / zoom) / 10));
 /** The tools stand below the notes. In a narrow column there are two rows of them, as in research.css. */
 const toolsHeight = (width: number): number => (width <= 480 ? 104 : 64);
 const fit = (width: number) => ({ padding: { top: "8px", left: "24px", right: "24px", bottom: `${toolsHeight(width)}px` }, maxZoom: 1.15, minZoom: 0.2 }) as const;
@@ -157,14 +159,11 @@ const box = (n: InternalNode) => ({ x: n.internals.positionAbsolute.x, y: n.inte
 function Line({ id, source, target, selected, data }: EdgeProps) {
   const { store } = useHeld();
   const drawn = data?.drawn as Drawn | null | undefined;
-  // On a map seen from far away the lines get wider, so that they do not fade. In steps, or every zoom would draw them all.
-  const far = useStore((s) => Math.min(2.5, Math.max(1, Math.round(8 / s.transform[2]) / 10)));
   if (!drawn) return null;
-  const weight = { "--rs-far": far } as CSSProperties;
   return (
     <>
-      <BaseEdge id={id} path={drawn.line} interactionWidth={18} style={weight} />
-      <path className="rs-head" d={drawn.head} style={weight} />
+      <BaseEdge id={id} path={drawn.line} interactionWidth={18} />
+      <path className="rs-head" d={drawn.head} />
       {selected && (
         <EdgeLabelRenderer>
           <button type="button" className="connection-remove visible nodrag nopan" aria-label="Remove this line" title="Remove this line"
@@ -209,6 +208,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   const moved = useRef(store.kept.view !== null);
   /** Some notes are out of sight. */
   const [partly, setPartly] = useState(false);
+  const [far, setFar] = useState(() => farOf(store.kept.view?.zoom ?? 1));
   const shown = useMemo(() => (fresh ? [...map.notes, fresh] : map.notes), [map.notes, fresh]);
   const [nodes, setNodes] = useState(() => nodesOf(shown));
   useEffect(() => setNodes((prev) => nodesOf(shown).map((n) => ({ ...prev.find((p) => p.id === n.id), ...n }))), [shown]);
@@ -366,7 +366,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
         </div>
         <SaveLine store={store} research={research} flash={flash} />
         <div className="idea-layout">
-          <div ref={canvas} className="idea-canvas is-free" tabIndex={-1}
+          <div ref={canvas} className="idea-canvas is-free" tabIndex={-1} style={{ "--rs-far": far } as CSSProperties}
             onDoubleClick={(e) => ready && (e.target as Element).classList.contains("react-flow__pane") && add({ x: e.clientX - 12, y: e.clientY - 18 })}
             onKeyDown={(e) => {
               if (!(e.target instanceof HTMLTextAreaElement) && ready && e.key === "Escape") store.set({ selected: null, line: null });
@@ -412,6 +412,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
                 setMenu(null);
                 if (e) moved.current = true;
               }}
+              onMove={(_, view) => setFar(farOf(view.zoom))}
               onMoveEnd={(_, view) => {
                 if (moved.current) store.keepView(view);
                 look();
