@@ -315,6 +315,12 @@ const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
     columns: ["workstream_id", "root", "note_id", "place", "created_at"],
     primaryKey: ["workstream_id", "root", "note_id", "place"],
   },
+  // Created when the user first connects a chat of another machine to an Idea.
+  idea_remote_chats: {
+    columns: ["idea_id", "link_id", "hub", "machine", "enrollment", "provider", "session", "title", "linked_at"],
+    primaryKey: ["idea_id"],
+    uniqueSets: [["hub", "machine", "provider", "session"]],
+  },
   router_sends: {
     columns: [
       "draft_id", "target_agent_id", "target_title", "workstream_id", "workstream_name",

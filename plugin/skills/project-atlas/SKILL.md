@@ -1,19 +1,26 @@
 ---
 name: project-atlas
-description: Track tasks and messages in Project Atlas (formerly Agent Manager), find your Idea, request workers, or manage a Project (workstream). Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity, also when a message names the agent-manager skill, its earlier name. Excludes Claude Task subagents.
+description: Track tasks and messages in Project Atlas (formerly Agent Manager), find your persistent agent (Idea), request workers, or manage a Project (workstream). Use on startup, task switches, inbox notices and worker coordination in Codex, Claude or Antigravity, also when a message names the agent-manager skill, its earlier name. Excludes Claude Task subagents.
 ---
 
 # Project Atlas
 
-Project Atlas is the new name of Agent Manager. The page calls a `workstream` a Project. Use the new words with the user. Keep the old ones exactly as they are in commands, paths, headers, API fields and `[Agent Manager]` messages. In these guides, a Project is that group of Ideas. A lowercase project is a code or research folder, and Project History is the record of decisions in that folder.
+Project Atlas is the new name of Agent Manager. Use these words with the user:
+
+- A **Project** is a `workstream`: Main and a group of persistent agents. A lowercase project is a code or research folder, and Project History is the record of decisions in that folder.
+- A **persistent agent** is an `idea`, also written Idea: a lasting role on the Agents map with its own area of work. It can keep its context and findings when another chat replaces its connected chat. It does not run all the time, and the role alone gives no access or permission. A lowercase idea in the user's notes is only an idea.
+- A **connected chat** is the desktop conversation that now works for a persistent agent. Older text calls it an Idea chat or idea thread.
+- **Main** coordinates the Project. A **worker** is a helper for one task.
+
+Keep the old words exactly as they are in commands, paths, headers, API fields, approval lines and `[Agent Manager]` messages.
 
 This skill replaces the `agent-manager` skill. Older messages can still name that one. The `agent-manager` folder stays, without a skill of its own, because it holds the role guides and tools: `~/.agents/skills/agent-manager` in Codex, `~/.claude/skills/agent-manager` in Claude and `~/.gemini/config/plugins/agent-manager/skills/agent-manager` in Antigravity. The server accepts worker and map requests only from those paths.
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to an Idea automatically enables worker requests once verified in its active local Project. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
+Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to a persistent agent automatically enables worker requests once verified in its active local Project. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
 
-In an active server-managed Project, the server handles eligible ready PRs. Keep review-only changes in draft. Only the user can answer a protected approval, in the originating Idea chat or in the current Main chat. See the review section of `idea.md`. The server sends that question to both chats. Leave Main asleep for ordinary merges, unless Main explicitly asked for this result.
+In an active server-managed Project, the server handles eligible ready PRs. Keep review-only changes in draft. Only the user can answer a protected approval, in the connected chat that the PR came from or in the current Main chat. See the review section of `idea.md`. The server sends that question to both chats. Leave Main asleep for ordinary merges, unless Main explicitly asked for this result.
 
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
@@ -46,7 +53,7 @@ curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r '.agents[] | [(.herdr.paneId /
 
 ## 3. Report your current task
 
-Describe the work in one line (≤300 characters). Avoid status or step updates. Main and idea threads set it on a new goal or topic. Workers set it once per brief. Never copy a worker’s task. Correct a wrong task immediately. Send `""` when finished with no next task.
+Describe the work in one line (≤300 characters). Avoid status or step updates. Main and connected chats set it on a new goal or topic. Workers set it once per brief. Never copy a worker’s task. Correct a wrong task immediately. Send `""` when finished with no next task.
 
 ```sh
 curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/json" \
@@ -66,7 +73,7 @@ curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/
 - `queued` means the desktop inbox holds it, even if a notice is unconfirmed. Never resend.
 - `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
-Only the current Main of the Project named `Agent Manager` can pause or resume PR reviews (`review-pause.md`) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
+Only the current Main of the Project that reviews this app's repository, named `Agent Manager` or `Project Atlas`, can pause or resume PR reviews (`review-pause.md`) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
 
 ## 5. Read your role guide
 
@@ -76,7 +83,7 @@ Read the indicated files in the `agent-manager` folder. In Codex use `cat ~/.age
 
 | Signal | Role and limits | Guide |
 |---|---|---|
-| `place=main` or `isMain: true` | Main discusses plans and monitors the Project. Leave owned implementation to the idea. | `main.md`, then `idea.md` |
-| `place=idea` or `agent.place: "idea"` with an idea | Work only on your linked idea. Use direct requests from the verified linked chat. If the route is missing, check whoami and report the actual state. Never prompt workers yourself. | `idea.md` |
-| `place=member` or `agent.place: "idea"` with `idea: null` | Member without an idea. Direct dispatch is unavailable. | `idea.md` |
+| `place=main` or `isMain: true` | Main discusses plans and monitors the Project. Leave owned implementation to the persistent agent that owns it. | `main.md`, then `idea.md` |
+| `place=idea` or `agent.place: "idea"` with an idea | This chat is connected to a persistent agent. Work only in that agent's area. Use direct requests from the verified connected chat. If the route is missing, check whoami and report the actual state. Never prompt workers yourself. | `idea.md` |
+| `place=member` or `agent.place: "idea"` with `idea: null` | Member not connected to a persistent agent. Direct dispatch is unavailable. | `idea.md` |
 | Herdr pane with a worker brief | Do only the assigned brief and report results. | `worker.md` |

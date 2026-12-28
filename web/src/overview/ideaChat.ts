@@ -1,7 +1,7 @@
 // Which chats an Idea can take, the note that starts a new one, and how a chat changes its place.
 
 import type { AgentView, IdeaView, WorkstreamView } from "../../../shared/types.ts";
-import { addWorkstreamThread, patchAgent } from "../api.ts";
+import { addWorkstreamThread, patchAgent, removeWorkstreamThread } from "../api.ts";
 import { eligibleThreadCandidates } from "../threadCandidates.ts";
 import { kindName, since, type World } from "./model.ts";
 
@@ -88,4 +88,20 @@ export async function moveChat(agentId: string, from: Seat | null, to: Seat | nu
     if (from && to && from.wsId !== to.wsId) await seat(from, to.wsId).catch(() => {}); // the first error is the one to show
     throw err;
   }
+}
+
+/** Takes back that a chat came from `seat` to `here`. `restoreHub` connects the Hub Mac chat that it replaced there. */
+export async function undoConnect(agentId: string, seat: Seat | null, here: Seat, restoreHub: (() => Promise<unknown>) | null): Promise<void> {
+  // The hub can refuse. Asking it first leaves the new chat in place then.
+  if (restoreHub) await restoreHub();
+  if (!seat) {
+    await moveChat(agentId, here, null);
+    // The first chat of a workstream becomes its Main, and a Main stays when it loses its Idea.
+    return void (await removeWorkstreamThread(here.wsId, agentId));
+  }
+  if (!restoreHub) return moveChat(agentId, here, seat);
+  // The chat has lost its Idea now, but it is still in this workstream if it became its Main. So it always joins its own
+  // workstream again. A failure must not put it back on the Idea here: that would remove the hub chat.
+  await addWorkstreamThread(seat.wsId, agentId);
+  if (seat.ideaId) await patchAgent(agentId, { ideaId: seat.ideaId });
 }
