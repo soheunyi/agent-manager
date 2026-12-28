@@ -125,6 +125,15 @@ describe.runIf(onMac && fs.existsSync(APP))("together with the installed Researc
     }
   });
 
+  it("lists records in the same order, also with dates of different lengths", async () => {
+    for (const [name, date] of [["2026-01-09_a.md", "2026-01"], ["2026-01-01_b.md", "2026-01-02"], ["2026-01-05_c.md", "2026-01-02"], ["2025-12-31_d.md", "2026"]]) {
+      fs.writeFileSync(path.join(root, "project-history", name!), `---\ndate: ${date}\n---\n# x\n`);
+    }
+    const ours = (await loadRecords(root)).records.map((r) => r.name);
+    expect(ours).toEqual(["2026-01-05_c.md", "2026-01-01_b.md", "2026-01-09_a.md", "2025-12-31_d.md"]);
+    expect(JSON.parse(run("print(json.dumps([r['name'] for r in w.records()['records']]))"))).toEqual(ours);
+  });
+
   it("reads records the same way", () => {
     const samples: Record<string, string> = {
       "2026-01-02_plain.md": "No heading\n",
@@ -339,7 +348,11 @@ describe.runIf(onMac)("routes", () => {
       expect((await get(p)).status).toBe(403);
       expect((await call("POST", "/source/open", { path: p })).status).toBe(403);
     }
-    expect((await get(".env")).status).toBe(415);
+    for (const name of [".env", "a.constructor", "a.__proto__", "a.toString"]) {
+      fs.writeFileSync(path.join(root, name), "KEY=1");
+      expect((await get(name)).status).toBe(415);
+      expect((await call("POST", "/source/open", { path: name })).status).toBe(415);
+    }
     expect((await get("none.md")).status).toBe(404);
     expect(opened).toEqual([]);
     expect((await call("POST", "/source/open", { path: "paper.pdf" })).body).toMatchObject({ result: "opened" });

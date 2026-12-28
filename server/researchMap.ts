@@ -295,11 +295,12 @@ export async function loadRecords(root: string): Promise<{ records: AtlasRecord[
       skipped.push(name);
     }
   }));
-  const newest = (a: AtlasRecord, b: AtlasRecord) => (a.date + a.name < b.date + b.name ? 1 : -1);
+  const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const newest = (a: AtlasRecord, b: AtlasRecord) => compare(b.date, a.date) || compare(b.name, a.name);
   return { records: records.sort(newest), skipped: skipped.sort() };
 }
 
-const IMAGES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+const IMAGES = new Map([["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["gif", "image/gif"], ["webp", "image/webp"]]);
 /** The kinds of file that the Research Manager app opens. A file without one of these, such as .env, stays closed. */
 const TEXTS = new Set("md txt tex csv tsv json yaml yml py r ipynb jl js ts rs cpp sql toml log bib css go java".split(" "));
 const OTHERS = new Set("pdf docx pptx xlsx parquet".split(" "));
@@ -321,7 +322,7 @@ export async function sourcePath(root: string, written: unknown, from: unknown):
   if (!isInside(real, root)) throw new RegistryError(403, "only files inside the project can be opened here");
   if (!(await fs.stat(real)).isFile()) throw new RegistryError(400, "that is not a file");
   const ext = extensionOf(real);
-  if (!IMAGES[ext] && !TEXTS.has(ext) && !OTHERS.has(ext)) throw new RegistryError(415, "this kind of file cannot be shown");
+  if (!IMAGES.has(ext) && !TEXTS.has(ext) && !OTHERS.has(ext)) throw new RegistryError(415, "this kind of file cannot be shown");
   return real;
 }
 
@@ -331,8 +332,8 @@ export async function readSource(root: string, real: string): Promise<AtlasSourc
   try {
     const stat = await handle.stat();
     const source: AtlasSource = { path: path.relative(root, real), title: path.basename(real), modifiedAt: Math.round(stat.mtimeMs), kind: "other" };
-    if (IMAGES[ext] && stat.size <= MAX_IMAGE_BYTES) {
-      return { ...source, kind: "image", dataUrl: `data:${IMAGES[ext]};base64,${(await handle.readFile()).toString("base64")}` };
+    if (IMAGES.has(ext) && stat.size <= MAX_IMAGE_BYTES) {
+      return { ...source, kind: "image", dataUrl: `data:${IMAGES.get(ext)};base64,${(await handle.readFile()).toString("base64")}` };
     }
     if (!TEXTS.has(ext)) return source;
     const buffer = Buffer.alloc(Math.min(stat.size, MAX_TEXT_BYTES));
