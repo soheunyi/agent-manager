@@ -607,3 +607,21 @@ describe("formulas", () => {
     expect(plainText("**Error** is $e^2$")).toBe("Error is e^2");
   });
 });
+
+it("links to a page or an item in Zotero, and to no other app", () => {
+  const html = (source: string) => renderToStaticMarkup(createElement(Prose, { source }));
+  for (const address of [
+    "zotero://open-pdf/library/items/ABCD2345?page=8",
+    "zotero://open-pdf/groups/123456/items/ABCD2345?page=8&annotation=WXYZ6789",
+    "zotero://open/library/items/ABCD2345",
+    "zotero://select/library/items/ABCD2345",
+    "zotero://select/groups/123456/collections/ABCD2345/items/WXYZ6789",
+  ]) {
+    const href = `href="${address.replaceAll("&", "&amp;")}"`;
+    expect(html(`[해당 부분 열기](${address})`)).toBe(`<div class="ov-prose"><p><a ${href} rel="noreferrer">해당 부분 열기</a></p></div>`);
+    expect(html(`See ${address}.`)).toContain(`<a ${href}`);
+  }
+  for (const address of ["zotero://debug/x", "zotero://open-pdf/", "javascript:alert(1)", "javascript:zotero://select/x", "vscode://file/a", "x-apple.systempreferences:a"]) {
+    expect(html(`[a](${address})`)).not.toContain("<a ");
+  }
+});
