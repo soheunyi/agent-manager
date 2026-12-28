@@ -4,7 +4,7 @@
 
 import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
-import { noticeInProgress, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
+import { noticeInProgress, offerAgyNotice, sendHeldCodexNotice, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -37,7 +37,7 @@ export interface ActionContext {
   prompt: (paneId: string, text: string) => Promise<void>;
   sendCodexDirect?: (threadId: string, text: string) => Promise<boolean>;
   queueCodexNotice?: (threadId: string, messageId: number) => Promise<void>;
-  /** Runs a queued notice in a closed Codex Desktop chat, for a message the user sent. True when Codex was asked to. */
+  /** Runs a queued notice in a closed Codex Desktop chat (see wakeForUser). True when Codex was asked to. */
   wakeClosedCodexChat?: (threadId: string, messageId: number) => Promise<boolean>;
   /** Fresh transcript evidence for this Codex chat, read again while waiting for inbox pickup. */
   isCodexTurnInProgress?: (threadId: string) => boolean;
@@ -270,12 +270,14 @@ export async function sendMessage(ctx: ActionContext, body: Partial<SendRequest>
 }
 
 /**
- * Sends one notice to each Claude chat that is reachable again and still has unread chat messages whose
- * notice was never written. The notice names the newest one; the chat then reads its whole inbox.
+ * Sends one notice to each chat that is reachable again and still has unread messages whose notice was never
+ * sent. The notice names the newest one; the chat then reads its whole inbox. `idle` answers for Claude and
+ * `agyIdle` for Antigravity. A Codex chat waits here only when the server stopped before it queued the notice.
  */
 export async function noticeReturnedClaudeChats(
   ctx: ActionContext,
   idle: (hostId: string, cliId: string) => Promise<boolean>,
+  agyIdle: (conversationId: string) => boolean = () => false,
 ): Promise<void> {
   const waiting = unwrittenNotices(ctx.registry);
   const newestUnread = (agentId: string) =>
@@ -286,8 +288,12 @@ export async function noticeReturnedClaudeChats(
       continue;
     }
     const to = ctx.agents.find((a) => a.id === agentId);
-    if (!to?.app?.cliSessionId || to.stopped || to.source !== "claude-app") continue;
-    if (!(await idle(to.app.id, to.app.cliSessionId))) continue;
+    if (!to?.app || to.stopped) continue;
+    const { id: chat, cliSessionId } = to.app;
+    const reachable = to.source === "claude-app" ? !!cliSessionId && await idle(chat, cliSessionId)
+      : to.source === "agy-app" ? agyIdle(chat)
+      : to.source === "codex-app";
+    if (!reachable) continue;
     // Check again after the await: another notice may be in progress, or the user may have prompted the
     // chat, which delivers the inbox.
     if (noticeInProgress(ctx.registry, agentId)) continue;
@@ -334,17 +340,23 @@ const CODEX_INBOX_GRACE_MS = 15_000;
 const CODEX_INBOX_RECHECK_MS = 500;
 
 /** True if a fallback wake was submitted. An active chat can take the inbox at its next tool hook. */
-export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number): Promise<boolean> {
+export async function wakeCodexInbox(ctx: ActionContext, threadId: string, messageId: number, rememberUnwritten: boolean): Promise<boolean> {
   const pickedUp = () => ctx.registry.message(messageId)?.read_at != null;
-  const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
-  let remaining = CODEX_INBOX_GRACE_MS;
-  while (remaining > 0 && ctx.isCodexTurnInProgress?.(threadId) && !pickedUp()) {
-    await new Promise<void>(resolve => setTimeout(resolve, Math.min(remaining, CODEX_INBOX_RECHECK_MS)));
-    remaining = deadline - performance.now();
-  }
-  // Once Codex accepts a queue prompt it may appear after the chat reads the inbox.
-  if (pickedUp()) return false;
-  await ctx.queueCodexNotice!(threadId, messageId);
+  const wait = async () => {
+    const deadline = performance.now() + CODEX_INBOX_GRACE_MS;
+    let remaining = CODEX_INBOX_GRACE_MS;
+    while (remaining > 0 && ctx.isCodexTurnInProgress?.(threadId) && !pickedUp()) {
+      await new Promise<void>(resolve => setTimeout(resolve, Math.min(remaining, CODEX_INBOX_RECHECK_MS)));
+      remaining = deadline - performance.now();
+    }
+    // Once Codex accepts a queue prompt it may appear after the chat reads the inbox.
+    return !pickedUp();
+  };
+  const send = async () => { await ctx.queueCodexNotice!(threadId, messageId); };
+  const agentId = ctx.registry.message(messageId)?.to_agent_id;
+  if (agentId) return sendHeldCodexNotice(ctx.registry, agentId, messageId, wait, send, rememberUnwritten);
+  if (!await wait()) return false;
+  await send();
   return true;
 }
 
@@ -354,7 +366,7 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
       return ctx.registry.message(message.id) ?? message;
     }
     try {
-      const status = await ctx.sendAgyNotice!(app.id, message.id);
+      const status = await offerAgyNotice(ctx.registry, message.to_agent_id, message.id, () => ctx.sendAgyNotice!(app.id, message.id), rememberUnwritten);
       if (status === "sent") return { ...message, agyNotice: "sent" };
       if (status === "unconfirmed") {
         return { ...message, agyNotice: "unconfirmed", noticeError: "the Antigravity wake sidecar did not confirm delivery; the message waits in its inbox" };
@@ -377,7 +389,7 @@ async function sendWake(ctx: ActionContext, app: NonNullable<AgentView["app"]>, 
     }
   }
   try {
-    if (await wakeCodexInbox(ctx, app.id, message.id)) return { ...message, codexNotice: "queued" };
+    if (await wakeCodexInbox(ctx, app.id, message.id, rememberUnwritten)) return { ...message, codexNotice: "queued" };
     return ctx.registry.message(message.id) ?? message;
   } catch (err) {
     return { ...message, codexNotice: "unconfirmed", noticeError: deliveryError(err) };

@@ -4,6 +4,8 @@
 export type View = "split" | "list" | "map";
 
 export const RAIL_WIDTH = 56;
+/** From this width the research map and the conversation still both have the room they need. */
+export const RESEARCH_SPLIT_MIN = 900;
 /** Below this the conversation stacks its rows. */
 export const TALK_ROOMY_MIN = 480;
 

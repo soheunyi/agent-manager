@@ -99,3 +99,21 @@ export function withEarlier(known: TranscriptHistoryResponse, earlier: Transcrip
   const first = known.messages[0]?.seq ?? Infinity;
   return { ...known, messages: [...earlier.messages.filter((m) => m.seq < first), ...known.messages], hasMore: earlier.hasMore };
 }
+
+/** The message at the top of a conversation that was left before its end, and how far it was scrolled past. */
+export interface ReadingPlace {
+  entry: string;
+  at: number;
+  past: number;
+}
+
+/**
+ * Where the message is now. It can be missing, when earlier messages were loaded or a sent one now stands in the
+ * transcript. Then the next one in time stands for it. Null when nothing that late is left.
+ */
+export function findPlace(entries: readonly Pick<Entry, "key" | "at">[], left: ReadingPlace): { index: number; past: number } | null {
+  const same = entries.findIndex((e) => e.key === left.entry);
+  if (same >= 0) return { index: same, past: left.past };
+  const next = entries.findIndex((e) => e.at >= left.at);
+  return next >= 0 ? { index: next, past: 0 } : null;
+}

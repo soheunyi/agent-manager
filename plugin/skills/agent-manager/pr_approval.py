@@ -15,7 +15,7 @@ from pr_review import COMMENT_PREFIX, TEST, changed_lines
 GATE_PATHS = {"plugin/skills/agent-manager/pr_approval.py", "plugin/skills/agent-manager/pr_merge.py",
               "plugin/skills/agent-manager/pr_integration.py", "plugin/skills/agent-manager/pr_runtime.py",
               "plugin/skills/agent-manager/pr_review.py",
-              "server/mergeApproval.ts", "server/mergeQueue.ts"}
+              "server/mainBinding.ts", "server/mergeApproval.ts", "server/mergeQueue.ts"}
 REASONS = {
     "approval-rules": "it changes how merges are reviewed or when they need the user's approval",
     "existing-data": "it can change or delete data that is already stored",
@@ -56,12 +56,12 @@ def approval_reasons(files):
     return sorted(reasons)
 
 
-def approval_question(number, nonce, reasons):
+def approval_question(number, nonce, reasons, replaces=False):
     why = "; ".join(REASONS[r] for r in reasons)
     code = f"#{number} {nonce}"
-    return (f"PR #{number} waits for the user's merge approval because {why}. Tell the user in one or two plain "
+    new = "This code replaces the earlier one, which no longer counts. " if replaces else ""
+    return (f"PR #{number} waits for the user's merge approval because {why}. {new}Tell the user in one or two plain "
             "sentences what they would notice or could lose, without implementation details, and what you recommend. "
-            f"Then ask for exactly one line, in this Idea chat or in the current Main chat: ‘approve {code}’ or "
-            f"‘decline {code}’. A decline in either chat wins. After a server restart or a change of Main, "
-            "only this Idea chat counts for this code. "
+            f"Then ask for exactly one line, in the Idea chat that owns the PR or in the current Main chat: ‘approve {code}’ "
+            f"or ‘decline {code}’. A decline in either chat wins. The code stays valid after a server restart. "
             "An agent cannot approve for the user.")

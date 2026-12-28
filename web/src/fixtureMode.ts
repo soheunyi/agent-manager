@@ -86,6 +86,7 @@ import { ideaChatAgentIds, resolveAgentSessionJoins } from "../../shared/triage.
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../../shared/router.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
 import { loadFixtureDataset, type FixtureDataset } from "./fixtures/m1aFixtures.ts";
+import { answerAtlas, type AtlasFixture } from "./fixtures/researchFixtures.ts";
 
 export interface CapturedWrite {
   at: number;
@@ -225,6 +226,7 @@ export class FixtureStore {
   private timeline: TimelineResponse;
   private todos: TodoView[];
   private canvases = new Map<string, IdeaCanvasView>();
+  private atlases = new Map<string, AtlasFixture>();
   private transcripts: TranscriptMessageView[];
   private readCursors: Map<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
   private peerExchanges: PeerExchangeView[];
@@ -245,6 +247,7 @@ export class FixtureStore {
     if (!validateFixtureDataset(dataset)) {
       throw new Error("Fixture mode failed closed: invalid fixture dataset");
     }
+    this.atlases = new Map(Object.entries(structuredClone(dataset.atlas ?? {})));
     this.datasetName = dataset.name;
     const cloned = structuredClone(dataset);
     this.snapshot = cloned.snapshot;
@@ -2008,6 +2011,9 @@ export class FixtureStore {
       }
       return structuredClone(saved) as T;
     }
+
+    const atlasMatch = pathname.match(/^\/api\/atlas\/([^/]+)(\/.*)?$/);
+    if (atlasMatch) return structuredClone(answerAtlas(this.atlases.get(decodeURIComponent(atlasMatch[1]!)), method, atlasMatch[2] ?? "", body, url.searchParams)) as T;
 
     // M1b To-dos & scoped 10-step undo
     const wsTodoMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/todos(?:\/(undo))?$/);

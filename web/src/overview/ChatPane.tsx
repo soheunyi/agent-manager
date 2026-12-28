@@ -4,10 +4,11 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { mergeConversation, sentState, type Entry } from "./conversation.ts";
+import { findPlace, mergeConversation, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
 import { FileLink, PlainProse, Prose } from "./Prose.tsx";
+import { watchScroll, type ScrollWatch } from "./scrolling.ts";
 import type { MessageLog } from "./useMessages.ts";
 import { useTranscript, type Transcript } from "./useTranscript.ts";
 
@@ -15,10 +16,14 @@ const LONG_MESSAGE = 900;
 /** A selected passage only has to be recognised. */
 const LONG_QUOTE = 280;
 const NEAR_END = 48;
-/** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
+/** Conversations already opened at their first new message in this visit. */
 const opened = new Set<string>();
+/** The message at the top of each conversation that was left before its end, and how far it was scrolled past. */
+const left = new Map<string, ReadingPlace>();
 
-export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
+const messagesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-entry]")];
+
+export function ChatPane({ agent, chat, isMain, working, triage, logs, logsFailed, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
   /** What the chat is called above its messages. */
   chat: string;
@@ -27,6 +32,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   triage: AttentionTriageSnapshot | undefined;
   /** Null while they load. */
   logs: MessageLog[] | null;
+  logsFailed: boolean;
   nameOf: (agentId: string) => string;
   /** Findings to sum up where the last look ended. Null in an Idea's own conversation. */
   news: string | null;
@@ -52,6 +58,11 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const box = useRef<HTMLDivElement | null>(null);
   const mark = useRef<HTMLDivElement | null>(null);
   const placed = useRef(false);
+  /** Placed among the messages that did load, for as long as others are missing. */
+  const partly = useRef(false);
+  /** The user scrolled or went to the newest message before that, so nothing moves the text away from them. */
+  const byHand = useRef(false);
+  const watch = useRef<ScrollWatch | null>(null);
   const atEnd = useRef(true);
   /** The size the last scroll position was read at. A resize moves the text by itself, which is not the user leaving the end. */
   const size = useRef("");
@@ -61,52 +72,91 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const ready = state !== "loading" && logs !== null;
+  /** A part that could not be loaded can hold the message that was being read, so its place is kept until all is here. */
+  const whole = ready && state !== "failed" && !logsFailed;
+  const visit = `${agent.key}:${since}`;
 
   const settle = () => {
     const el = box.current;
     if (!el) return;
     const next = `${el.clientWidth}x${el.clientHeight}`;
-    if (placed.current && atEnd.current && size.current !== next) el.scrollTop = el.scrollHeight;
+    // Where the user went is their place, also among the messages that did load.
+    const theirs = placed.current || byHand.current;
+    if (theirs && atEnd.current && size.current !== next) {
+      el.scrollTop = el.scrollHeight;
+      watch.current?.note();
+    }
     size.current = next;
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
     setAway(!atEnd.current);
+    if (theirs) {
+      const messages = messagesIn(el);
+      const top = atEnd.current ? -1 : messages.findIndex((m) => m.offsetTop + m.offsetHeight > el.scrollTop);
+      const entry = entries[top];
+      if (entry) left.set(visit, { entry: entry.key, at: entry.at, past: el.scrollTop - messages[top]!.offsetTop });
+      else left.delete(visit);
+    }
     if (atEnd.current && document.visibilityState === "visible") transcript.markSeen();
   };
   const latest = useRef(settle);
   latest.current = settle;
+  const takeOver = () => {
+    if (placed.current) return;
+    byHand.current = true;
+    opened.add(visit);
+  };
+  const onScroll = () => {
+    if (watch.current?.moved()) takeOver();
+    settle();
+  };
   const toEnd = () => {
     const el = box.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    takeOver();
+    el.scrollTop = el.scrollHeight;
+    watch.current?.note();
     settle();
   };
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || !ready) return;
-    if (!placed.current) {
+    const place = !placed.current && (!partly.current || (whole && !byHand.current));
+    const first = !opened.has(visit);
+    partly.current = !whole;
+    if (whole) {
       placed.current = true;
-      const visit = `${agent.key}:${since}`;
-      const first = !opened.has(visit);
       opened.add(visit);
-      // A return visit starts where the last one ended. Everything else starts at the newest message.
-      el.scrollTop = marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
+    }
+    if (place) {
+      // A return visit starts where the last one ended, and a look at another place comes back to the message being read.
+      // Everything else starts at the newest message.
+      const kept = left.get(visit);
+      const found = kept && findPlace(entries, kept);
+      const message = found && messagesIn(el)[found.index];
+      el.scrollTop = message ? message.offsetTop + found.past
+        : marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
       size.current = `${el.clientWidth}x${el.clientHeight}`;
     } else if (before.current !== null) {
       el.scrollTop += el.scrollHeight - before.current;
       before.current = null;
     } else if (atEnd.current) el.scrollTop = el.scrollHeight;
+    watch.current?.note();
     settle();
-  }, [entries, ready]);
+  }, [entries, ready, whole]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-      if (placed.current) latest.current();
+      if (placed.current || byHand.current) latest.current();
     });
     observer?.observe(el);
+    const scrolls = watchScroll(el, el.firstElementChild);
+    watch.current = scrolls;
     const onVisible = () => latest.current();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       observer?.disconnect();
+      scrolls.stop();
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
@@ -138,7 +188,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   );
   return (
     <div className="ov-chat-wrap">
-      <div className="ov-chat" ref={box} onScroll={settle} tabIndex={0} role="log" aria-label={`Conversation with ${chat}`}>
+      <div className="ov-chat" ref={box} onScroll={onScroll} tabIndex={0} role="log" aria-label={`Conversation with ${chat}`}>
         <div className="ov-chat-col">
           {history?.hasMore && (
             <div className="ov-chat-more">
@@ -147,6 +197,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
             </div>
           )}
           {ready && <Unreadable state={state} agent={agent} chat={chat} empty={entries.length === 0} onOpen={onOpen} />}
+          {ready && logsFailed && <p className="ov-quiet">What you sent from here could not be loaded. Trying again soon.</p>}
           {!ready && <p className="ov-quiet">Loading the conversation…</p>}
           {ready && entries.slice(0, markAt).map(message)}
           {ready && summary}
@@ -210,7 +261,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
   if (entry.from === "agent" && folded) {
     // In Main, the reports of other chats are background: one line until they are opened.
     return (
-      <details className="ov-report">
+      <details className="ov-report" data-entry={entry.key}>
         <summary><strong>{entry.who}</strong> <span><PlainProse source={entry.text} /></span>{time}</summary>
         <Prose source={entry.text} by={by} />
       </details>
@@ -221,7 +272,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     const text = typed ? typed.request : entry.text;
     const long = !whole && (text.length > LONG_MESSAGE || Boolean(typed?.quotes.some((q) => q.text.length > LONG_QUOTE)));
     return (
-      <article className="ov-said is-you" aria-label="You">
+      <article className="ov-said is-you" aria-label="You" data-entry={entry.key}>
         <div>
           {typed && <TypedContext typed={typed} by={by} whole={whole} />}
           {text && <p><WithMath text={whole ? text : cut(text, LONG_MESSAGE)} /></p>}
@@ -236,7 +287,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     );
   }
   return (
-    <article className="ov-said" aria-label={entry.who}>
+    <article className="ov-said" aria-label={entry.who} data-entry={entry.key}>
       <header><strong>{entry.who}</strong>{time}{entry.state && <small>{entry.state}</small>}</header>
       <Prose source={entry.text} by={by} />
     </article>

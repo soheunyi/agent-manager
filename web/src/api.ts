@@ -1,5 +1,6 @@
 import type { HubMapView, MapEdit } from "../../shared/hubMap.ts";
 import type { IdeaCanvasSaveRequest, IdeaCanvasView } from "../../shared/ideaCanvas.ts";
+import type { AtlasChoices, AtlasLinkRequest, AtlasLinks, AtlasMapSaved, AtlasMapSaveRequest, AtlasSource, AtlasSourceRequest, AtlasView } from "../../shared/projectAtlas.ts";
 import type {
   AgentPatch,
   AttentionTriageSnapshot,
@@ -121,6 +122,38 @@ export function loadIdeaCanvas(workstreamId: string): Promise<IdeaCanvasView> {
 
 export function saveIdeaCanvas(workstreamId: string, body: IdeaCanvasSaveRequest): Promise<IdeaCanvasView> {
   return request("PUT", `/api/workstreams/${workstreamId}/canvas`, body);
+}
+
+const atlasPath = (ws: string, rest = ""): string => `/api/atlas/${encodeURIComponent(ws)}${rest}`;
+
+export function loadAtlas(ws: string): Promise<AtlasView> {
+  return request("GET", atlasPath(ws));
+}
+
+/** Folders to choose from. Nothing in them is read. */
+export function atlasChoices(ws: string): Promise<AtlasChoices> {
+  return request("GET", atlasPath(ws, "/choices"));
+}
+
+/** Null forgets the project. No file of it changes. */
+export function chooseAtlasProject(ws: string, root: string | null): Promise<AtlasView> {
+  return root === null ? request("DELETE", atlasPath(ws, "/project")) : request("PUT", atlasPath(ws, "/project"), { root });
+}
+
+export function saveAtlasMap(ws: string, body: AtlasMapSaveRequest): Promise<AtlasMapSaved> {
+  return request("PUT", atlasPath(ws, "/map"), body);
+}
+
+export function linkAtlasNote(ws: string, body: AtlasLinkRequest): Promise<AtlasLinks> {
+  return request("PUT", atlasPath(ws, "/links"), body);
+}
+
+export function readAtlasSource(ws: string, { root, path, from }: AtlasSourceRequest): Promise<AtlasSource> {
+  return request("GET", atlasPath(ws, `/source?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}${from ? `&from=${from}` : ""}`));
+}
+
+export function openAtlasSource(ws: string, body: AtlasSourceRequest): Promise<{ result: "opened" | "revealed" | "missing" }> {
+  return request("POST", atlasPath(ws, "/source/open"), body);
 }
 
 export function loadHubMap(ws: string, change?: { revision: string; edit: MapEdit }): Promise<HubMapView> {

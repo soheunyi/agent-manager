@@ -60,14 +60,19 @@ import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView }
 import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeForUser } from "./ideaWake.ts";
+import { keepUnsentNotices } from "./claudeReconnect.ts";
+import { atWork, UnreadWatch } from "./unreadWake.ts";
+import { CodexWakeStore } from "./codexWake.ts";
 import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
-import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
+import { AgyWakeBroker, canWakeAgy, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
-import { handleOpenFileRoute } from "./openFile.ts";
+import { handleOpenFileRoute, openInApp } from "./openFile.ts";
+import { handleAtlasRoute, type AtlasRouteContext } from "./atlasRoutes.ts";
+import { historyFolder } from "./researchMap.ts";
 import { WorkerLifecycle } from "./workerLifecycle.ts";
 import { TAIL_LINES, userAlertText } from "./health.ts";
 import { readCodexAppThreads } from "./sources/codexApp.ts";
-import { readAgyAppConversations } from "./sources/agyApp.ts";
+import { checkAgyConversationIdle, readAgyAppConversations } from "./sources/agyApp.ts";
 import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
@@ -155,6 +160,9 @@ const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
     ? { maxCacheBytes: Number(maxCacheBytesEnv) }
     : {}),
 });
+codexWakes.keepIn(new CodexWakeStore(registry.getDatabase()));
+keepUnsentNotices(registry);
+const unreadWatch = new UnreadWatch(registry.getDatabase());
 try {
   registry.transcripts.ensureMigrated();
 } catch (err) {
@@ -465,7 +473,11 @@ async function refresh(): Promise<void> {
   }
   await dispatchRuntime.syncLiveLaunchArgs(next, rawHerdrAgents).catch(() => undefined);
   notifyAuth(next);
-  void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle).catch(err => console.error("Claude reconnect notice failed:", err));
+  void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
+  void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle,
+    id => agyWakeBroker.hasWaiter() && canWakeAgy(checkAgyConversationIdle(id))).catch(err => console.error("Reconnect notice failed:", err));
+  void unreadWatch.check(actionContext(), chat => atWork(chat, next.triage?.byAgentKey[chat.key]?.turnInProgress))
+    .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
   lifecycle.observe(next, now, rawHerdrAgents);
@@ -697,6 +709,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleIdeaLinkRoute(ideaLinkRouteContext(), req, res, url, method)) return;
   if (await handlePeerMailboxRoute(peerMailboxRouteContext(), req, res, url, method)) return;
   if (await handleIdeaCanvasRoute({ store: registry.ideaCanvas, sendJson, readJson }, req, res, url, method)) return;
+  if (await handleAtlasRoute(atlasRouteContext(), req, res, url, method)) return;
   if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
@@ -1166,8 +1179,25 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
     workers,
     recentTurns,
     transcriptNote,
+    historyFolder: historyFolderOf(ws.id),
     now: Date.now(),
   });
+}
+
+function historyFolderOf(wsId: string): string | null {
+  const root = registry.atlas.project(wsId);
+  return root && historyFolder(root);
+}
+
+function atlasRouteContext(): AtlasRouteContext {
+  return {
+    store: registry.atlas,
+    folders: (wsId) => new Set(places().members(wsId).filter((a) => !a.key.startsWith("machine:")).flatMap((a) => a.projects)),
+    home: homedir(),
+    open: openInApp,
+    sendJson,
+    readJson,
+  };
 }
 
 /** Places of the current snapshot (4.15). */

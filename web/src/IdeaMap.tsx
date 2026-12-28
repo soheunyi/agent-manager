@@ -18,6 +18,7 @@ import {
   stackLayout,
   visibleIdeas,
   type NodeBox,
+  COLUMN_MIN_ZOOM,
   COMPACT_GAPS,
   OVERVIEW_GAPS,
   type OverviewShape,
@@ -102,8 +103,11 @@ export interface OverviewMap {
   onExpandedChange: (next: boolean) => void;
   /** Shown before the title in full view, where the map stands in for the page. */
   lead?: ReactNode;
-  /** The map fills a column beside a conversation. Until it is expanded it shows names only, and nothing can be moved. */
-  column?: { title: ReactNode; tools: ReactNode };
+  /**
+   * The map fills a column beside a conversation. Until it is expanded it shows names only, and nothing can be moved.
+   * With `fixed` it has no other view: everything can be done where it stands.
+   */
+  column?: { title: ReactNode; tools: ReactNode; fixed?: boolean };
   /** Adds an Idea in place of the map's own form. */
   onAdd?: () => void;
   /** The card of an Idea that is being named. It is on the map but not saved. */
@@ -292,7 +296,7 @@ function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<Idea
   );
 }
 
-const isCompact = (overview: OverviewMap | undefined): boolean => Boolean(overview?.column) && !overview!.expanded;
+const isCompact = (overview: OverviewMap | undefined): boolean => Boolean(overview?.column) && !overview!.column!.fixed && !overview!.expanded;
 
 function overviewShape(node: MapNode, nodes: readonly MapNode[], depth: number, card: OverviewCard | undefined, names: boolean): OverviewShape {
   if (!node.idea) return "root";
@@ -546,7 +550,9 @@ export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash, overview } = props;
   const compact = isCompact(overview);
   const column = overview?.column;
+  const fixed = column?.fixed === true;
   const margin = column ? 24 : 32;
+  const smallest = fixed ? COLUMN_MIN_ZOOM : undefined;
   const [fontsReady, setFontsReady] = useState(0);
   useEffect(() => {
     if (typeof document === "undefined" || !("fonts" in document)) return;
@@ -836,7 +842,7 @@ export function IdeaMap(props: IdeaMapProps) {
   const defaultViewport = useMemo(
     () => {
       const size = { width: canvasSize.width, height: Math.max(height, canvasSize.height) };
-      return overview ? overviewViewport(bounds, size, rootMeta, margin) : computeReadableOpenViewport(bounds, size, rootMeta);
+      return overview ? overviewViewport(bounds, size, rootMeta, margin, smallest) : computeReadableOpenViewport(bounds, size, rootMeta);
     },
     [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
   );
@@ -972,9 +978,9 @@ export function IdeaMap(props: IdeaMapProps) {
       if (!geom) return;
       const canvas = { width: geom.visibleWidth, height: geom.ch };
       const current = rf.getViewport();
-      const whole = overview !== undefined && overviewFit(bounds, canvas, margin) !== null;
+      const whole = overview !== undefined && overviewFit(bounds, canvas, margin, smallest) !== null;
       const target = overview && (whole || !openNode?.idea)
-        ? overviewViewport(bounds, canvas, rootMeta, margin)
+        ? overviewViewport(bounds, canvas, rootMeta, margin, smallest)
         : openNode
         ? computeSelectionViewport(openNode.id, nodes, positions, boxes, bounds, canvas, current,
             overview ? { x: 0, y: canvas.height, width: 0, height: 0 } : geom.controlsBox)
@@ -1019,7 +1025,8 @@ export function IdeaMap(props: IdeaMapProps) {
       return () => cancelAnimationFrame(moved);
     }
     if (expandedChanged) refit();
-    if (openChanged && open === null && !expandedChanged) {
+    // The overview opens no card while it shows Activity, and has no inspector to close.
+    if (openChanged && open === null && !expandedChanged && !overview) {
       // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
       // current view as held, so a wide map does not snap back to the root.
       userMovedRef.current = true;
@@ -1327,7 +1334,7 @@ export function IdeaMap(props: IdeaMapProps) {
       <button type="button" className="link" onClick={() => setAdding(false)}>Cancel</button>
     </form>
   );
-  const fits = overviewFit(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, margin) !== null;
+  const fits = overviewFit(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, margin, smallest) !== null;
   const inspector = openNode && (props.hubInspector ? (
     <div ref={panelRef} className={`panel idea-panel mode-${inspectorMode}`} role="region"
          aria-label={`Hub inspector for ${openNode.name}`}>
@@ -1358,10 +1365,10 @@ export function IdeaMap(props: IdeaMapProps) {
           {expanded && overview.lead}
           {column ? !(compact && adding) && column.title : <h2>Idea map</h2>}
           {addForm}
-          {!compact && doneToggle && <ToolGroup>{doneToggle}</ToolGroup>}
-          {editable && (expanded || free || canUndo) && (
+          {!compact && !fixed && doneToggle && <ToolGroup>{doneToggle}</ToolGroup>}
+          {editable && (expanded || fixed || free || canUndo) && (
             <ToolGroup>
-              {expanded && <ToolButton icon="note" onClick={addNote} title="Or double-click empty space">Note</ToolButton>}
+              {(expanded || fixed) && <ToolButton icon="note" onClick={addNote} title="Or double-click empty space">Note</ToolButton>}
               {free && <ToolButton icon="tidy" onClick={tidyUp} title="Put the ideas back in a tree. Notes and connections stay.">Tidy up</ToolButton>}
               {canUndo && <IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => sync.undo()} />}
             </ToolGroup>
@@ -1369,7 +1376,7 @@ export function IdeaMap(props: IdeaMapProps) {
           <ToolGroup>
             <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an Idea" : "New Idea"} onClick={() => (overview.onAdd ? overview.onAdd() : props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
             {column?.tools}
-            <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => showExpanded(!expanded)} />
+            {!fixed && <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => showExpanded(!expanded)} />}
           </ToolGroup>
         </div>
       ) : (
@@ -1546,8 +1553,8 @@ export function IdeaMap(props: IdeaMapProps) {
               nodeClickDistance={CLICK_SLACK}
               zoomOnDoubleClick={!editable}
               zoomOnScroll={false}
-              panOnScroll={expanded || compact}
-              preventScrolling={expanded || compact}
+              panOnScroll={expanded || Boolean(column)}
+              preventScrolling={expanded || Boolean(column)}
               minZoom={minZoom}
             >
               {editable && !overview && <Background gap={24} size={1.5} color="var(--map-border)" />}
@@ -1560,7 +1567,7 @@ export function IdeaMap(props: IdeaMapProps) {
                   {canUndo && <button type="button" onClick={() => sync.undo()} title="Undo the last map change (⌘Z)">Undo</button>}
                 </Panel>
               )}
-              {(!overview || expanded || !fits) && <Controls
+              {(!overview || expanded || fixed || !fits) && <Controls
                 showInteractive={false}
                 fitViewOptions={fitOptions}
                 onZoomIn={() => {
@@ -1577,7 +1584,7 @@ export function IdeaMap(props: IdeaMapProps) {
                 }}
               />}
             </ReactFlow>
-            {compact && doneToggle && <div className="ov-map-done">{doneToggle}</div>}
+            {(compact || fixed) && doneToggle && <div className="ov-map-done">{doneToggle}</div>}
           </div>
           </CanvasCtx.Provider>
           {openNode && inspectorMode === "overlay" && (

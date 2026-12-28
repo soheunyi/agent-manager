@@ -129,7 +129,7 @@ To decline:
 decline #N CODE
 ```
 
-Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. After a server restart or a change of Main, a code from before that point works only in the Idea chat. The server does not accept an agent's answer or a line sent through the Agent Manager page.
+Type the line in the Idea chat that owns the pull request or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. A code keeps working after a server restart. When another chat becomes Main, both chats get a new code and the old one stops working. After a decline the server does not ask again for the same commit. The server does not accept an agent's answer or a line sent through the Agent Manager page.
 
 Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
 
@@ -148,6 +148,7 @@ Agents are also told to ask first when a change would do something you did not r
 - **Needs you**: what waits for your answer, above the message box: suggested ideas with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
 - **Activity**: who is working now, then the messages, findings and decisions of the workstream.
 - **Full view**: a larger map that you can arrange. Drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
+- **Research project**: choose the project folder of a workstream under **⋯ > Connect a research project…**. The page then opens with that project's Research Map beside Main, and **Research | Agents** switches between it and the idea map. Records and sources open over the map. **Add to message** puts a note in your draft and **Link** ties it to Main or an idea; neither sends anything. A workstream without a project looks as before.
 - **Search & Triage**: search what was said in every chat that can be read, and find chats that need input or finished unread.
 - **All sessions**: every agent, grouped by workstream, with its idea, app, computer and last activity. Click one to open it. How much each provider's plan has left is at the top; the server prefers providers with more left.
 - **Timeline**: when each agent worked or waited for you, over the last hour to 7 days.

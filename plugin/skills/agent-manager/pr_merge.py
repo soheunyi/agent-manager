@@ -26,6 +26,10 @@ def schema(db):
         pr INTEGER PRIMARY KEY, head TEXT NOT NULL, owner TEXT NOT NULL,
         nonce TEXT NOT NULL, issued INTEGER NOT NULL, protection TEXT NOT NULL,
         decision TEXT, state TEXT NOT NULL, base TEXT, tree TEXT, detail TEXT)""")
+    # The link to Main that each code was issued for. A code without a row was issued before this table existed.
+    db.execute("""CREATE TABLE IF NOT EXISTS merge_mains(
+        pr INTEGER PRIMARY KEY, nonce TEXT NOT NULL, main TEXT NOT NULL,
+        replaces INTEGER NOT NULL, idea_told INTEGER NOT NULL DEFAULT 0, main_told INTEGER NOT NULL DEFAULT 0)""")
 
 
 def gate(db, actor, n, sha):
@@ -82,13 +86,40 @@ def tell(actor, pin, n, sha, text):
     return actor.request("notice",owner=json.loads(pin)[2],pr=n,head=sha,text=text).get("ok") is True
 
 
-def answer(actor, pin, row):
-    """The user's current answer. The server reads the owning Idea chat and Main, and a decline in either wins."""
-    reply=actor.request("approval",owner=json.loads(pin)[2],pr=row["pr"],nonce=row["nonce"],issued=row["issued"])
+def asked_main(db, row):
+    """The saved link to Main that this code was issued for. No row or an empty link proves nothing about Main."""
+    return db.execute("SELECT * FROM merge_mains WHERE pr=? AND nonce=?",(row["pr"],row["nonce"])).fetchone()
+
+
+def ask(db, actor, pin, row):
+    """Sends the question to each chat that does not have it yet. True when at least one chat has it: an Idea chat
+    that cannot be woken must not keep the server from reading Main."""
+    saved=asked_main(db,row)
+    if not saved:
+        return False
+    text=approval_question(row["pr"],row["nonce"],row["protection"].split(","),bool(saved["replaces"]))
+    idea,main=bool(saved["idea_told"]),bool(saved["main_told"])
+    if not idea:
+        idea=tell(actor,pin,row["pr"],row["head"],text)
+    if saved["main"] and not main:
+        # The server stores this question once for each code, so a retry never repeats it.
+        main=actor.request("notice",owner=json.loads(pin)[2],pr=row["pr"],head=row["head"],text=text,
+                           main=saved["main"],nonce=row["nonce"]).get("ok") is True
+    db.execute("UPDATE merge_mains SET idea_told=?,main_told=? WHERE pr=? AND nonce=?",
+               (idea,main,row["pr"],row["nonce"]))
+    return idea or main
+
+
+def answer(db, actor, pin, row):
+    """The user's current answer and whether Main needs a new code. The server reads the owning Idea chat and Main,
+    and a decline in either wins."""
+    saved=asked_main(db,row)
+    reply=actor.request("approval",owner=json.loads(pin)[2],pr=row["pr"],nonce=row["nonce"],issued=row["issued"],
+                        main=saved["main"] if saved else "")
     if reply.get("decision") not in ("approved","denied"):
-        return None
+        return None,reply.get("renew") is True
     require(reply.get("id") and row["issued"]<=reply["at"]<=int(time.time()*1000),"bad receipt")
-    return reply
+    return reply,False
 
 
 def decide(db, row, reply):
@@ -101,7 +132,7 @@ def record(db,n):
 
 def declined(db, actor, pin, row):
     """A decline typed after a recorded approval still counts. A chat that can no longer be read changes nothing."""
-    reply=answer(actor,pin,row)
+    reply,_=answer(db,actor,pin,row)
     if not reply or reply["decision"]!="denied":
         return False
     decide(db,row,reply)
@@ -113,29 +144,42 @@ def eligible(db,actor,n,sha):
     if row and row["state"] in ("sending","unknown","merged"):
         return
     node = gate(db,actor,n,sha)
+    # A decline holds for this commit, also after a change of owner or Main. Only a new commit asks again.
+    if row and row["head"]==sha and row["state"]=="denied":
+        return
     pin = owner(actor,node)
+    saved=asked_main(db,row) if row else None
+    # Whether a chat may still show an earlier code for this commit.
+    replaces=bool(row and row["head"]==sha and row["protection"] and (row["state"]=="waiting" or saved and saved["replaces"]))
+    renew=False
     if row and (row["head"],row["owner"])==(sha,pin):
-        if row["state"]=="denied":
-            return
-        if row["state"]=="waiting":
+        # A new question reached no chat yet. It needs a new code too when another Main leads now.
+        if row["state"]=="waiting" or (row["state"]=="new" and row["protection"]):
             # A question asked under reasons that no longer exist is judged again, unless the user declined it.
             retired=not set(row["protection"].split(","))<=REASONS.keys()
-            reply=answer(actor,pin,row)
+            reply,renew=answer(db,actor,pin,row)
             if reply:
                 decide(db,row,reply)
                 if reply["decision"]=="denied":
                     return
-            elif not retired:
+            elif not retired and not renew and row["state"]=="waiting":
+                ask(db,actor,pin,row)
                 return
+            else:
+                renew=renew or not saved
         elif row["decision"] and declined(db,actor,pin,row):
             return
     node,base,protection=evidence(db,actor,n,sha)
-    if not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
+    if renew or not row or (row["head"],row["owner"],row["protection"])!=(sha,pin,protection):
+        nonce=secrets.token_hex(8)
+        # Name the Main before anyone sees the code, so a Main that takes over later can never answer it.
+        main=actor.request("owner",idea=node,main=True).get("main") if protection else None
+        db.execute("INSERT OR REPLACE INTO merge_mains(pr,nonce,main,replaces) VALUES(?,?,?,?)",(n,nonce,main or "",replaces))
         db.execute("INSERT OR REPLACE INTO server_merges(pr,head,owner,nonce,issued,protection,state) VALUES(?,?,?,?,?,?,?)",
-                   (n,sha,pin,secrets.token_hex(8),int(time.time()*1000),protection,"new"))
+                   (n,sha,pin,nonce,int(time.time()*1000),protection,"new"))
     row=record(db,n)
     if protection and not row["decision"]:
-        if tell(actor,pin,n,sha,approval_question(n,row["nonce"],protection.split(","))):
+        if ask(db,actor,pin,row):
             db.execute("UPDATE server_merges SET state='waiting' WHERE pr=?",(n,))
         return
     # Integration tests the merge onto this tip; send() merges only while main is still here.

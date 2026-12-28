@@ -7,7 +7,7 @@
 //   delivery states: queued | notice_attempted | picked_up | submitted | uncertain.
 
 import type { DatabaseSync } from "node:sqlite";
-import { trackUnwritten } from "./claudeReconnect.ts";
+import { offerAgyNotice, trackUnwritten } from "./claudeReconnect.ts";
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../shared/router.ts";
 import type {
   IdeaView,
@@ -552,7 +552,7 @@ export async function sendRouterMessage(
 
   if (loc.source === "codex-app" && ctx.queueCodexNotice) {
     try {
-      if (await wakeCodexInbox(ctx, appTarget.id, msg.id)) {
+      if (await wakeCodexInbox(ctx, appTarget.id, msg.id, true)) {
         deliveryState = "notice_attempted";
         deliveryNote = await ctx.wakeClosedCodexChat?.(appTarget.id, msg.id)
           ? "Queued in inbox, and Codex was asked to resume the chat (awaiting pickup)."
@@ -592,7 +592,7 @@ export async function sendRouterMessage(
       deliveryNote = "Picked up by agent (awaiting reply).";
     } else {
       try {
-        const notice = await ctx.sendAgyNotice(appTarget.id, msg.id);
+        const notice = await offerAgyNotice(ctx.registry, to.id, msg.id, () => ctx.sendAgyNotice!(appTarget.id, msg.id), true);
         if (notice === "sent") {
           deliveryState = "notice_attempted";
           deliveryNote = "Queued in inbox and Antigravity wake notice sent (awaiting pickup).";

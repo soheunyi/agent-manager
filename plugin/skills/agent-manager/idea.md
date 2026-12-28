@@ -14,7 +14,7 @@ A linked idea thread owns one idea on the map. If you are linked, discuss that i
 Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
 
 - Before starting, check that the brief fits your Idea. If it does not, tell Main in one message and do not start.
-- Send Main one report through `SKILL.md` section 4 when the whole brief is finished, or as soon as it is blocked. If a worker does part of it, report after its result arrives and you have checked it.
+- Send Main one report through `SKILL.md` section 4 for each brief, or for a PR outcome that Main asks for. If two requests cover the same result, report it once. If a merge is expected, send it after you verify that the PR is merged. A clean review alone is not a merge. Otherwise send it when the whole request is finished. If you are blocked and need help, report that at once instead. If a worker does part of it, report after its result arrives and you have checked it.
 - Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
 - Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
 - If the user takes over the task in this chat, follow them. Report the outcome to Main once.
@@ -48,9 +48,11 @@ Use the same helper with compact JSON containing exactly `op` set to `answer`, t
 
 ### Agent Manager PR review
 
+For implementation checks, follow “Choosing tests during implementation” in the repository’s `AGENT_README.md`.
+
 Keep one PR per problem area. Put issues that touch the same code in one PR. Before opening a PR, check the open PRs, including drafts. If one already covers that area, add the follow-up there instead of opening another. If a different Idea owns it, ask the user where the follow-up belongs.
 
-Open the PR as a draft with pr_review.py open and your Idea ID. Choose light for a focused check or full for the entire change and its interactions. Choose light or heavy model effort separately. Send the following as a single verified Idea request, substituting the actual number, key and exact head. Use the provider-specific command prefix above.
+Open the PR as a draft with pr_review.py open and your Idea ID. Both depths inspect the whole comparison. Light uses targeted checks. Full also requires typecheck, build and targeted tests. If more than 800 lines outside tests change, split the PR first, or say in its description why it cannot be split. Its first review then has two independent reviewers. Choose light or heavy model effort separately. Send the following as a single verified Idea request, substituting the actual number, key and exact head. Use the provider-specific command prefix above.
 
 ~~~sh
 python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"review-plan","key":"review-123","pr":123,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","depth":"full","tier":"heavy"}'
@@ -58,11 +60,11 @@ python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"review-plan
 
 Wait for the planned receipt before marking ready. An identical request is safe to retry. The choice is fixed for that PR. New commits inherit the choice and require their own verdict. Without a plan the server uses the existing file-based depth and tier rules. Neither choice skips independent review, holds, protected approval or integration checks.
 
-The local server automatically checks ready Agent Manager PRs with a registered Idea origin. Keep unfinished or review-only work in draft. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
+The local server automatically checks ready Agent Manager PRs with a registered Idea origin. Keep unfinished or review-only work in draft. A review that starts with `Follow-ups only` found P3s alone and counts as clean. Do not push a fix for them to the same PR. Collect them for later work in this Idea. After a clean review, let the server check integration and merge. Do not wake Main for permission, trigger another merge, or restart after a merge.
 
 A clean PR merges without a question. The user does not follow implementation details, so do not ask about tests, API names or file types. Before marking ready, check one thing yourself: would the user notice something they did not ask for, such as a window, a sound, a message to someone, a cost or lost data? If so, keep the draft and ask about that effect in one plain sentence.
 
-The server itself asks only when a PR can change or delete stored data, changes the review or approval rules, or cannot be read in full. Its `pr-merge` notice gives the reason. Tell the user what they would notice or could lose and what you recommend, then show the exact approval and refusal lines as below. Ask the user to send the chosen line in this Idea chat or in the current Main chat. Only a direct user message in one of these two chats counts, and a decline in either one wins. After a server restart or a change of Main, an earlier code works only in this Idea chat. If an answer in Main has no effect, ask the user to send the line here. Never send the line yourself, interpret a relay as approval, or use a different thread. An observed head change cancels the approval. A failed integration goes to this Idea for repair. Keep the PR on hold after an uncertain write until the remote result is reconciled.
+The server itself asks only when a PR can change or delete stored data, changes the review or approval rules, or cannot be read in full. Its `pr-merge` notice gives the reason. Tell the user what they would notice or could lose and what you recommend, then show the exact approval and refusal lines as below. Ask the user to send the chosen line in this Idea chat or in the current Main chat. Only a direct user message in one of these two chats counts, and a decline in either one wins. Main gets the same question from the server, so do not forward it. A code stays valid after a server restart. After a change of Main the server sends a new code to both chats. Show only the newest one, and say that it replaces the old one. A decline holds for that commit. The server asks again only after a new commit. Never send the line yourself, interpret a relay as approval, or use a different thread. An observed head change cancels the approval. A failed integration goes to this Idea for repair. Keep the PR on hold after an uncertain write until the remote result is reconciled.
 
 Make each line easy to copy. Put the approval line and the refusal line in two separate fenced code blocks marked `text`. Each block contains exactly one line, copied character for character from the current notice without its quotation marks. Put nothing else in the block: no backticks, prefix, label or comment. Outside the blocks, say which one approves, which one declines, and name this Idea chat and the current Main chat as the places to send the line. If a new notice replaces the challenge, show new blocks and say that the old lines no longer work.
 
@@ -113,6 +115,11 @@ Inbox: queued messages auto-inject into prompts as `[Agent Manager]`. Do not che
 ```sh
 curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH" | jq -r .text
 ```
+
+- **Pick up before you act.** You can learn about a waiting message in another way, such as the map, a database, a log or an inbox call with `peek=1`. That is not a pickup: the message stays unread, and Agent Manager wakes this chat for it again later. Before you act on such a message, answer it or brief someone about it, run the command above once for your own chat. Use other views only to diagnose a problem.
+- **Handle every message that the call returns.** One call takes all waiting messages. Check each one for a request, an approval or a review result.
+- **A late notice can name a message that you already handled.** Run the command above once. If it returns messages, handle them. If it returns nothing and you already handled and reported that message number, end the turn. Do not repeat the earlier result, and do not explain that you are not repeating it. If the app needs a reply, write one short line. If you have not finished that message, continue the work.
+- **Only the same message number is a repeat.** Another number is a new message, even if the text looks the same. It can hold a later change, a blocker or an approval request.
 
 For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed workstream can have zero eligible Ideas. Only a verified direct request from the enrolled chat submits work.
 
