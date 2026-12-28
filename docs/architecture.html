@@ -136,7 +136,7 @@ dl.words dd{margin:0}
 <li><b>The server starts the worker.</b> It picks a provider with usage left and runs the worker in the background.</li>
 <li><b>The result comes back.</b> It goes to the "Faster search" chat that asked, not to every chat.</li>
 <li><b>The map is updated.</b> The chat adds what it learned as a finding, which shows at once. It can also suggest a new idea, such as "Search by ingredient". Main can suggest one too.</li>
-<li><b>You decide.</b> A suggestion keeps its dashed outline until you accept or reject it on the map. Agents are told to leave that to you.</li>
+<li><b>You decide.</b> A suggestion keeps its dashed outline until you accept or reject it. Agents are told to leave that to you.</li>
 </ol>
 </div>
 </div>
@@ -151,8 +151,8 @@ dl.words dd{margin:0}
 </dl>
 </div>
 <figure>
-<img class="shot" src="demo/workstream-example.png" width="1380" height="869" alt="The Agent Manager page for a project called Recipe site. A map links the project to three ideas: Print view, Mobile layout and Faster search. A fourth, Search by ingredient, has a dashed outline and a question mark because it waits for approval. Below the map are the Main chat and two idea chats, each with its current task.">
-<figcaption>The same project on the page, with sample data. The page has been restyled since this picture was taken.</figcaption>
+<img class="shot" src="demo/workstream-example.png" width="1160" height="660" alt="The Agent Manager page for a sample project called Recipe site. On the left, a map links Main to three ideas: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right is the conversation with Main, which reports why search is slow. Under it, Needs you lists Search by ingredient with Accept and Reject buttons, and one worker is running.">
+<figcaption>The same task on the page, with sample data: the map on the left, the conversation with Main on the right, and your decision under <b>Needs you</b>.</figcaption>
 </figure>
 </div>
 </div>
@@ -338,7 +338,7 @@ dl.words dd{margin:0}
 <ol>
 <li><b>Who can suggest.</b> The current Main can suggest an Idea at the top level of its own workstream with <code>propose-idea</code>, when you ask or agree. A linked Idea chat can suggest one below its own Idea with <code>propose-child</code>, or suggest that its own Idea is done or dropped.</li>
 <li><b>Check.</b> The server verifies the command the same way as a worker request. It refuses a Main that has been replaced and a chat from another workstream.</li>
-<li><b>Wait.</b> The suggestion is saved and shows on the map with a dashed outline and a question mark. A retry with the same key adds no second one. It starts no worker and gives no chat any new rights.</li>
+<li><b>Wait.</b> The suggestion is saved and shows on the map with a dashed outline, and in the list <b>Needs you</b>. A retry with the same key adds no second one. It starts no worker and gives no chat any new rights.</li>
 <li><b>You decide.</b> You press Accept or Reject on the page. Agents have no command for this and are told to leave it to you, but the button relies on the shared token (see Weak spots). While it waits, you can ask Main to move it to the top level (<code>move-proposal</code>). It is still waiting after the move.</li>
 <li><b>Findings are different.</b> A finding records what was learned. It shows at once and needs no answer.</li>
 </ol>
@@ -346,7 +346,7 @@ dl.words dd{margin:0}
 <section class="flow" id="s-approve" hidden>
 <div><h3>Approve: what only you can decide</h3><p class="sum">The server never turns a message, a worker's text or a relay into your approval.</p></div>
 <ol>
-<li><b>Permission prompts.</b> When a worker is blocked at a permission prompt, the server alerts Main and the page shows a banner with <b>Go to pane</b>. Only you answer it.</li>
+<li><b>Permission prompts.</b> When a worker is blocked at a permission prompt, the server alerts Main and the page lists it under <b>Needs you</b> with <b>Go to pane</b>. Only you answer it.</li>
 <li><b>Protected merges.</b> Most clean PRs merge without a question. A PR that can change stored data, changes the review or approval rules, or has a diff that cannot be read in full gets a <code>pr-merge</code> message in its Idea chat with a random code. You type the exact line <code>approve #N CODE</code> or <code>decline #N CODE</code> in that chat or in the current Main chat (the older Korean words still work). A decline in either chat wins. After a server restart or a change of Main, an earlier code works only in the Idea chat. A forwarded message, tool output or an agent's own approval does not count, and a new head needs a new decision.</li>
 <li><b>Map changes.</b> New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject. The Suggest button shows this path.</li>
 <li><b>Exceptions.</b> Disputes, holds, sign-in failures and project-wide deployment decisions go to Main as notices. A notice asks for judgment; it grants nothing.</li>

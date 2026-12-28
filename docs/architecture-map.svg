@@ -27,7 +27,7 @@ text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.
 <rect class="box" x="376" y="122" width="240" height="218" rx="10"/><text class="t" x="394" y="151">Idea map</text><text class="s" x="394" y="174">what was tried and learned</text>
 <path class="tree" d="M440,248H470M470,214V282M470,214H494M470,248H494M470,282H494"/>
 <rect class="cell" x="394" y="235" width="46" height="26" rx="6"/><rect class="cell" x="494" y="202" width="104" height="24" rx="6"/><rect class="cell" x="494" y="236" width="104" height="24" rx="6"/><rect class="ask" x="494" y="270" width="104" height="24" rx="6"/>
-<text class="s wt m" x="546" y="287">suggested ?</text><text class="s wt m" x="496" y="322">dashed = waits for you</text>
+<text class="s wt m" x="546" y="287">suggested</text><text class="s wt m" x="496" y="322">dashed = waits for you</text>
 
 <path class="e" d="M80,192V259"/><circle class="n" cx="100" cy="226" r="10"/><text class="nt" x="100" y="230.5">2</text><text class="l" x="117" y="231">passes a task on, if you ask</text>
 <path class="w" d="M274,157H375"/><text class="l wt m" x="323" y="148">suggests</text>

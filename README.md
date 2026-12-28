@@ -14,7 +14,9 @@ You keep one Main chat per line of work and, if you like, one chat per idea. Mai
 
 **Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
 
-![The Agent Manager page for a sample project, with a map of its ideas, one of them waiting for approval, and the chats working on them](docs/demo/workstream-example.png)
+![The Agent Manager page for a sample project called Recipe site. On the left, a map links Main to three ideas: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right is the conversation with Main, which reports why search is slow. Under it, Needs you lists Search by ingredient with Accept and Reject buttons, and one worker is running.](docs/demo/workstream-example.png)
+
+*The page with a sample project: the idea map on the left, the conversation with Main on the right.*
 
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
@@ -68,15 +70,15 @@ What to expect in each app:
 
 Try it:
 
-1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task shows on that chat's row in **All sessions**.
-2. On the **Workstreams** tab, click **New workstream**, give it a name, and attach that chat as Main.
+1. In an agent app, open a new chat and ask: "Report your current task to the Agent Manager." The task shows as that chat's name in **All sessions**.
+2. In **Workstreams**, press **+** (New workstream), give it a name, and choose that chat as Main.
 3. Turn on workers for the workstream. Stop the server with Ctrl-C, run this command with your workstream's name, then run `npm start` again. The command makes a private backup first.
 
    ```bash
    node scripts/workers-on.ts "Workstream name"
    ```
 
-4. Link a Desktop chat to an Idea. Once the server verifies it, that chat can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
+4. Add an Idea with the **+** on the map, open it, and connect a Desktop chat to it. Once the server verifies it, that chat can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
 
@@ -92,8 +94,8 @@ Each agent has one **place** in a workstream:
 
 | Agent | Where it runs | What it does |
 |---|---|---|
-| **Main** (★) | A chat in your desktop app | Your main conversation for the workstream. It is the agent of the root idea. You attach it. |
-| **Idea thread** | A chat in your desktop app | Your conversation about one idea. You link it in the idea's panel. Optional. |
+| **Main** (★) | A chat in your desktop app | Your main conversation for the workstream. It is the agent of the root idea. You choose it. |
+| **Idea thread** | A chat in your desktop app | Your conversation about one idea. You connect it when you open the idea. Optional. |
 | **Worker** | A herdr pane (tab `workers`) | Does one task from a brief: code, a run, a review. Up to 6 per workstream. |
 
 Main routes work to an eligible Idea chat. That chat sends a verified request to the server, which schedules a Herdr worker and delivers results to its owner. Without Herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
@@ -134,20 +136,25 @@ Agents are also told to ask first when a change would do something you did not r
 ### What needs you
 
 - **A few merges.** Most pull requests merge without you. See the three cases above.
-- **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main and a banner with **Go to pane**.
-- **Idea changes.** New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
+- **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main, and the page lists it under **Needs you** with **Go to pane**.
+- **Idea changes.** New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject under **Needs you**. A suggested idea has a dashed outline on the map. Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.
 
 ## The page
 
-- **Workstreams**: one card per workstream with Main's activity, a summary of its workers and **Open**. Expand a card to manage its threads, rename it or see its timeline.
-- **Idea map**: the workstream in the center, ideas around it. Click an idea for its panel: description, findings, agents, **Open**, "Add a sub-idea". Done and dropped ideas are hidden; **Show done/dropped** brings them back.
-- **Free-form map**: drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **+ Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Full view** fills the window, **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
-- **All sessions**: every agent, grouped by workstream, with its place, task and status. "Not linked" lists agents in no workstream. Click a herdr agent to see its live output and send it a prompt.
-- **Timeline**: when each agent worked, needed input or was idle, over the last 1 h to 7 days.
+- **Workstreams**: one tab per workstream along the top. The open one shows its idea map beside a conversation. **⌘K** jumps to any workstream or idea.
+- **Idea map**: Main with the ideas around it. Click an idea to open it, or Main to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped ideas are hidden until you press **Show done**.
+- **Conversation**: read the chat of Main or of the open idea, and write to it in the box below. Each idea also has its **Findings**, **Logs** and **Details**. The app cannot read Antigravity chats, so there you see only what you sent.
+- **Needs you**: what waits for your answer, above the message box: suggested ideas with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
+- **Activity**: who is working now, then the messages, findings and decisions of the workstream.
+- **Full view**: a larger map that you can arrange. Drag ideas where you want them; sub-ideas come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** turns a note into a real idea. **Tidy up** restores the tree and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
+- **Search & Triage**: search what was said in every chat that can be read, and find chats that need input or finished unread.
+- **All sessions**: every agent, grouped by workstream, with its idea, app, computer and last activity. Click one to open it. How much each provider's plan has left is at the top; the server prefers providers with more left.
+- **Timeline**: when each agent worked or waited for you, over the last hour to 7 days.
+- **Phone access**: sign-in for the optional phone page.
 - **Token history** — [Compare two periods](docs/token-usage.md) by workstream, provider and role with `node scripts/token-usage.ts`.
-- **Usage**: how much each provider's plan has left. The server prefers providers with more left.
-- **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
+- **Open in Claude** (or Codex, or Antigravity) and **Go to pane** bring that agent to the front. Opening a stopped herdr agent resumes its session.
+- **Previous layout**, in the **⋯** menu, brings back the earlier page.
 - A file link in a conversation opens that file on this Mac. Documents and folders open in their app and code opens in your text editor. Apps, installers and unknown types are only shown in Finder, so a link never runs anything.
 
 Desktop chats from Claude and Codex do not report a run state. The page reads it from their own records, and says so when there has been no sign for 10 minutes. herdr agents and Antigravity report a real state ("working", "needs input", "idle").
