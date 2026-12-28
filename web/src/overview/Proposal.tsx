@@ -38,15 +38,15 @@ export function Proposal({ idea, by, now, plan: given, onEdit }: {
             {onEdit && <button type="button" className="ov-link" onClick={onEdit}>Edit it first</button>}
           </p>
         </header>
-        {idea.description && <section><h2>What it is</h2><Prose source={idea.description} /></section>}
+        {idea.description && <section><h2>What it is</h2><Prose source={idea.description} by={idea.proposedBy} /></section>}
         <section>
           <h2>Why now</h2>
-          {idea.rationale ? <Prose source={idea.rationale} /> : <p className="ov-quiet">No reason was given.</p>}
+          {idea.rationale ? <Prose source={idea.rationale} by={idea.proposedBy} /> : <p className="ov-quiet">No reason was given.</p>}
         </section>
         {(given !== undefined ? given : idea.hasPlan) && (
           <section>
             <h2>Plan</h2>
-            {plan ? <Prose source={plan} /> : <p className="ov-quiet">{failed ? "The plan could not be loaded." : detail ? "The plan is empty." : "Loading…"}</p>}
+            {plan ? <Prose source={plan} by={idea.proposedBy} /> : <p className="ov-quiet">{failed ? "The plan could not be loaded." : detail ? "The plan is empty." : "Loading…"}</p>}
           </section>
         )}
       </div>

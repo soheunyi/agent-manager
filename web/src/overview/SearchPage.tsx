@@ -219,6 +219,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
                     matchSeq={current?.seq ?? null}
                     you={agent?.dispatch ? "Prompt" : "You"}
                     chat={agent ? kindName(agent) : PROVIDER[selection.sessionId.split(":")[0]!] ?? "Agent"}
+                    by={agent?.id ?? null}
                     now={now}
                     status={!current ? "Loading…" : !history ? (selection.match ? "This match is gone. Search again." : "This chat could not be read.") : history.messages.length === 0 ? "Nothing recent has been said here." : null}
                   />
@@ -236,12 +237,14 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
   );
 }
 
-function Messages({ messages, matchSeq, you, chat, now, status }: {
+function Messages({ messages, matchSeq, you, chat, by, now, status }: {
   messages: readonly TranscriptMessageView[] | null;
   matchSeq: number | null;
   /** Who writes to the chat. A worker gets its messages from another agent. */
   you: string;
   chat: string;
+  /** The chat's agent, by ID. */
+  by: string | null;
   now: number;
   status: string | null;
 }) {
@@ -262,7 +265,7 @@ function Messages({ messages, matchSeq, you, chat, now, status }: {
         {messages?.map((m) => (
           <li key={m.seq} ref={m.seq === matchSeq ? match : undefined} aria-current={m.seq === matchSeq || undefined}>
             <div><strong>{m.role === "user" ? you : chat}</strong><time>{clock(m.at, now)}</time></div>
-            <Prose source={m.body} />
+            <Prose source={m.body} by={by} />
           </li>
         ))}
       </ol>
