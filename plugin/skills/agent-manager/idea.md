@@ -72,6 +72,8 @@ Only enrolled primary Codex Ideas can send the following additional review comma
 
 An enrolled primary Codex Desktop, Claude Desktop Code or Antigravity Desktop Idea with map requests enabled can use all three operations. Use the verified helper as above, including `--claude` for Claude or `--agy UUID` for Antigravity. Use a new map key and one compact JSON command. Use `record-finding` with `key` and `text` for your own Idea, and write the text as described under "Write findings for a person". Use `propose-child` with `key`, `name`, `description` and `why` to request a child below your Idea. Use `propose-status` with `key`, `status` set to `done` or `dropped`, and `why` after reconciling open work.
 
+A new Idea that does not belong below yours is a top-level suggestion, which only Main can make. Tell the user or Main instead of using `propose-child` for it.
+
 Proposals wait for the user's decision on the map. A pending closure suspends this Idea's worker commands. Worker `status` does not look up map keys. For an uncertain map receipt, check the map and inbox before retrying. A replayed receipt records the original request only. Verify the current map before acting. A child proposal gives no authority over the child, its chat or its workers. Never retry an uncertain proposal under a different key.
 
 ### Write findings for a person

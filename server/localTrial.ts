@@ -99,6 +99,18 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app","agy-app"].includes(row.source));
   };
+  // One watch per workstream. A second one could restart the time that merge answers in Main rely on.
+  const mains = new Map(streams.map(({workstream:id}) => [id,watchMain(db,id,main)]));
+  // The watch keeps a clock time, which can repeat. Count its updates, so that no two bindings of Main are equal.
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS main_changes(workstream TEXT PRIMARY KEY, n INTEGER NOT NULL);
+    CREATE TEMP TRIGGER IF NOT EXISTS main_changed AFTER UPDATE ON temp.main_since
+    BEGIN UPDATE main_changes SET n=n+1 WHERE workstream=NEW.workstream; END;`);
+  for (const {workstream:id} of streams) db.prepare("INSERT OR IGNORE INTO temp.main_changes VALUES(?,1)").run(id);
+  const changes = db.prepare("SELECT n FROM temp.main_changes WHERE workstream=?");
+  const currentMain = (id:string) => {
+    const chat = mains.get(id)?.(); // Read this first. It can record a change itself.
+    return chat ? {agent:chat.agent,threadId:chat.threadId,generation:Number(changes.get(id)!.n)} : null;
+  };
   let review:ReturnType<typeof localReviewService>|null=null;
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
@@ -114,6 +126,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
       }
       return result;
     },
+    main: currentMain,
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     members:m.members?.map(v=>v.workstream), phase:m.phase,machine:m.instance,
     reviewed: writer ? finishedReview : undefined,
@@ -130,7 +143,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   review = writer && localReviewService(writer,{...io,runtime,service,main});
   const merge=writer && mergeQueue(writer,{
     current:()=>service.admit(ws) && io.context().registry.getWorkstream(ws)?.name===PR_REVIEW_WORKSTREAM,
-    lookup:idea=>service.owners.byIdea(idea),main:watchMain(db,ws,main),inbox:desktopInbox(io.context),issue:io.issue,
+    lookup:idea=>service.owners.byIdea(idea),main:mains.get(ws)!,inbox:desktopInbox(io.context),issue:io.issue,
   });
   const next = new Map<string,number>();
   async function reconcile(reason:"poll"|"worker") {

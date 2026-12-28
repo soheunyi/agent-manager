@@ -129,7 +129,7 @@ Agents are also told to ask first when a change would do something you did not r
 
 - **A few merges.** Most pull requests merge without you. See the three cases above.
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main and a banner with **Go to pane**.
-- **Idea changes.** New ideas, "done" and "dropped" proposed by Idea chats wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
+- **Idea changes.** New ideas suggested by Main or an Idea chat, and "done" and "dropped" proposed by Idea chats, wait for your Accept or Reject on the map (dashed outline, question mark). Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.
 
 ## The page
