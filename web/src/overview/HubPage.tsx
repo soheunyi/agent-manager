@@ -104,7 +104,9 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
   const needs = [...decisions(stream.id, ideas, held), ...strayNeeds(world)];
   const findings = map?.findings ?? [];
   const cards = new Map<string, OverviewCard>(
-    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now) }]),
+    ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now)
+      // The hub sends no activity times.
+      ?? (i.latestFinding ? `Last finding ${since(now - i.latestFinding.at)}` : null) }]),
   );
   const name = map?.ws.name ?? stream.name;
   /** The hub names a finding's author by an ID that this computer cannot look up. */

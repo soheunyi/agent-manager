@@ -179,9 +179,9 @@ describe("agents and Ideas", () => {
     const w = world();
     const line = (id: string) => ideaLine(w.ideas.find((i) => i.id === id)!, w.agents, "ag-main", NOW);
     expect(line("i-separate")).toBe("Proposed by Main");
-    expect(line("i-denoiser")).toBe("No result yet");
+    expect(line("i-denoiser")).toBe("Last active 1 day ago");
     expect(line("i-labels")).toBeNull();
-    expect(line("i-priors")).toMatch(/^Last finding \d+ h ago$/);
+    expect(line("i-priors")).toMatch(/^Last active 12 min ago$/);
   });
 
   it("lists every Idea once, even when a parent is missing or two are each other's parent", () => {

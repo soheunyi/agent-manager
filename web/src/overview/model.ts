@@ -1,6 +1,6 @@
 // What the workstream overview shows, worked out from the snapshot. Pure, so it is unit-tested.
 
-import { isHiddenHelper, workstreamWorkers } from "../../../shared/following.ts";
+import { isNativeSubagent, workstreamWorkers } from "../../../shared/following.ts";
 import type { PlaceIndex } from "../../../shared/places.ts";
 import { resolveAgentDot } from "../../../shared/statusDot.ts";
 import type {
@@ -204,18 +204,26 @@ export function ideaGlyph(idea: IdeaView, world: World): Glyph | null {
   return own === "reply" || own === "wait" ? own : idea.status === "done" ? "done" : own ?? null;
 }
 
-/** The line under an Idea's name. It says when the last finding came in, not what it says: findings are records for
- *  the work, too dense to read at a glance. Null when there is nothing to say yet. */
-export function ideaLine(idea: IdeaView, agents: readonly AgentView[], mainId: string | null, now: number): string | null {
+/** Whether an agent's activity counts for an Idea: its connected chat, or a worker that was given a task there. Main,
+ *  helpers that an app starts for itself, a chat that was connected before and agents of another project do not count. */
+function worksFor(a: AgentView, idea: IdeaView, mainId: string | null, places?: PlaceIndex): boolean {
+  if (a.ideaId !== idea.id || a.stopped || a.id === mainId || isNativeSubagent(a)) return false;
+  if (!places) return true;
+  const place = places.of(a);
+  return (place.kind === "idea" || (place.kind === "worker" && Boolean(a.dispatch || a.ideaLabel))) && place.ws.id === idea.workstreamId;
+}
+
+/** The line under an Idea's name: when its chat or a worker was last active, as the apps report it. A finding or the time
+ *  this app first saw an agent says nothing about that. Null when nobody is there to report. */
+export function ideaLine(idea: IdeaView, agents: readonly AgentView[], mainId: string | null, now: number, places?: PlaceIndex): string | null {
   if (idea.pending === "new") {
     if (!idea.proposedBy) return "Proposed";
     const by = agents.find((a) => a.id === idea.proposedBy);
     return idea.proposedBy === mainId ? "Proposed by Main" : `Proposed by ${by?.title ?? "an agent"}`;
   }
-  if (idea.latestFinding) return `Last finding ${since(now - idea.latestFinding.at)}`;
-  return agents.some((a) => a.ideaId === idea.id && !a.stopped && !isHiddenHelper(a)) || agents.some((a) => a.ideaId === idea.id && a.dispatch)
-    ? "No result yet"
-    : null;
+  const times = agents.flatMap((a) => (a.lastActivityAt !== null && worksFor(a, idea, mainId, places) ? [a.lastActivityAt] : []));
+  if (times.length > 0) return `Last active ${since(now - Math.max(...times))}`;
+  return agents.some((a) => worksFor(a, idea, mainId, places)) ? "No activity time" : null;
 }
 
 export interface Change {
