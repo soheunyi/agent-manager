@@ -14,7 +14,6 @@ from pr_runtime import request
 
 REPO = policy.REPO
 ENDPOINT = f"repos/{REPO}/pulls/"
-MERGE = "repos/{}/pulls/{}/merge"
 
 
 def require(condition, reason):
@@ -53,10 +52,11 @@ def live_candidate(db, actor, n, sha):
         db.execute("DELETE FROM server_merges WHERE pr=? AND state NOT IN ('sending','unknown','merged')",(n,))
         raise ValueError("PR changed")
     base = live["base"]["sha"]
-    name, _ = (policy.repo_name(live[side]["repo"]) for side in ("base","head"))
+    for side in ("base","head"):
+        policy.repo_name(live[side]["repo"])
     require(live["base"]["ref"]=="main" and policy.SHA.fullmatch(base)
             and live["head"]["sha"]==sha and policy.merge_candidate(db,live,n), "PR not mergeable")
-    return node, base, name
+    return node, base
 
 
 def main_tip():
@@ -68,7 +68,7 @@ def main_tip():
 
 def evidence(db, actor, n, sha):
     policy.check_account()
-    node, base, _ = live_candidate(db,actor,n,sha)
+    node, base = live_candidate(db,actor,n,sha)
     files, _ = policy.comparison_files(base,sha)
     info = policy.review_policy(db, n, policy.classify_files(files))
     policy.verify_review(db,n,sha,base,info["depth"])
@@ -199,8 +199,7 @@ def send(db, actor, n, sha, ticket, tree):
             and row["head"]==sha and row["owner"]==pin and (not protection or
             json.loads(row["decision"])["decision"]=="approved"),"stale claim")
     require(evidence(db,actor,n,sha)==(node,base,protection),"review or comparison changed")
-    *candidate,name=live_candidate(db,actor,n,sha)
-    require(candidate==[node,base] and owner(actor,node)==pin,"candidate changed")
+    require(live_candidate(db,actor,n,sha)==(node,base) and owner(actor,node)==pin,"candidate changed")
     if main_tip()!=tip:
         raise MainMoved("main moved after integration")
     if row["decision"] and declined(db,actor,pin,row):
@@ -209,7 +208,7 @@ def send(db, actor, n, sha, ticket, tree):
     # A lost reply or process death must never issue a second PUT.
     db.execute("UPDATE server_merges SET state='sending',tree=? WHERE pr=?",(tree,n))
     try:
-        result=json.loads(policy.gh("api","--hostname","github.com","--method","PUT",MERGE.format(name,n),
+        result=json.loads(policy.gh("api","--hostname","github.com","--method","PUT",ENDPOINT+str(n)+"/merge",
                          "--input","-",body=json.dumps(dict(sha=sha,merge_method="merge"))))
         require(result.get("merged") is True and policy.SHA.fullmatch(result["sha"]),"no merge receipt")
         commit=policy.api(f"repos/{REPO}/git/commits/{result['sha']}")

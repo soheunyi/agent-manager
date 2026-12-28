@@ -17,12 +17,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlencode
 
-# The key of every ledger row and the address for reads. It stays the same when the repository is renamed, because
-# GitHub then redirects reads and git. Writes use the current name from repo_name().
+# The key of every ledger row, so it stays the same when the repository is renamed. It is not an address: gh() sends
+# each API call to the permanent number, which no fork, copy or later repository at this name can have.
 REPO = "soheunyi/agent-manager"
-# GitHub keeps this number through a rename. No fork, copy or new repository can have it.
 REPO_ID = 1483003923
-REPO_NAMES = (REPO, "soheunyi/project-atlas")
 OWNER = "soheunyi"
 KINDS = ("claude", "codex", "agy")
 ROOT = Path.home() / ".config/agent-manager"
@@ -356,46 +354,40 @@ def check_rounds(db, pr):
 
 
 def gh(*args, body=None):
+    if args[0] == "api":
+        args = [re.sub(rf"^repos/{REPO}(?=/|$)", f"repositories/{REPO_ID}", arg) for arg in args]
     return subprocess.run(["gh", *args], input=body, text=True, stdout=subprocess.PIPE,
                           check=True, timeout=120).stdout.strip()
 
 
 def repo_name(repo):
-    """The current name of this repository. Raises when GitHub answered with any other repository."""
+    """The current name in GitHub's answer. Raises for any other repository, such as a fork of a pull request."""
     repo = repo if isinstance(repo, dict) else {}
     name = repo.get("full_name")
     # GitHub always sends the number. Without one, only the original name can count.
-    if name not in REPO_NAMES or repo.get("id", REPO_ID if name == REPO else None) != REPO_ID:
-        raise ValueError(f"GitHub answered with another repository: {name} ({repo.get('id')})")
+    if not name or repo.get("id", REPO_ID if name == REPO else None) != REPO_ID:
+        raise ValueError(f"not this repository: {name} ({repo.get('id')})")
     return name
 
 
-def pull_repo(pull):
-    base = pull.get("base")
-    return repo_name(base["repo"]) if isinstance(base, dict) and "repo" in base else REPO
+def current_name():
+    """The name for git and `gh pr create`, which cannot use the number."""
+    return repo_name(api(f"repos/{REPO}"))
 
 
 def same_link(a, b):
-    """Whether two links open the same page of this repository, also when it was renamed between them."""
-    def original(link):
-        for name in REPO_NAMES:
-            prefix = f"https://github.com/{name}/"
-            if isinstance(link, str) and link.startswith(prefix):
-                return f"https://github.com/{REPO}/" + link[len(prefix):]
-        return link
-    return original(a) == original(b)
+    """Whether two links open the same comment of this repository, also when it was renamed between them."""
+    def comment(link):
+        # GitHub gives each comment its own number, so the repository name does not matter.
+        match = re.fullmatch(rf"https://github\.com/{OWNER}/[\w.-]+(/pull/\d+#issuecomment-\d+)", link or "")
+        return match[1] if match else link
+    return comment(a) == comment(b)
 
 
 def api(path, pages=False):
     args = ["--paginate", "--slurp"] if pages else []
     value = json.loads(gh("api", "--hostname", "github.com", *args, path))
-    if pages:
-        value = [item for page in value for item in page]
-    # If the old name ever belongs to another repository, its pull requests must not reach the ledger.
-    for item in value if isinstance(value, list) else [value]:
-        if isinstance(item, dict):
-            pull_repo(item)
-    return value
+    return [item for page in value for item in page] if pages else value
 
 
 def check_account():
@@ -628,11 +620,7 @@ def reconcile_server_reviews(instance, workstream, generation, request, *, obser
                 # Revoke before scheduling any work, even if a force-push later
                 # restores the same SHA. Indeterminate writes stay fenced.
                 if db.execute("select 1 from sqlite_master where name='server_merges'").fetchone():
-                    open_merges = db.execute("select pr,head,state from server_merges where state not in ('sending','unknown','merged')").fetchall()
-                    if open_merges and not pulls:
-                        # An empty list names no repository. Another one must not erase the user's approvals.
-                        repo_name(api(f"repos/{REPO}"))
-                    for row in open_merges:
+                    for row in db.execute("select pr,head,state from server_merges where state not in ('sending','unknown','merged')").fetchall():
                         current = valid.get(row["pr"])
                         # A draft or a closed PR does not undo the user's decline of the same commit.
                         if row["state"] == "denied" and (not current or current["head"]["sha"] == row["head"]):
@@ -897,7 +885,7 @@ def publish(db, job, *, finishing=False, actor=None):
     db.execute("update review_checks set digest=? where pr=? and sha=?", (comment_digest(text), pr, sha))
     db.execute("update heads set state='posting' where pr=? and sha=?", (pr, sha))
     comment = json.loads(gh("api", "--hostname", "github.com", "--method", "POST",
-                            f"repos/{pull_repo(live)}/issues/{pr}/comments", "--input", "-", body=json.dumps({"body": text})))
+                            f"repos/{REPO}/issues/{pr}/comments", "--input", "-", body=json.dumps({"body": text})))
     if (comment.get("user") or {}).get("login") != OWNER or comment.get("body") != text:
         raise ValueError(f"verify unexpected GitHub comment response for PR #{pr} {sha}")
     print(f"Published {sha}: {comment['html_url']}")
@@ -2126,14 +2114,13 @@ def main():
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]
-                url = gh("pr", "create", "--repo", f"github.com/{REPO}", *flags)
+                name = current_name()
+                url = gh("pr", "create", "--repo", f"github.com/{name}", *flags)
                 print(url, flush=True)
-                match = re.fullmatch(rf"https://github\.com/({'|'.join(REPO_NAMES)})/pull/(\d+)", url)
+                match = re.fullmatch(rf"https://github\.com/{re.escape(name)}/pull/(\d+)", url)
                 if not match:
                     raise ValueError("could not identify PR from gh pr create output")
-                number = int(match[2])
-                if match[1] != REPO:
-                    api(f"repos/{match[1]}/pulls/{number}")  # Checks the repository number.
+                number = int(match[1])
             else:
                 number = args.pr
                 if (api(f"repos/{REPO}/pulls/{number}").get("user") or {}).get("login") != OWNER:
