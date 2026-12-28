@@ -8,12 +8,14 @@ import { decisionRows, logDays, lookRow, messageRows, timeOf, type LogKind, type
 import { GlyphMark, PickMenu, PushButton } from "./controls.tsx";
 import { kindName, mergeMessages, type ActiveRow, type Need } from "./model.ts";
 import { PlainProse } from "./Prose.tsx";
+import { ScrollPane } from "./ScrollPane.tsx";
 import { useMessages } from "./useMessages.ts";
 
 /** Each chat and each Idea is a request of its own, so a very large workstream shows its first ones. */
 const MAX_LOGS = 12;
 const MAX_IDEAS = 40;
-const ROWS_SHOWN = 60;
+export const ROWS_SHOWN = 60;
+export const activityPlace = (wsId: string, filter: LogKind | null): string => `activity:${wsId}:${filter}`;
 
 const FILTERS: { id: LogKind | null; label: string }[] = [
   { id: null, label: "Everything" },
@@ -43,7 +45,7 @@ export function ActivityFilter({ value, onChange }: { value: LogKind | null; onC
   return <PickMenu label="Show" value={value} options={FILTERS} onPick={onChange} />;
 }
 
-export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, filter, lookedAt, nameOf, now, onOpen, onSelectIdea, onRemove }: {
+export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, filter, limit, onLimit, lookedAt, nameOf, now, onOpen, onSelectIdea, onRemove }: {
   ws: WorkstreamView;
   ideas: IdeaView[];
   rootFinding: FindingView | null;
@@ -53,6 +55,9 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
   lost: FollowedUnavailable[];
   targets: EligibleDestination[];
   filter: LogKind | null;
+  /** How many rows of the record show. The page keeps it, so that the way back from an Idea finds them again. */
+  limit: number;
+  onLimit: (limit: number) => void;
   lookedAt: number | null;
   nameOf: (agentId: string) => string;
   now: number;
@@ -60,7 +65,6 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
   onSelectIdea: (ideaId: string, tab?: "findings") => void;
   onRemove: (chat: FollowedUnavailable) => void;
 }) {
-  const [limit, setLimit] = useState(ROWS_SHOWN);
   const log = useMessages(targets.slice(0, MAX_LOGS).map((t) => t.agent.id));
   const findings = useAllFindings(ideas);
   const record = useMemo(() => {
@@ -77,7 +81,7 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
   const matching = filter && record.some((r) => r.kind === filter) ? record.filter((r) => r.kind === filter || r.kind === "look") : filter ? [] : record;
   const days = logDays(matching.slice(0, limit), null, now);
   return (
-    <div className="ov-chat" tabIndex={0} role="region" aria-label="Activity">
+    <ScrollPane key={String(filter)} place={activityPlace(ws.id, filter)} role="region" aria-label="Activity">
       <div className="ov-chat-col is-top ov-activity">
         {!filter && rows.length > 0 && (
           <section>
@@ -105,7 +109,7 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
           </section>
         ))}
         {days.length === 0 && log.logs !== null && <p className="ov-quiet">Nothing is recorded here yet.</p>}
-        {matching.length > limit && <button type="button" className="ov-link" onClick={() => setLimit(limit + ROWS_SHOWN)}>Show earlier</button>}
+        {matching.length > limit && <button type="button" className="ov-link" onClick={() => onLimit(limit + ROWS_SHOWN)}>Show earlier</button>}
         {!filter && lost.length > 0 && (
           <section className="ov-lost">
             <h2>Chats not found now</h2>
@@ -123,7 +127,7 @@ export function Activity({ ws, ideas, rootFinding, needs, rows, lost, targets, f
           </section>
         )}
       </div>
-    </div>
+    </ScrollPane>
   );
 }
 

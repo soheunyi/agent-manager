@@ -15,8 +15,12 @@ const LONG_MESSAGE = 900;
 /** A selected passage only has to be recognised. */
 const LONG_QUOTE = 280;
 const NEAR_END = 48;
-/** Conversations already opened at their first new message. Coming back to one in the same visit starts at its end. */
+/** Conversations already opened at their first new message in this visit. */
 const opened = new Set<string>();
+/** The message at the top of each conversation that was left before its end, and how far it was scrolled past. */
+const left = new Map<string, { entry: string; at: number; past: number }>();
+
+const messagesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-entry]")];
 
 export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, news, since, now, onFindings, onOpen }: {
   agent: AgentView;
@@ -61,6 +65,7 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const ready = state !== "loading" && logs !== null;
+  const visit = `${agent.key}:${since}`;
 
   const settle = () => {
     const el = box.current;
@@ -70,6 +75,13 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
     size.current = next;
     atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END;
     setAway(!atEnd.current);
+    if (placed.current) {
+      const messages = messagesIn(el);
+      const top = atEnd.current ? -1 : messages.findIndex((m) => m.offsetTop + m.offsetHeight > el.scrollTop);
+      const entry = entries[top];
+      if (entry) left.set(visit, { entry: entry.key, at: entry.at, past: el.scrollTop - messages[top]!.offsetTop });
+      else left.delete(visit);
+    }
     if (atEnd.current && document.visibilityState === "visible") transcript.markSeen();
   };
   const latest = useRef(settle);
@@ -84,11 +96,16 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
     if (!el || !ready) return;
     if (!placed.current) {
       placed.current = true;
-      const visit = `${agent.key}:${since}`;
       const first = !opened.has(visit);
       opened.add(visit);
-      // A return visit starts where the last one ended. Everything else starts at the newest message.
-      el.scrollTop = marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
+      // A return visit starts where the last one ended, and a look at another place comes back to the message being read.
+      // Everything else starts at the newest message.
+      const kept = left.get(visit);
+      const same = kept ? entries.findIndex((e) => e.key === kept.entry) : -1;
+      // It can be missing, when earlier messages were loaded or a sent one now stands in the transcript. Then the next one in time does.
+      const message = kept && messagesIn(el)[same >= 0 ? same : entries.findIndex((e) => e.at >= kept.at)];
+      el.scrollTop = message ? message.offsetTop + (same >= 0 ? kept.past : 0)
+        : marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
       size.current = `${el.clientWidth}x${el.clientHeight}`;
     } else if (before.current !== null) {
       el.scrollTop += el.scrollHeight - before.current;
@@ -210,7 +227,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
   if (entry.from === "agent" && folded) {
     // In Main, the reports of other chats are background: one line until they are opened.
     return (
-      <details className="ov-report">
+      <details className="ov-report" data-entry={entry.key}>
         <summary><strong>{entry.who}</strong> <span><PlainProse source={entry.text} /></span>{time}</summary>
         <Prose source={entry.text} by={by} />
       </details>
@@ -221,7 +238,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     const text = typed ? typed.request : entry.text;
     const long = !whole && (text.length > LONG_MESSAGE || Boolean(typed?.quotes.some((q) => q.text.length > LONG_QUOTE)));
     return (
-      <article className="ov-said is-you" aria-label="You">
+      <article className="ov-said is-you" aria-label="You" data-entry={entry.key}>
         <div>
           {typed && <TypedContext typed={typed} by={by} whole={whole} />}
           {text && <p><WithMath text={whole ? text : cut(text, LONG_MESSAGE)} /></p>}
@@ -236,7 +253,7 @@ function Message({ entry, by, now, folded, sent, onOpen }: {
     );
   }
   return (
-    <article className="ov-said" aria-label={entry.who}>
+    <article className="ov-said" aria-label={entry.who} data-entry={entry.key}>
       <header><strong>{entry.who}</strong>{time}{entry.state && <small>{entry.state}</small>}</header>
       <Prose source={entry.text} by={by} />
     </article>

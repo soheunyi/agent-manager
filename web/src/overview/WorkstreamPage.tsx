@@ -9,7 +9,7 @@ import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
 import { Timeline } from "../Timeline.tsx";
 import type { LogKind } from "./activityLog.ts";
-import { Activity, ActivityFilter } from "./Activity.tsx";
+import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
 import { ConnectChat } from "./ConnectChat.tsx";
 import { GlyphMark, IconButton, MenuButton, ToolButton, ToolGroup, type MenuItem } from "./controls.tsx";
@@ -21,6 +21,7 @@ import { Jump } from "./Jump.tsx";
 import { MessageBox } from "./MessageBox.tsx";
 import { activeRows, agentGlyph, chatState, ideaGlyph, ideaLine, ideaRows, kindName, latestFindings, needsOf, newFindingsLine, strayNeeds, type ActiveRow, type Need, type World } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
+import { ScrollPane, startAtTop } from "./ScrollPane.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { StreamTabs, type StreamTabsProps } from "./StreamTabs.tsx";
 import { NeedDock, type NeedActions } from "./NeedDock.tsx";
@@ -50,7 +51,12 @@ type Tab = "chat" | "findings" | "logs" | "details";
 interface Place {
   id: string;
   tab?: Tab;
+  /** Opened from Activity, so the way back leads there. */
+  fromActivity?: boolean;
 }
+/** The tab last chosen in each Idea, so that a look elsewhere comes back to it. */
+const lastTab = new Map<string, Tab>();
+const tabPlace = (ideaId: string, tab: Tab): string => `idea:${ideaId}:${tab}`;
 type SheetName = "logs" | "timeline" | "details";
 
 interface ChatUndo {
@@ -77,9 +83,10 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const { now, agents, places } = world;
   const look = useLook(ws.id);
   const { view, setView, column, tight, setWidth } = useColumns(frame);
-  const [place, setPlace] = useState<Place | null>(startAt ? { id: startAt } : null);
+  const [place, setPlace] = useState<Place | null>(startAt ? { id: startAt, tab: lastTab.get(startAt) } : null);
   const [activity, setActivity] = useState(false);
   const [filter, setFilter] = useState<LogKind | null>(null);
+  const [limit, setLimit] = useState(ROWS_SHOWN);
   const [sheet, setSheet] = useState<SheetName | null>(null);
   const [naming, setNaming] = useState<string | null>(null);
   /** The last change to an Idea's chat, shown on the Idea where the chat ended up. */
@@ -118,7 +125,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
 
   const go = (id: string | null, tab?: Tab) => {
     const next = id === ws.id ? null : id;
-    setPlace(next === null ? null : { id: next, tab });
+    if (next !== null && tab) startAtTop(tabPlace(next, tab));
+    // Staying in the same Idea keeps its way back.
+    setPlace(next === null ? null : { id: next, tab: tab ?? lastTab.get(next), fromActivity: activity || (next === idea?.id && place?.fromActivity) });
     page.onPlaceChange(next);
     setSheet(null);
     setActivity(false);
@@ -126,9 +135,13 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
     // Without room for both, choosing a place on the map means going there.
     if (view === "map" && !frame.split) setView("list");
   };
-  const showRecord = (kind: LogKind | null) => {
+  const showRecord = (kind: LogKind | null, back = false) => {
     setPlace(null);
     page.onPlaceChange(null);
+    if (!back) {
+      startAtTop(activityPlace(ws.id, kind));
+      setLimit(ROWS_SHOWN);
+    }
     setFilter(kind);
     setActivity(true);
     frame.closeDrawer();
@@ -210,7 +223,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       <IdeaMap
         {...mapProps}
         ideas={drawn}
-        selectedNodeId={idea?.id ?? ws.id}
+        // Activity stands for the whole workstream, so no card is open and every card leads somewhere.
+        selectedNodeId={activity ? null : idea?.id ?? ws.id}
         // A click beside the cards, or on the open one, leaves you where you are.
         onSelectNode={(id) => id !== null && go(id)}
         overview={{
@@ -267,7 +281,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
       isMain={idea === null}
       working={agentGlyph(chat, world) === "work"}
       triage={world.triage}
-      logs={log.logs}
+      // The messages of the chat that was open before would put this one at the wrong place.
+      logs={log.of === chat.id ? log.logs ?? [] : null}
       nameOf={nameOf}
       news={idea ? null : newFindingsLine(found, look.since)}
       since={look.since}
@@ -323,7 +338,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
         {frame.narrow && <SideToggle frame={frame} />}
         {idea || activity ? (
           <>
-            <ToolGroup><ToolButton icon="back" onClick={() => go(null)}>Main</ToolButton></ToolGroup>
+            <ToolGroup>{place?.fromActivity
+              ? <ToolButton icon="back" onClick={() => showRecord(filter, true)}>Activity</ToolButton>
+              : <ToolButton icon="back" onClick={() => go(null)}>Main</ToolButton>}</ToolGroup>
             {idea
               ? <div className="ov-bar-title"><span>{ideas.find((i) => i.id === idea.parentId)?.name}</span></div>
               : <div className="ov-bar-title is-line"><h1>Activity</h1></div>}
@@ -337,14 +354,14 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
           </div>
         )}
         {!(activity && frame.narrow) && showMap}
-        {activity && <ActivityFilter value={filter} onChange={setFilter} />}
+        {activity && <ActivityFilter value={filter} onChange={showRecord} />}
         {!activity && <ToolGroup>
           {!frame.narrow && !idea && <ToolButton onClick={showActivity}>Activity</ToolButton>}
           {menu}
         </ToolGroup>}
       </header>
       {activity ? (
-        <Activity ws={ws} ideas={ideas} rootFinding={snapshot.rootFindings?.[ws.id] ?? null} needs={needs} rows={rows} filter={filter} lookedAt={look.since}
+        <Activity ws={ws} ideas={ideas} rootFinding={snapshot.rootFindings?.[ws.id] ?? null} needs={needs} rows={rows} filter={filter} limit={limit} onLimit={setLimit} lookedAt={look.since}
           lost={(snapshot.followedUnavailable ?? []).filter((a) => ws.threadIds.includes(a.id))} targets={targets}
           nameOf={nameOf} now={now} onOpen={open} onSelectIdea={go}
           onRemove={(a) => void attempt(removeWorkstreamThread(ws.id, a.id), `Removed: ${a.title || "Untitled chat"}`)} />
@@ -450,6 +467,11 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
 }) {
   const [picked, setPicked] = useState<{ tab: Tab; from: Place | null } | null>(null);
   const tab: Tab = picked && picked.from === request ? picked.tab : request?.tab ?? "chat";
+  const pick = (next: Tab) => {
+    // What is only proposed always opens at its reasons.
+    if (idea.pending !== "new") lastTab.set(idea.id, next);
+    setPicked({ tab: next, from: request });
+  };
   const found = useFindings(idea);
   const [choosing, setChoosing] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -498,7 +520,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         <div>
           <div className="ov-tabs" role="tablist" aria-label="Parts of this Idea">
             {tabs.map(({ id, label, count }) => (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setPicked({ tab: id, from: request })}>
+              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => pick(id)}>
                 {label}{count ? <span>{count}</span> : null}
               </button>
             ))}
@@ -508,7 +530,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
               {own ? (
                 <MenuButton icon="swap" label="Change the chat of this Idea" text={state} mark={mark} groups={[[
                   { label: "Use another chat…", onSelect: () => {
-                    setPicked({ tab: "chat", from: request });
+                    pick("chat");
                     setChoosing(true);
                   } },
                   { label: "Move it to another Idea…", onSelect: () => setMoving(true) },
@@ -545,13 +567,13 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         }]} />
       )}
       {tab !== "chat" && (
-        <div className="ov-chat" tabIndex={0} role="tabpanel" aria-label={tabs.find((t) => t.id === tab)!.label}>
+        <ScrollPane key={tab} place={tabPlace(idea.id, tab)} role="tabpanel" aria-label={tabs.find((t) => t.id === tab)!.label}>
           <div className="ov-chat-col">
             {tab === "findings" && <Findings {...found} nameOf={nameOf} now={now} />}
             {tab === "logs" && <div className="ov-logs"><ExperimentLogs ws={ws} ideas={ideas} flash={flash} onlyIdeaId={idea.id} /></div>}
             {tab === "details" && <div className="ov-inspector is-details">{details}</div>}
           </div>
-        </div>
+        </ScrollPane>
       )}
     </>
   );
