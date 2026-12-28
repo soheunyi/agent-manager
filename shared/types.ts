@@ -1,5 +1,6 @@
 // Types shared by the server and the web UI.
 
+import type { HubChatLinkView } from "./hubChats.ts";
 import type { RemoteInventorySnapshot } from "./remoteHosts.ts";
 
 export type {
@@ -106,6 +107,8 @@ export interface IdeaView {
   proposedAt: number | null;
   /** True when a detailed plan is stored; fetch it with GET /api/ideas/:id. */
   hasPlan: boolean;
+  /** Its chat, when that runs on another machine of the home hub. */
+  hubChat?: HubChatLinkView;
 }
 
 /** One idea's details (GET /api/ideas/:id). */

@@ -65,6 +65,13 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         const body = await json(req);
         return reply(200, store.peerRelay.poll(body.machine, bearer, body.panes, body.receipts));
       }
+      if (req.url === "/device/chats") {
+        if (req.method !== "POST") return reply(405);
+        const token = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
+        if (!token || req.headers.cookie !== undefined || req.headers.origin !== undefined) return reply(401);
+        const body = await json(req);
+        return reply(200, store.chats(token, body.machine, body.linked));
+      }
       if ((req.url === "/device/poll" || req.url === "/device/actions") && req.method === "POST") {
         const bearer = req.headers.authorization?.match(/^Bearer (amd_[0-9a-f]{64})$/)?.[1];
         if (!bearer) return reply(401);

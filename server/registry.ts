@@ -17,6 +17,7 @@ import {
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
+import { deleteIdeaHubChat, IdeaHubChatStore } from "./ideaHubChats.ts";
 import { AtlasStore, deleteIdeaAtlasLinks, deleteWorkstreamAtlas } from "./atlasStore.ts";
 import { IdeaCanvasStore, deleteWorkstreamCanvas, migrateIdeaCanvasTable } from "./ideaCanvasStore.ts";
 import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
@@ -214,6 +215,7 @@ export class Registry {
   readonly todos: TodoStore;
   readonly ideaCanvas: IdeaCanvasStore;
   readonly atlas: AtlasStore;
+  readonly hubChats: IdeaHubChatStore;
   readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
   readonly experimentLogs: ExperimentLogStore;
@@ -367,6 +369,7 @@ export class Registry {
     migrateIdeaCanvasTable(this.db);
     this.ideaCanvas = new IdeaCanvasStore(this.db);
     this.atlas = new AtlasStore(this.db);
+    this.hubChats = new IdeaHubChatStore(this.db, this);
     // TranscriptStore stores durable human_read_cursors in registry.db and disposable search cache
     // in a separate mode-0600 transcripts.db next to registry.db.
     this.transcripts = new TranscriptStore(this.db, {
@@ -1510,6 +1513,7 @@ export class Registry {
       for (const ideaId of [...ideaIds, id]) {
         this.db.prepare("delete from idea_findings where idea_id = ?").run(ideaId);
         this.db.prepare("delete from agent_ideas where idea_id = ?").run(ideaId);
+        deleteIdeaHubChat(this.db, ideaId);
       }
       this.db.prepare("delete from ideas where workstream_id = ?").run(id);
       deleteWorkstreamIdeaLinks(this.db, id);
@@ -1737,6 +1741,7 @@ export class Registry {
       deleteIdeaLinksForIdea(this.db, id);
       deleteIdeaTodos(this.db, id);
       deleteIdeaAtlasLinks(this.db, id);
+      deleteIdeaHubChat(this.db, id);
       detachIdeaExperimentLogs(this.db, id);
       this.db.prepare("delete from ideas where id = ?").run(id);
       this.db.exec("commit");
@@ -1804,6 +1809,7 @@ export class Registry {
       ).map((r) => r.agent_id);
       this.db.prepare("delete from agent_ideas where idea_id = ? and by = 'user' and agent_id != ?").run(nodeId, agentId);
       for (const old of replaced) this.leaveWorkstreamUnlessMain(old);
+      deleteIdeaHubChat(this.db, nodeId);
       if (this.workstreamOf(agentId) === null) this.addThread(ws, agentId, now);
     }
     this.db
