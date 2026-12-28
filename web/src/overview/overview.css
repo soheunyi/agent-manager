@@ -384,6 +384,7 @@
 .ideas.is-overview .idea-canvas { background: var(--ov-ground); --xy-background-color: var(--ov-ground); }
 .ideas.is-overview .react-flow__edge.pending path { stroke-dasharray: none; }
 .ov-node {
+  position: relative;
   appearance: none;
   display: flex;
   align-items: center;
@@ -405,12 +406,15 @@
 /* React Flow takes pointer events away from nodes that cannot be moved, as on a hub map. */
 .ov-node { pointer-events: all; }
 .ov-node-text { flex: 1; min-width: 0; }
+/* The state mark stands in the top right corner, clear of the connection dot halfway down the edge. The text keeps the
+   20px that measureOverviewBox counts for the mark, so no line runs under it and no card changes size. */
+.ov-node > .ov-glyph { position: absolute; top: 7px; right: 7px; }
+.ov-node:not(.is-root):has(> .ov-glyph) { padding-right: 33px; }
 .ov-node-name, .ov-node-line { display: block; }
 .ov-node-name { font-weight: 500; overflow-wrap: anywhere; }
 .ov-node-line, .ov-node.is-deep .ov-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-node-line { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-node.is-root { justify-content: center; border-radius: 14px; background: var(--ov-root); box-shadow: none; color: var(--ov-on-root); }
-.ov-node.is-root { gap: 6px; padding: 0 10px; }
 .ov-node.is-root .ov-node-text { flex: none; }
 /* Main stands on the opposite ground, so its mark takes the colours of the other scheme. */
 .ov-node.is-root .ov-glyph { --ov-ink-3: #b4b4ba; --ov-work: #6b9cf0; --ov-reply: #57b882; --ov-need: #f0962f; --ov-page: #1d1d1f; }

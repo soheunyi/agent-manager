@@ -229,7 +229,7 @@ export type OverviewShape = "root" | "label" | "card" | "name";
 export const OVERVIEW_GAPS = { column: 44, row: 10 };
 /** The map beside a conversation: names only, so three levels fit in its column. */
 export const COMPACT_GAPS = { column: 26, row: 10 };
-/** Room for the state mark at a card's right edge. */
+/** Room for the state mark in a card's top right corner. */
 const OVERVIEW_MARK = 20;
 
 export function measureOverviewBox(name: string, shape: OverviewShape, depth: number, marked: boolean, noted = false): NodeBox {
