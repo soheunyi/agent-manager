@@ -84,6 +84,8 @@ Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-
 - `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
 - `merge-request` checks a ready PR or schedules another integration check after a failure. It does not approve a PR or wake Main. `deployment-request` remains a separate project-level decision after merge.
 
+**Project rename.** The project that reviews pull requests can be named `Agent Manager` or `Project Atlas` (`server/reviewProject.ts`, `WORKSTREAMS` in `pr_review.py`). The pinned workstream id decides which project it is, and a rename changes no stored record. Restart the server with this code, then rename the project on its page. A project with active workers accepts only these two names, and only when no other project has one of them. If another project gets one of the two names later, reviews stop until you rename or remove it.
+
 ## Automatic merges
 
 The active Agent Manager review writer processes same-repository ready PRs against main with a recorded agent opener, an enrolled originating Idea and a routed clean independent review. A draft stays out of the queue. For a review without merge, keep it in draft and use the existing explicit review procedure. Manual and root-origin exceptions remain outside this queue. Do not run a competing merge agent. The server never deploys the result automatically.

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { LocalMode } from "./registryWriter.ts";
 import { trialStore } from "./localTrial.ts";
-import { PR_REVIEW_WORKSTREAM } from "./health.ts";
+import { isReviewProject } from "./reviewProject.ts";
 
 function durable(path:string, digest=false) {
   const fd=openSync(path,"r");
@@ -53,7 +53,7 @@ export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"ac
   // For an active review writer a missing ledger still blocks migration.
   if (operation==="retire" && m.phase==="staged") {
     if (lstatSync(reviews,{throwIfNoEntry:false})) sources.push(reviews);
-  } else if (project===PR_REVIEW_WORKSTREAM) sources.push(reviews);
+  } else if (isReviewProject(project)) sources.push(reviews);
   const store=trialStore(m.instance);
   if (lstatSync(store,{throwIfNoEntry:false})) sources.push(store);
   const files=sources.map(path=>{

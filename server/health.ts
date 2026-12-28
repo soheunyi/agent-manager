@@ -7,6 +7,8 @@ import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
 import { AUTH_PATTERN } from "./usage.ts";
 
+export { PR_REVIEW_WORKSTREAM } from "./reviewProject.ts";
+
 /** The command line that resumes a stopped worker's session in a fresh pane, or null (start it fresh and resend the brief). */
 export function resumeCommand(a: AgentView, names: ReadonlyMap<string, string> = codexThreadNames()): string | null {
   const sid = safeResumeSession(a, names);
@@ -781,8 +783,6 @@ export function authErrorIn(text: string): string | null {
   }
   return null;
 }
-
-export const PR_REVIEW_WORKSTREAM = "Agent Manager";
 
 /** Agent kind (herdr kind) -> usage provider, or null for other kinds. */
 export function providerOfKind(kind: string): "claude" | "codex" | "agy" | null {

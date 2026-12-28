@@ -384,7 +384,7 @@ def idea(actor, op, **fields):
             raise ValueError("unsupported server review operation")
         result = actor.request(op, **fields)
         if op in ("health", "list") and (result["workstream"].get("id") != actor.workstream
-                                         or result["workstream"].get("name") != "Agent Manager"):
+                                         or not review_workstream(result["workstream"])):
             raise ValueError("review workstream changed")
         return result
     return manager("idea", dict(actor=actor, op=op, **fields))
@@ -403,9 +403,9 @@ def current_identity():
     return actor_identity(ref) if ref else {}
 
 
-def opener_identity(node, me):
+def opener_identity(node, me, db=None):
     ws = me.get("workstream") or {}
-    if ws.get("name") != "Agent Manager" or me["agent"]["place"] not in ("worker", "idea", "main"):
+    if not review_workstream(ws, db) or me["agent"]["place"] not in ("worker", "idea", "main"):
         return node, None
     linked = ws.get("id") if me["agent"]["place"] == "main" else (me.get("idea") or {}).get("id")
     if node and linked and node != linked:
@@ -476,6 +476,19 @@ class _ReviewRuntime:
         self.workstream = workstream
         self.generation = generation
         self.request = request
+
+
+# The project that reviews this repository, before and after its rename.
+WORKSTREAMS = ("Agent Manager", "Project Atlas")
+
+
+def review_workstream(ws, db=None, actor=None):
+    """Whether this is the workstream that reviews this repository. With a ledger, the id bound there decides, because
+    another workstream can have one of the names. For the server itself, idea() already compared the id."""
+    if (ws or {}).get("name") not in WORKSTREAMS:
+        return False
+    bound = _review_writer(db)[2] if db is not None and not isinstance(actor, _ReviewRuntime) else None
+    return bound is None or ws.get("id") == bound
 
 
 def _binding(instance, workstream, generation):
@@ -703,7 +716,7 @@ def paused_pr(db, pr):
     ).fetchone()
 
 
-def authorize_pause_actor(actor=None):
+def authorize_pause_actor(actor=None, db=None):
     # The token is shared locally. Never let a supplied reference replace the
     # current session, or resolve an ambiguous workstream by its display name.
     err = "only Agent Manager Main can pause or resume PR reviews"
@@ -712,7 +725,7 @@ def authorize_pause_actor(actor=None):
     ws = me.get("workstream") or {}
     ident = agent.get("id")
     role = agent.get("place")
-    if (not ident or not ws.get("id") or ws.get("name") != "Agent Manager"
+    if (not ident or not ws.get("id") or not review_workstream(ws, db)
             or role != "main" or not me.get("isMain")):
         raise ValueError(err)
     if actor is not None:
@@ -723,7 +736,7 @@ def authorize_pause_actor(actor=None):
         if (other.get("id") != ident or other.get("place") != role
                 or (target.get("workstream") or {}).get("id") != ws["id"]):
             raise ValueError(err)
-    owners = [w for w in manager("snapshot")["workstreams"] if w.get("name") == "Agent Manager"]
+    owners = [w for w in manager("snapshot")["workstreams"] if review_workstream(w)]
     key = "mainId"
     if len(owners) != 1 or owners[0].get("id") != ws["id"] or owners[0].get(key) != ident:
         raise ValueError(err)
@@ -742,7 +755,7 @@ def pause_pr(db, pr, actor, reason):
     clean_reason = reason.strip()
     if pr < 1 or not clean_reason:
         raise ValueError("pause requires a valid PR number and non-empty reason")
-    who = authorize_pause_actor(actor)
+    who = authorize_pause_actor(actor, db)
     now_ms = int(time.time() * 1000)
     db.execute(
         """insert into pr_pauses(repo, pr, paused, actor, reason, updated_at_ms, revision)
@@ -759,7 +772,7 @@ def pause_pr(db, pr, actor, reason):
 def resume_pr(db, pr, actor, reason):
     if pr < 1:
         raise ValueError("resume requires a valid PR number")
-    who = authorize_pause_actor(actor)
+    who = authorize_pause_actor(actor, db)
     if not paused_pr(db, pr):
         raise ValueError(f"PR #{pr} is not paused")
     live = api(f"repos/{REPO}/pulls/{pr}")
@@ -1348,7 +1361,7 @@ def resolve(db, actor, pr, node, implementer):
     if node == "root":
         node = ws_id
     valid_nodes = {i["id"] for i in board["ideas"]} | ({ws_id} if ws_id else set())
-    if board["workstream"]["name"] != "Agent Manager" or node not in valid_nodes:
+    if not review_workstream(board["workstream"], db, actor) or node not in valid_nodes:
         raise ValueError("origin must be an idea in the Agent Manager workstream")
     previous, worker = origin_for(db, pr)
     if previous == "root" and ws_id:
@@ -1410,7 +1423,7 @@ def send_main(db, actor, key, text):
     board = idea(actor, "list")
     ws = board["workstream"]
     mains = [a for a in board["agents"] if a["place"] == "main"]
-    if ws["name"] != "Agent Manager" or not ws.get("id") or len(mains) != 1:
+    if not review_workstream(ws, db, actor) or not ws.get("id") or len(mains) != 1:
         raise ValueError("resolve Agent Manager Main before handoff")
     # Reuse the server's durable root notice receipt; no separate send or inbox race.
     return deliver(db, actor, ws["id"], mains[0]["id"], key, text)
@@ -1475,7 +1488,7 @@ def verify_review(db, number, sha, base, depth, *, actor=None, confirmation=None
 
 def confirm_legacy(db, number, sha, note):
     me = current_identity()
-    if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
+    if not me.get("isMain") or not review_workstream(me.get("workstream"), db):
         raise ValueError("only Agent Manager Main can confirm legacy checks")
     check_account()
     live = api(f"repos/{REPO}/pulls/{number}")
@@ -1672,7 +1685,7 @@ def wake(db, actor, requested=None, groups=(), *, inspect_pulls=None):
     health = idea(actor, "health")
     if not isinstance(actor, _ReviewRuntime):
         print(json.dumps(health, separators=(",", ":")))
-    if health["workstream"]["name"] != "Agent Manager":
+    if not review_workstream(health["workstream"], db, actor):
         if requested:
             raise ValueError("request this review in the Agent Manager workstream")
         return
@@ -2002,7 +2015,7 @@ def main():
             confirm_legacy(db, args.pr, args.sha, args.note)
         elif args.op == "continue-round":
             me = current_identity()
-            if not me.get("isMain") or (me.get("workstream") or {}).get("name") != "Agent Manager":
+            if not me.get("isMain") or not review_workstream(me.get("workstream"), db):
                 raise ValueError("only Agent Manager Main can record a scope decision")
             note = args.note.strip()
             words = (args.user_decision or "").strip()
@@ -2045,7 +2058,7 @@ def main():
                 raise ValueError("no unclassified public review at this head")
         elif args.op == "settle":
             board = idea(args.actor, "list")
-            if board["workstream"]["name"] != "Agent Manager":
+            if not review_workstream(board["workstream"], db):
                 raise ValueError("reconcile this review in the Agent Manager workstream")
             match = re.fullmatch(r"(fix|notice)-pr-([1-9]\d*)-([a-f0-9]{40})(?:-(\d+))?", args.key)
             if not match or not db.execute("select 1 from reviews where pr=? and sha=?", match.group(2,3)).fetchone():
@@ -2077,11 +2090,11 @@ def main():
             # A later attestation is evidence about creation, not the attester's current assignment.
             me = current_identity() if args.op == "open" or args.idea == "root" else {}
             ws = me.get("workstream") or {}
-            ws_id = ws.get("id") if ws.get("name") == "Agent Manager" and me["agent"]["place"] != "unlinked" else None
+            ws_id = ws.get("id") if review_workstream(ws, db) and me["agent"]["place"] != "unlinked" else None
             node = ws_id if args.idea == "root" and ws_id else args.idea
             implementer = None
             if args.op == "open":
-                node, implementer = opener_identity(node, me)
+                node, implementer = opener_identity(node, me, db)
                 flags = args.gh_args
                 if flags[:1] == ["--"]:
                     flags = flags[1:]

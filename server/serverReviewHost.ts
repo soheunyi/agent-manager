@@ -5,6 +5,7 @@ import { livePaneOf } from "./snapshot.ts";
 import { reviewDelivery, workstreamBoard, type ActionContext } from "./actions.ts";
 import { WORKER_KINDS, type DispatchRequest } from "./dispatch/decide.ts";
 import type { ReviewBinding, ReviewHost } from "./reviewRuntime.ts";
+import { isReviewProject } from "./reviewProject.ts";
 
 type Guard = () => void;
 export interface ReviewEffects {
@@ -56,7 +57,7 @@ export function serverReviewHost(binding: ReviewBinding, effects: ReviewEffects)
   }
   function scope(signal: AbortSignal, node?: string) {
     const ctx = effects.context();
-    const all = ctx.workstreams?.filter(w => w.name === "Agent Manager");
+    const all = ctx.workstreams?.filter(w => isReviewProject(w.name));
     const ws = all?.[0];
     check(ws && all?.length === 1 && ws.id === workstream && ctx.registry.getWorkstream(workstream)?.name === ws.name);
     check(!node || ctx.registry.nodeWorkstream(node) === ws.id);
