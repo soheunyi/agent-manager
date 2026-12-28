@@ -14,7 +14,7 @@ A linked idea thread owns one idea on the map. If you are linked, discuss that i
 Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
 
 - Before starting, check that the brief fits your Idea. If it does not, tell Main in one message and do not start.
-- Send Main one report through `SKILL.md` section 4 when the whole brief is finished, or as soon as it is blocked. If a worker does part of it, report after its result arrives and you have checked it.
+- Send Main one report through `SKILL.md` section 4 for each brief, or for a PR outcome that Main asks for. If two requests cover the same result, report it once. If a merge is expected, send it after you verify that the PR is merged. A clean review alone is not a merge. Otherwise send it when the whole request is finished. If you are blocked and need help, report that at once instead. If a worker does part of it, report after its result arrives and you have checked it.
 - Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
 - Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
 - If the user takes over the task in this chat, follow them. Report the outcome to Main once.
