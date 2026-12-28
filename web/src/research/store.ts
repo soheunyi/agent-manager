@@ -130,6 +130,12 @@ export class ResearchStore {
   get unsaved(): boolean {
     return this.value.map !== this.saved;
   }
+  /** Words in an open note that the map does not have yet. */
+  typing = false;
+  /** Closing the page now would lose something that the user wrote. */
+  get atRisk(): boolean {
+    return this.unsaved || this.typing;
+  }
   /** The user has to choose first, so nothing is written. */
   private get held(): boolean {
     return this.value.saving === "changed" || this.value.saving === "moved";
@@ -347,6 +353,12 @@ export class ResearchStore {
 }
 
 const stores = new Map<string, ResearchStore>();
+// The browser asks before it closes a page with a note that is not in the file, also one of a workstream out of sight.
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    if ([...stores.values()].some((s) => s.atRisk)) e.preventDefault();
+  });
+}
 const live: ResearchApi = { load: loadAtlas, save: saveAtlasMap, link: linkAtlasNote };
 
 export function useResearch(ws: string): { store: ResearchStore; research: Research } {
@@ -361,15 +373,9 @@ export function useResearch(ws: string): { store: ResearchStore; research: Resea
     void at.load();
     const timer = setInterval(refresh, REFRESH_MS);
     window.addEventListener("focus", refresh);
-    // The browser asks before it closes a page with a note that is not in the file.
-    const onLeave = (e: BeforeUnloadEvent) => {
-      if (at.unsaved) e.preventDefault();
-    };
-    window.addEventListener("beforeunload", onLeave);
     return () => {
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("beforeunload", onLeave);
     };
   }, [at]);
   return { store: at, research };

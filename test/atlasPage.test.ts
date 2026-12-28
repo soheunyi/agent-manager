@@ -12,7 +12,7 @@ import { FileReader, Prose } from "../web/src/overview/Prose.tsx";
 import { insideProject, movedNote, newNote, noteName, noteParts, READABLE, recordAt, relatedTo, sameMap, tableOf, withNote, withoutNote } from "../web/src/research/notes.ts";
 import { refFor, refWithin } from "../web/src/research/Reader.tsx";
 import { ResearchMap, SaveLine } from "../web/src/research/ResearchMap.tsx";
-import { ResearchStore, type ResearchApi } from "../web/src/research/store.ts";
+import { ResearchStore, useResearch, type ResearchApi } from "../web/src/research/store.ts";
 
 const note = (id: string, text = id, more: Partial<AtlasNote> = {}): AtlasNote => ({ ...newNote(id, 0, 0), text, ...more });
 const record = (name: string, more: Partial<AtlasRecord> = {}): AtlasRecord => ({ name, title: name, date: "2026-12-01", significance: "standard", superseded: false, related: [], body: "", ...more });
@@ -566,6 +566,36 @@ describe("the page's copy of a research project", () => {
     at.view = { ...(at.view as Ready), root: "/work/b" };
     await store.load();
     expect(store.kept.view).toBeNull();
+  });
+});
+
+describe("leaving the page", () => {
+  it("asks for a note that is not saved in any workstream, also one out of sight", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    vi.resetModules();
+    const fresh: { useResearch: typeof useResearch } = await import("../web/src/research/store.ts");
+    const open = (ws: string) => {
+      let store: ResearchStore | undefined;
+      const Page = () => {
+        store = fresh.useResearch(ws).store;
+        return null;
+      };
+      renderToStaticMarkup(createElement(Page));
+      return store!;
+    };
+    const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    const first = open("one");
+    expect(asks()).toBe(false);
+    first.set({ map: { notes: [note("a")], edges: [] } });
+    open("two");
+    expect(asks()).toBe(true);
+  });
+
+  it("asks also while words are being typed", () => {
+    const store = new ResearchStore("w", serverWith([note("a")]).api);
+    expect(store.atRisk).toBe(false);
+    store.typing = true;
+    expect(store.atRisk).toBe(true);
   });
 });
 

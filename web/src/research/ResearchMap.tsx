@@ -31,6 +31,9 @@ function Editor({ note }: { note: AtlasNote }) {
   const { store } = useHeld();
   const [text, setText] = useState(note.text);
   const field = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => () => {
+    store.typing = false;
+  }, [store]);
   useEffect(() => {
     // A new card is hidden until it is measured, and a hidden field takes no focus.
     let frame = 0;
@@ -52,7 +55,10 @@ function Editor({ note }: { note: AtlasNote }) {
   }, [text]);
   return (
     <textarea ref={field} className="rs-edit nodrag nopan nowheel" rows={1} placeholder="Write a thought" aria-label="Note text" value={text}
-      onChange={(e) => setText(e.target.value)} onBlur={() => store.finish(note.id, text)}
+      onChange={(e) => {
+        setText(e.target.value);
+        store.typing = e.target.value !== note.text;
+      }} onBlur={() => store.finish(note.id, text)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) {
