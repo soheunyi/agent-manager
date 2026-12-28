@@ -616,7 +616,8 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-map-done .ov-tool { color: var(--ov-ink-3); }
 .ov-node.is-name.is-top { font-weight: 600; }
 .ov-node.is-name.is-top .ov-node-name { font-weight: 600; }
-.ov .ov-node.is-name .ov-node-name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; }
+/* measureOverviewBox gives a title at most three lines. The rest shows in the card's tooltip. */
+.ov .ov-node:is(.is-name, .is-top:not(.is-root)) .ov-node-name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: normal; }
 
 /* The line between two columns, wider to the pointer than to the eye */
 .ov-divider { position: relative; z-index: 14; flex: none; width: 9px; margin: 0 -5px 0 -4px; cursor: col-resize; touch-action: none; user-select: none; -webkit-user-select: none; }
