@@ -6,16 +6,18 @@ import type { Glyph } from "./model.ts";
 
 /** "new" stands for a finding since the last look, on the tab of another workstream. */
 export type Mark = Glyph | "new";
-const GLYPH_LABEL: Record<Mark, string> = { need: "Needs you", new: "New finding", work: "Working", done: "Finished", seen: "Idle" };
+const GLYPH_LABEL: Record<Mark, string> = { need: "Needs you", new: "New finding", work: "Working", reply: "New reply", unsure: "State not known", seen: "Idle", done: "Finished" };
 
 export function GlyphMark({ glyph }: { glyph: Mark | null }) {
   if (!glyph) return null;
   return (
     <svg className={`ov-glyph is-${glyph}`} role="img" aria-label={GLYPH_LABEL[glyph]} width="12" height="12" viewBox="0 0 12 12" fill="none">
-      {(glyph === "need" || glyph === "new") && <circle cx="6" cy="6" r="4" />}
-      {glyph === "work" && <path d="M6 1.75a4.25 4.25 0 1 1-4.25 4.25" />}
+      <title>{GLYPH_LABEL[glyph]}</title>
+      {(glyph === "need" || glyph === "new") && <circle cx="6" cy="6" r="4.5" />}
+      {glyph === "work" && <><circle className="ov-glyph-dot" cx="6" cy="6" r="3.25" /><circle className="ov-glyph-ring" cx="6" cy="6" r="5.25" /></>}
+      {glyph === "reply" && <><circle cx="6" cy="6" r="5.5" /><path d="M3.75 6.25l1.6 1.6 3-3.6" /></>}
       {glyph === "done" && <path d="M2.5 6.5l2.5 2.5 4.5-5.5" />}
-      {glyph === "seen" && <circle cx="6" cy="6" r="3.75" />}
+      {(glyph === "seen" || glyph === "unsure") && <circle cx="6" cy="6" r="3.75" />}
     </svg>
   );
 }

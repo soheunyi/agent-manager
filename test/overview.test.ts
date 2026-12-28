@@ -24,7 +24,7 @@ import { mergeConversation, sentState, withEarlier, withLatest } from "../web/sr
 import { fileOf, parseBlocks, parseInline, plainText } from "../web/src/overview/prose.ts";
 import { showSource, splitMath } from "../web/src/overview/tex.ts";
 import { PlainProse, Prose } from "../web/src/overview/Prose.tsx";
-import type { TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
+import type { AgentView, TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import { view } from "./helpers.ts";
 
 const MIN = 60_000;
@@ -110,6 +110,57 @@ describe("what needs the user", () => {
     const w = world({ agents: [...world().agents, stray] });
     expect(strayNeeds(w).map((n) => n.id)).toEqual(["agent:herdr:stray"]);
     expect(needsOf(birds(w), w).some((n) => n.id.includes("stray"))).toBe(false);
+  });
+});
+
+describe("the state dots", () => {
+  const chat = (id: string, ideaId: string, status: AgentView["status"], more: Partial<AgentView> = {}) =>
+    view({ id, key: `claude-app:${id}`, source: "claude-app", kind: "claude", status, ideaId, lastActivityAt: NOW - 5 * MIN, ...more });
+  const mark = (ideaId: string, agents: AgentView[], own: string[], attention: Record<string, object> = {}) => {
+    const base = world();
+    const w = world({
+      agents: [...base.agents, ...agents],
+      workstreams: base.workstreams.map((ws) => (ws.id === "ws-birds" ? { ...ws, threadIds: [...ws.threadIds, ...own] } : ws)),
+      triage: { byAgentKey: attention, bySessionId: {} } as unknown as World["triage"],
+    });
+    return ideaGlyph(w.ideas.find((i) => i.id === ideaId)!, w);
+  };
+
+  it("tells a chat at rest from an Idea without a chat", () => {
+    expect(mark("i-labels", [], [])).toBeNull();
+    expect(mark("i-labels", [chat("c", "i-labels", "active")], ["c"])).toBe("seen");
+    // A resting worker is not the Idea's chat.
+    expect(mark("i-labels", [chat("c", "i-labels", "active")], [])).toBeNull();
+  });
+
+  it("puts work before a reply, and a reply before rest", () => {
+    const reply = { "claude-app:c": { unseenAssistant: true } };
+    expect(mark("i-labels", [chat("c", "i-labels", "active")], ["c"], reply)).toBe("reply");
+    expect(mark("i-labels", [chat("c", "i-labels", "active"), chat("d", "i-labels", "active")], ["c"], { ...reply, "claude-app:d": { turnInProgress: true } })).toBe("work");
+    expect(mark("i-quant", [chat("c", "i-quant", "recent")], ["c"])).toBe("done");
+  });
+
+  it("shows an Antigravity run, and says when it cannot know", () => {
+    const agy = (status: AgentView["status"], ago = 0) => mark("i-labels", [chat("c", "i-labels", status, { key: "agy-app:c", source: "agy-app", kind: "agy", lastActivityAt: NOW - ago })], ["c"]);
+    expect(agy("working")).toBe("work");
+    expect(agy("working", HOUR)).toBe("unsure");
+    expect(agy("unknown")).toBe("unsure");
+    expect(agy("blocked")).toBe("need");
+    expect(agy("idle")).toBe("seen");
+  });
+
+  it("counts Main on its workstream's tab", () => {
+    const base = world();
+    const heat = { ...base.workstreams.find((x) => x.id === "ws-heat")!, mainId: "m", threadIds: ["m"] };
+    const tab = (attention: object) => {
+      const w = world({ agents: [...base.agents, view({ id: "m", key: "claude-app:m", source: "claude-app", kind: "claude", status: "active", lastActivityAt: NOW })],
+        workstreams: [heat], triage: { byAgentKey: { "claude-app:m": attention }, bySessionId: {} } as unknown as World["triage"] });
+      const { mark: m, note } = streamRow(heat, w, null, null);
+      return [m, note];
+    };
+    expect(tab({ turnInProgress: true })).toEqual(["work", "1 working"]);
+    expect(tab({ unseenAssistant: true })).toEqual(["reply", "New reply"]);
+    expect(tab({})[0]).toBeNull();
   });
 });
 

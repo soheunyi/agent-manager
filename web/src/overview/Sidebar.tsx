@@ -118,7 +118,7 @@ export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaI
   ideaNote?: (idea: IdeaView) => string | null;
   selectedIdeaId: string | null;
   /** The rows above the Ideas. */
-  pages: { label: string; current: boolean; onSelect: () => void }[];
+  pages: { label: string; mark?: Glyph | null; current: boolean; onSelect: () => void }[];
   onSelectIdea: (id: string) => void;
   onAddIdea: ((name: string) => Promise<unknown>) | null;
   /** What the name field of a new Idea asks for. */
@@ -140,7 +140,7 @@ export function Sidebar({ width, phone, ideas, ideaMark, ideaNote, selectedIdeaI
       ))}
       <nav aria-label="Workstream pages">
         {pages.map((p) => (
-          <button key={p.label} type="button" className="ov-row" aria-current={p.current ? "page" : undefined} onClick={p.onSelect}><span>{p.label}</span></button>
+          <button key={p.label} type="button" className="ov-row" aria-current={p.current ? "page" : undefined} onClick={p.onSelect}><span>{p.label}</span><GlyphMark glyph={p.mark ?? null} /></button>
         ))}
       </nav>
       <div className="ov-side-ideas">

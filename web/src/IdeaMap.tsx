@@ -363,7 +363,7 @@ function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
           {shape === "name" && card?.short && <span className="ov-node-line">{card.short}</span>}
           {shape === "card" && <span className="ov-node-line">{card?.line ?? "Not started"}</span>}
         </span>
-        {idea && <GlyphMark glyph={card?.glyph ?? null} />}
+        <GlyphMark glyph={card?.glyph ?? null} />
       </button>
       <Handle type="source" position={Position.Right} isConnectable={false} />
       <ConnectDots />

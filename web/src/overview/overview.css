@@ -16,6 +16,8 @@
   --ov-need: #d1720c;
   --ov-need-ink: #91500d;
   --ov-bad: #b3352a;
+  --ov-work: #2a63c9;
+  --ov-reply: #257a4a;
   --ov-fill: #ebebee;
   --ov-strip: #ebebee;
   --ov-fill-hover: #e0e0e4;
@@ -49,6 +51,8 @@
     --ov-need: #f0962f;
     --ov-need-ink: #f3b36b;
     --ov-bad: #f08a7c;
+    --ov-work: #6b9cf0;
+    --ov-reply: #57b882;
     --ov-fill: #343438;
     --ov-strip: #121214;
     --ov-fill-hover: #3f3f44;
@@ -131,7 +135,14 @@
   .ov-row:not([aria-current]):hover { background: var(--ov-fill); }
 }
 .ov-glyph { display: block; flex: none; stroke: var(--ov-ink-3); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
-.ov-glyph.is-work { stroke: var(--ov-ink); stroke-width: 1.5; }
+.ov-glyph.is-work { stroke: var(--ov-work); fill: var(--ov-work); }
+.ov-glyph.is-work .ov-glyph-dot { stroke: none; animation: ov-pulse 1.4s ease-in-out infinite; }
+.ov-glyph.is-work .ov-glyph-ring { fill: none; stroke-width: 1; opacity: 0.7; }
+@keyframes ov-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .ov-glyph.is-work .ov-glyph-dot { animation: none; } }
+.ov-glyph.is-reply circle { stroke: none; fill: var(--ov-reply); }
+.ov-glyph.is-reply path { stroke: var(--ov-page); stroke-width: 1.5; }
+.ov-glyph.is-unsure { stroke-dasharray: 2 1.93; }
 .ov-glyph.is-done { stroke-width: 1.4; }
 .ov-glyph.is-need { stroke: none; fill: var(--ov-need); }
 .ov-link {
@@ -185,6 +196,7 @@
 .ov-menu button.is-danger { color: var(--ov-bad); }
 .ov .ov-menu button:is(:hover, :focus-visible) { background: var(--ov-select); box-shadow: none; color: var(--ov-on-select); }
 .ov-menu button:is(:hover, :focus-visible) .ov-glyph:not(.is-need) { stroke: var(--ov-on-select); }
+.ov-menu button:is(:hover, :focus-visible) .ov-glyph, .ov-jump [aria-selected="true"] .ov-glyph { --ov-work: var(--ov-on-select); --ov-reply: var(--ov-on-select); --ov-page: var(--ov-select); }
 
 /* Rail */
 .ov-rail {
@@ -398,7 +410,13 @@
 .ov-node-line, .ov-node.is-deep .ov-node-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-node-line { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-node.is-root { justify-content: center; border-radius: 14px; background: var(--ov-root); box-shadow: none; color: var(--ov-on-root); }
+.ov-node.is-root { gap: 6px; padding: 0 10px; }
 .ov-node.is-root .ov-node-text { flex: none; }
+/* Main stands on the opposite ground, so its mark takes the colours of the other scheme. */
+.ov-node.is-root .ov-glyph { --ov-ink-3: #b4b4ba; --ov-work: #6b9cf0; --ov-reply: #57b882; --ov-need: #f0962f; --ov-page: #1d1d1f; }
+@media (prefers-color-scheme: dark) {
+  .ov-node.is-root .ov-glyph { --ov-ink-3: #69696f; --ov-work: #2a63c9; --ov-reply: #257a4a; --ov-need: #d1720c; --ov-page: #ffffff; }
+}
 .ov-node.is-root .ov-node-name { font-size: 17px; line-height: 22px; font-weight: 600; }
 .ov-node.is-new { background: none; box-shadow: none; outline: 1px dashed var(--ov-dash); outline-offset: -1px; }
 .ov-node.is-finished { background: var(--ov-ground); color: var(--ov-ink-3); }
@@ -607,6 +625,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-talk > .ov-bar { flex: none; gap: 12px; padding: 0 24px 0 32px; }
 .ov-talk.is-tight > .ov-bar { padding: 0 16px 0 20px; }
 .ov-bar-title.is-line { flex-direction: row; align-items: baseline; gap: 9px; }
+.ov-bar-title.is-line > .ov-glyph { flex: none; align-self: center; margin-right: -3px; overflow: visible; }
 .ov-bar-title h1 { flex: none; color: var(--ov-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
 .ov-chat-wrap { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .ov-chat { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
