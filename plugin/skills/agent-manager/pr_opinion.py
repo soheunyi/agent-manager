@@ -40,7 +40,7 @@ def _evidence(db, number, head):
     _require(row and row["result"] == "actionable" and row["digest"] and row["depth"] in ("full", "light")
              and row["author"] in (*review.KINDS, "human"))
     posted = review.posted(number, head)
-    _require(posted and posted["html_url"] == row["url"] and
+    _require(posted and review.same_link(posted["html_url"], row["url"]) and
              review.comment_digest(posted["body"]) == row["digest"] and
              review.verdict(posted["body"], head) == (row["report"], "actionable"))
     live = review.api(f"repos/{review.REPO}/pulls/{number}")

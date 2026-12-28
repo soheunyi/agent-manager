@@ -132,6 +132,7 @@ def integrate(number, base, head):
         root = Path(name)
         repo = root/"repo"
         repo.mkdir()
+        # GitHub redirects git after a rename. The exact base and head stop a different repository.
         tree = candidate(repo,f"git@github.com:{review.REPO}.git",number,base,head)
         checks(root,repo)
         return tree
