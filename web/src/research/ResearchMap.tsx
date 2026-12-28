@@ -8,6 +8,7 @@ import { Icon } from "../icons.tsx";
 import { IconButton, MenuButton, PointMenu, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { FileReader, PlainProse, Prose } from "../overview/Prose.tsx";
 import { drawLines, type Drawn, type Order } from "./lines.ts";
+import { linkGroups, type LinkPlace } from "./linkPlaces.ts";
 import { allText, newId, newNote, NOTE_WIDTH, noteName, noteParts } from "./notes.ts";
 import { refWithin } from "./Reader.tsx";
 import type { MapMode, Research, ResearchStore } from "./store.ts";
@@ -182,8 +183,7 @@ const nodesOf = (notes: readonly AtlasNote[]): Node[] => notes.map((n) => ({ id:
 export function ResearchMap({ store, research, places, lead, expanded, onExpanded, onCarry, onMention, onProject, hidden, flash }: {
   store: ResearchStore;
   research: Research;
-  /** Where a note can be linked to. A dropped Idea is only there to take a link away. */
-  places: { id: string; name: string; dropped?: boolean }[];
+  places: LinkPlace[];
   /** Goes before the switch between the maps. */
   lead: ReactNode;
   /** The map has the page to itself, because there is no room for the conversation beside it. */
@@ -465,9 +465,9 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               <div className="rs-tools">
                 <ToolGroup>
                   <ToolButton icon="chat" onClick={() => onCarry(carried)}>Add to message</ToolButton>
-                  <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={[places.filter((p) => !p.dropped || linked.includes(p.id)).map((p) => ({
-                    key: p.id, label: p.dropped ? `${p.name} (dropped)` : p.name, onSelect: () => toggle(p.id), lead: linked.includes(p.id) ? <Icon name="check" /> : null,
-                  }))]} />
+                  <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={linkGroups(places, linked).map((group) => group.map((p) => ({
+                    key: p.id, label: p.label, onSelect: () => toggle(p.id), lead: p.linked ? <Icon name="check" /> : null,
+                  })))} />
                   <MenuButton icon="more" label="More for this note" groups={[
                     [
                       { label: "Edit", onSelect: () => store.set({ editing: carried.id }) },

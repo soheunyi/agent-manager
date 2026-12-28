@@ -8,6 +8,7 @@ import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Icon } from "../icons.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
+import { linkPlaces } from "../research/linkPlaces.ts";
 import { mentionOf, stateOf, withMention, type Mention } from "../research/mention.ts";
 import { withNote } from "../research/notes.ts";
 import { ProjectSheet } from "../research/ProjectSheet.tsx";
@@ -308,7 +309,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     <section className={`ov-map-pane is-${view} ${connected && covered ? "is-away" : ""}`} inert={connected && covered} style={view === "split" ? { width: column?.width } : undefined} aria-label={connected ? "Map" : "Agents map"}>
       {connected && (
         <div className="rs-layer" inert={!onResearch || reading}>
-          <ResearchMap key={research.root ?? ""} store={store} research={research} places={[{ id: ws.id, name: "Main" }, ...ideas.filter((i) => i.pending !== "new").map((i) => ({ id: i.id, name: i.name, dropped: i.status === "dropped" }))]}
+          <ResearchMap key={research.root ?? ""} store={store} research={research} places={linkPlaces(ws.id, ideas)}
             lead={mapLead} expanded={alone} onExpanded={toTalk} hidden={away} flash={flash}
             onProject={() => setSheet("project")}
             onCarry={(note) => {
