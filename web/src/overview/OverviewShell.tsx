@@ -169,9 +169,9 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     if (!current) {
       return plain(
         <div className="ov-first">
-          <h1>Start a workstream</h1>
-          <p>A workstream holds one research question: its Ideas, the agents on them and what they find.</p>
-          {create && <NameForm label="Workstream name" action="Create" onSave={create} onClose={() => {}} />}
+          <h1>Start a project</h1>
+          <p>A project holds one research question: its Ideas, the agents on them and what they find.</p>
+          {create && <NameForm label="Project name" action="Create" onSave={create} onClose={() => {}} />}
         </div>,
       );
     }
@@ -212,7 +212,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const jumpGroups = (): JumpGroup[] => {
     const own = [...rows].sort((a, b) => Number(b.id === current?.id) - Number(a.id === current?.id));
     return [
-      { title: "Workstreams", rows: rows.map((r) => ({ key: r.id, label: r.name, mark: r.mark, note: r.note, onPick: () => {
+      { title: "Projects", rows: rows.map((r) => ({ key: r.id, label: r.name, mark: r.mark, note: r.note, onPick: () => {
         if (r.id !== current?.id) go(r.id);
         onSection("workstreams");
       } })) },
@@ -226,7 +226,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   return (
     <>
       {page()}
-      {jump && <Jump label="Jump to a workstream or Idea" placeholder="Workstream or Idea" groups={jumpGroups()} idle={jumpGroups().slice(0, 1)} onClose={() => setJump(false)} />}
+      {jump && <Jump label="Jump to a project or Idea" placeholder="Project or Idea" groups={jumpGroups()} idle={jumpGroups().slice(0, 1)} onClose={() => setJump(false)} />}
     </>
   );
 }

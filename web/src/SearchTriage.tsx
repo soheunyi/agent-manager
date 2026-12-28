@@ -395,9 +395,9 @@ export function SearchTriageView(props: SearchTriageViewProps) {
             setWsFilter(e.target.value);
             if (request) startSearch(request.query, scope, e.target.value);
           }}
-          aria-label="Filter by workstream"
+          aria-label="Filter by project"
         >
-          <option value="all">All workstreams</option>
+          <option value="all">All projects</option>
           {workstreams.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}

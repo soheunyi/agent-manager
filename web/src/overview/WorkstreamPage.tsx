@@ -229,7 +229,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
   const remove = () => {
     const threads = ws.threadIds.length;
     const ok = window.confirm(
-      `Delete the workstream "${ws.name}"?\n\nIts idea map (${ideas.length} idea${ideas.length === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
+      `Delete the project "${ws.name}"?\n\nIts idea map (${ideas.length} idea${ideas.length === 1 ? "" : "s"}, with their findings, reasons and plans) is deleted. ` +
         `Its ${threads} chat${threads === 1 ? " stays and moves" : "s stay and move"} to "Not linked"; no agent is stopped. This cannot be undone.`,
     );
     if (ok) void attempt(deleteWorkstream(ws.id), `Deleted: ${ws.name}`);
@@ -240,7 +240,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       { label: "Rename", onSelect: rename },
       { label: main ? "Change the Main chat" : "Choose the Main chat", onSelect: () => setSheet("details") },
     ],
-    [{ label: "Delete workstream…", danger: true, onSelect: remove }],
+    [{ label: "Delete project…", danger: true, onSelect: remove }],
   ];
   const rename = (name: string) => patchWorkstream(ws.id, { name });
   /** A new Idea goes under the open one. One that is only proposed or already closed cannot take it. */
@@ -350,7 +350,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
               : (
                 <>
                   {frame.narrow && <div className="ov-map-title"><h1 title={ws.name}>{ws.name}</h1></div>}
-                  {research.state === "off" && <div className="rs-connect"><ToolGroup><ToolButton onClick={() => setSheet("project")}>Connect to a research project</ToolButton></ToolGroup></div>}
+                  {research.state === "off" && <div className="rs-connect"><ToolGroup><ToolButton onClick={() => setSheet("project")}>Connect project folder</ToolButton></ToolGroup></div>}
                 </>
               ),
             tools: alone
@@ -492,7 +492,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         { label: "Messages between Ideas", onSelect: () => setExchange({ edge: null }) },
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
       ],
-      research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Research project…" : "Connect to a research project…", onSelect: () => setSheet("project") }],
+      research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Project folder…" : "Connect project folder…", onSelect: () => setSheet("project") }],
       [{ label: "Previous layout", onSelect: page.onPrevious }],
     ]} />
   );
@@ -552,7 +552,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
           <div className="ov-chat">
             <div className="ov-chat-col ov-nochat">
               <h2>Choose the Main chat</h2>
-              <p>Main is the chat you talk to about this whole workstream. Start one in Claude, Codex or Antigravity, then choose it here.</p>
+              <p>Main is the chat you talk to about this whole project. Start one in Claude, Codex or Antigravity, then choose it here.</p>
               <div className="ov-inspector is-main-only"><IdeaInspector {...mapProps} nodeId={ws.id} /></div>
             </div>
           </div>
@@ -576,12 +576,12 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       )}
       {talk}
       {sheet === "details" && (
-        <Sheet title="Main and findings of this workstream" onClose={() => setSheet(null)}>
+        <Sheet title="Main and findings of this project" onClose={() => setSheet(null)}>
           <div className="ov-inspector"><IdeaInspector {...mapProps} nodeId={ws.id} /></div>
         </Sheet>
       )}
       {sheet === "project" && (
-        <Sheet title="Research project" onClose={() => setSheet(null)}>
+        <Sheet title="Project folder" onClose={() => setSheet(null)}>
           <ProjectSheet ws={ws.id} store={store} research={research} onDone={(text) => {
             setSheet(null);
             flash(text);
@@ -746,7 +746,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
       ) : conversation)}
       {moving && chat && (
         <Jump label="Move the chat to another Idea" placeholder={`Move “${chat.title}” to…`} onClose={() => setMoving(false)} groups={[{
-          title: "Ideas in this workstream",
+          title: "Ideas in this project",
           rows: ideaRows(ideas).filter(({ idea: to }) => to.id !== idea.id && to.pending !== "new").map(({ idea: to }) => ({
             key: to.id, label: to.name, mark: null, note: chatOf(to.id, ws, world.agents) ? "Replaces its chat" : "No chat", onPick: () => void move(to),
           })),

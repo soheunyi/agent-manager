@@ -36,7 +36,7 @@ export function WorkstreamWorkerList({
         <span className="worker-readonly-note">Read-only</span>
       </div>
       {workers.length === 0 ? (
-        <p className="worker-list-empty">No workers in this workstream.</p>
+        <p className="worker-list-empty">No workers in this project.</p>
       ) : (
         <ul className="worker-list-items">
           {workers.map((w) => {
@@ -55,7 +55,7 @@ export function WorkstreamWorkerList({
                   </span>
                   {(idea || taskText) && (
                     <span className="worker-list-sub">
-                      {idea ? `for: ${idea}` : "for: whole workstream"}
+                      {idea ? `for: ${idea}` : "for: whole project"}
                       {taskText ? ` · ${taskText}` : ""}
                     </span>
                   )}

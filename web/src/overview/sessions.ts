@@ -70,7 +70,7 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
       state,
       glyph: state !== "quiet" && (glyph === "unsure" || glyph === "wait") ? glyph : glyphOf(state),
       title: place.kind === "main" ? "Main" : agent.dispatch?.task ?? agent.task?.text ?? agent.title,
-      place: place.kind === "main" ? "Whole workstream" : ("idea" in place && place.idea) || "",
+      place: place.kind === "main" ? "Whole project" : ("idea" in place && place.idea) || "",
       ideaId: place.kind === "main" ? null : world.ideas.find((i) => i.id === agent.ideaId)?.id ?? null,
       kind: kindName(agent),
       host: hostOf(agent, local),

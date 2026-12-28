@@ -76,7 +76,7 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   const target = only ?? targets.find((t) => t.agent.id === picked) ?? ofIdea ?? targets.find((t) => t.placeKind === "main") ?? null;
   const aboutIdea = about !== null && !only && !picked && !ofIdea && target?.placeKind === "main" ? about : null;
   const hint = !target
-    ? targets.length > 0 ? "This workstream has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
+    ? targets.length > 0 ? "This project has no Main chat. Choose who gets the message." : "No chat here can get messages yet."
     : selectedIdeaId && !ofIdea && !picked && !aboutIdea ? `This Idea has no chat, so the message goes to ${targetName(target)}.` : null;
   const text = draft.trim();
   const sentText = text && withNotes(aboutIdea ? `About the Idea "${aboutIdea}":\n\n${text}` : text, mentions);

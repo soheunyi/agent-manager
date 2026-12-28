@@ -152,7 +152,7 @@ export function workstreamTodoOwnerOptions(ws: WorkstreamView, allIdeas: readonl
   }
 
   const out: TodoOwnerOption[] = [
-    { ownerId: ws.id, ownerKind: "workstream", label: `${ws.name} (Workstream root)`, depth: 0 },
+    { ownerId: ws.id, ownerKind: "workstream", label: `${ws.name} (Project root)`, depth: 0 },
   ];
   const visited = new Set<string>();
   const walk = (idea: IdeaView, depth: number): void => {

@@ -190,7 +190,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
       <div className="atlas-brand-row">
         <div className="atlas-brand">
           <Icon name="brand" />
-          <span className="atlas-brand-title">Agent Manager</span>
+          <span className="atlas-brand-title">Project Atlas</span>
         </div>
         <span className={`conn ${connClass}`}>{connLabel}</span>
         {onCloseDrawer && (
@@ -208,7 +208,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           onClick={() => onSelectTab("following")}
         >
           <Icon name="workstreams" />
-          <span className="atlas-nav-label">Workstreams</span>
+          <span className="atlas-nav-label">Projects</span>
           <span className="atlas-nav-count">{props.mounted?.length ?? workstreams.length}</span>
         </button>
         <button
@@ -274,7 +274,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
       )}
 
       <div className="atlas-rail-section">
-        <div className="atlas-rail-heading">Workstreams &amp; Ideas</div>
+        <div className="atlas-rail-heading">Projects &amp; Ideas</div>
         {props.mounted ? (
           <ul className="atlas-rail-ws-list">
             {props.mounted.map(w => <li key={w.id}>
@@ -284,7 +284,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
             </li>)}
           </ul>
         ) : workstreams.length === 0 ? (
-          <p className="atlas-rail-empty">No workstreams yet.</p>
+          <p className="atlas-rail-empty">No projects yet.</p>
         ) : (
           <ul className="atlas-rail-ws-list">
             {workstreams.map((ws) => {
@@ -355,7 +355,7 @@ export function AtlasLeftRail(props: AtlasRailProps) {
           type="button"
           className="atlas-fallback-btn"
           onClick={onToggleShellMode}
-          title="Switch back to Agent Manager's classic full-width layout"
+          title="Switch back to Project Atlas's classic full-width layout"
         >
           Switch to Classic full-width
         </button>
@@ -526,7 +526,7 @@ export function AtlasActivityRail({
         proposer: idea.proposedBy ? agents.find(a => a.id === idea.proposedBy) : undefined,
         badge: `Pending: ${idea.pending}`,
         wsId: idea.workstreamId,
-        wsName: wsNameById.get(idea.workstreamId) ?? "Workstream",
+        wsName: wsNameById.get(idea.workstreamId) ?? "Project",
         title: idea.name,
         body: idea.pending === "new" ? (idea.rationale ?? idea.description) : (idea.pendingReason ?? idea.description),
         at: idea.proposedAt ?? null,
@@ -551,7 +551,7 @@ export function AtlasActivityRail({
           kind: "blocked",
           badge: "⚠ Needs input",
           wsId,
-          wsName: wsId ? (wsNameById.get(wsId) ?? "Workstream") : "Not linked",
+          wsName: wsId ? (wsNameById.get(wsId) ?? "Project") : "Not linked",
           title: a.title,
           body: a.task?.text || "Waiting for approval",
           at: a.lastActivityAt,
@@ -564,7 +564,7 @@ export function AtlasActivityRail({
           kind: "active",
           badge: a.queued ? `${a.queued} queued` : "Working",
           wsId,
-          wsName: wsId ? (wsNameById.get(wsId) ?? "Workstream") : "Not linked",
+          wsName: wsId ? (wsNameById.get(wsId) ?? "Project") : "Not linked",
           title: a.title,
           body: a.task?.text ?? "",
           at: a.lastActivityAt,
@@ -595,9 +595,9 @@ export function AtlasActivityRail({
 
       <div className="atlas-side-filters">
         <label>
-          Workstream
-          <select aria-label="Filter activity by workstream" value={wsFilter} onChange={(e) => setWsFilter(e.target.value)}>
-            <option value="all">All workstreams</option>
+          Project
+          <select aria-label="Filter activity by project" value={wsFilter} onChange={(e) => setWsFilter(e.target.value)}>
+            <option value="all">All projects</option>
             {workstreams.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name}
