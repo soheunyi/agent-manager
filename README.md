@@ -142,6 +142,7 @@ Agents are also told to ask first when a change would do something you did not r
 - **Token history** — [Compare two periods](docs/token-usage.md) by workstream, provider and role with `node scripts/token-usage.ts`.
 - **Usage**: how much each provider's plan has left. The server prefers providers with more left.
 - **Open** on any row brings that agent to the front: herdr focuses its pane, and desktop chats open in their app. On a stopped herdr agent, Open resumes its session.
+- A file link in a conversation opens that file on this Mac. Documents and folders open in their app and code opens in your text editor. Apps, installers and unknown types are only shown in Finder, so a link never runs anything.
 
 Desktop chats from Claude and Codex report no run state, so the page shows when they were last active. herdr agents and Antigravity report a real state ("working", "needs input", "idle").
 
