@@ -126,8 +126,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, renderO
   const go = (id: string | null, tab?: Tab) => {
     const next = id === ws.id ? null : id;
     if (next !== null && tab) startAtTop(tabPlace(next, tab));
-    // Staying in the same Idea keeps its way back.
-    setPlace(next === null ? null : { id: next, tab: tab ?? lastTab.get(next), fromActivity: activity || (next === idea?.id && place?.fromActivity) });
+    // Choosing the open Idea again leaves it at its tab. A tab asked for in it keeps the way back.
+    if (next === null || next !== idea?.id || tab) setPlace(next === null ? null : { id: next, tab: tab ?? lastTab.get(next), fromActivity: activity || (next === idea?.id && place?.fromActivity) });
     page.onPlaceChange(next);
     setSheet(null);
     setActivity(false);

@@ -4,7 +4,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { parseTyped, type TypedMessage } from "../../../shared/typedMessage.ts";
 import type { AgentView, AttentionTriageSnapshot } from "../../../shared/types.ts";
 import { PushButton } from "./controls.tsx";
-import { mergeConversation, sentState, type Entry } from "./conversation.ts";
+import { findPlace, mergeConversation, sentState, type Entry, type ReadingPlace } from "./conversation.ts";
 import { WithMath } from "./Formula.tsx";
 import { clock, kindName } from "./model.ts";
 import { FileLink, PlainProse, Prose } from "./Prose.tsx";
@@ -18,7 +18,7 @@ const NEAR_END = 48;
 /** Conversations already opened at their first new message in this visit. */
 const opened = new Set<string>();
 /** The message at the top of each conversation that was left before its end, and how far it was scrolled past. */
-const left = new Map<string, { entry: string; at: number; past: number }>();
+const left = new Map<string, ReadingPlace>();
 
 const messagesIn = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-entry]")];
 
@@ -101,10 +101,9 @@ export function ChatPane({ agent, chat, isMain, working, triage, logs, nameOf, n
       // A return visit starts where the last one ended, and a look at another place comes back to the message being read.
       // Everything else starts at the newest message.
       const kept = left.get(visit);
-      const same = kept ? entries.findIndex((e) => e.key === kept.entry) : -1;
-      // It can be missing, when earlier messages were loaded or a sent one now stands in the transcript. Then the next one in time does.
-      const message = kept && messagesIn(el)[same >= 0 ? same : entries.findIndex((e) => e.at >= kept.at)];
-      el.scrollTop = message ? message.offsetTop + (same >= 0 ? kept.past : 0)
+      const found = kept && findPlace(entries, kept);
+      const message = found && messagesIn(el)[found.index];
+      el.scrollTop = message ? message.offsetTop + found.past
         : marked && first && mark.current ? mark.current.offsetTop - 12 : el.scrollHeight;
       size.current = `${el.clientWidth}x${el.clientHeight}`;
     } else if (before.current !== null) {
