@@ -187,7 +187,15 @@ npm test
 npm run dev:web   # Vite with hot reload; run npm start in another terminal
 ```
 
-Rules:
+### Choosing tests during implementation
+
+For authors and workers, default to relevant tests while developing and after fixes when the impact is clear and the server blocks merging if the full suite fails on the candidate combined with current `main`. For example, after a layout fix run the affected view tests. For UI changes also exercise the affected flow in a browser at relevant wide and narrow widths, including recovery (for example, tidy the map, then restore it).
+
+Run the full suite early or again when it helps, especially for shared code, database changes, shared fixtures, test configuration, large refactors, uncertain impact, independent reproduction or a merge outside the server. Give a reason for repeating it. There is no run limit. Changes to `package.json` or `package-lock.json` require separate integration with matching dependencies.
+
+Keep every required PR check, independent review of the entire diff and its depth-specific checks, protected approvals and server merge checks. If `main` moves, the server must validate the new candidate.
+
+### Rules
 
 - Node 24 or later (TypeScript type stripping, `node:sqlite`).
 - Do not modify existing tests without the user's permission. Put new tests in new files.

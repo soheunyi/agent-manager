@@ -48,6 +48,8 @@ Use the same helper with compact JSON containing exactly `op` set to `answer`, t
 
 ### Agent Manager PR review
 
+For implementation checks, follow “Choosing tests during implementation” in the repository’s `AGENT_README.md`.
+
 Keep one PR per problem area. Put issues that touch the same code in one PR. Before opening a PR, check the open PRs, including drafts. If one already covers that area, add the follow-up there instead of opening another. If a different Idea owns it, ask the user where the follow-up belongs.
 
 Open the PR as a draft with pr_review.py open and your Idea ID. Both depths inspect the whole comparison. Light uses targeted checks. Full also requires typecheck, build and targeted tests. If more than 800 lines outside tests change, split the PR first, or say in its description why it cannot be split. Its first review then has two independent reviewers. Choose light or heavy model effort separately. Send the following as a single verified Idea request, substituting the actual number, key and exact head. Use the provider-specific command prefix above.
