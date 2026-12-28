@@ -61,7 +61,7 @@ export function RecordList({ all, found, level, onLevel, now, onOpen }: {
       )}
       {shown.length > 0 ? <RecordTable records={shown} now={now} onOpen={onOpen} /> : (
         <p className="ov-quiet" role="status">
-          {level !== null && !all.some((r) => r.significance) ? "These older records have no significance label. Find them under All or Standard." : "No record matches."}
+          {found.length > 0 && !all.some((r) => r.significance) ? "These older records have no significance label. Find them under All or Standard." : "No record matches."}
         </p>
       )}
     </section>

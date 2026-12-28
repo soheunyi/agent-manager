@@ -47,6 +47,15 @@ describe("the significance of a record", () => {
     expect(rows(list({ all: old, found: old, level: "standard" }))).toHaveLength(2);
   });
 
+  it("sends nobody to another level when the search finds nothing", () => {
+    const old = [record("x", ""), record("y", "")];
+    for (const level of ["major", "standard", "minor"] as const) {
+      const html = list({ all: old, found: [], level });
+      expect(html).toContain("No record matches.");
+      expect(html).not.toContain("Find them under");
+    }
+  });
+
   it("needs no filter for one record, but keeps one that is on", () => {
     expect(list({ all: [all[0]!], found: [all[0]!] })).not.toContain("rs-levels");
     expect(list({ all: [all[0]!], found: [all[0]!], level: "minor" })).toContain("rs-levels");
