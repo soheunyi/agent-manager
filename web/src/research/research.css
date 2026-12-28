@@ -9,7 +9,9 @@
 .ov-map-title:has(> .ov-group) { overflow: visible; }
 .rs-map .react-flow__node { transition: none; }
 .rs-map .react-flow__edge-path { stroke: var(--ov-dash); stroke-width: 1.2; }
-.rs-map .react-flow__edge:is(:hover, .selected) .react-flow__edge-path { stroke: var(--ov-select-ink); }
+.rs-map .rs-head { fill: var(--ov-ink-3); stroke: var(--ov-ink-3); stroke-width: 2; stroke-linejoin: round; }
+.rs-map .react-flow__edge:is(:hover, .selected) :is(.react-flow__edge-path, .rs-head) { stroke: var(--ov-select-ink); }
+.rs-map .react-flow__edge:is(:hover, .selected) .rs-head { fill: var(--ov-select-ink); }
 /* A line can run behind a note that it does not belong to. The button that removes it stays in reach. */
 .rs-map .react-flow__edgelabel-renderer { z-index: 1; }
 
@@ -43,6 +45,15 @@
 .rs-tools > .ov-group { position: relative; box-shadow: var(--ov-lift); pointer-events: auto; }
 .rs-tools .ov-menu-wrap { position: static; }
 .rs-tools .ov-menu { top: auto; right: auto; bottom: calc(100% + 8px); left: 50%; width: 280px; max-height: min(420px, 60vh); overflow-y: auto; transform: translateX(-50%); }
+.rs-count { padding: 0 10px; white-space: nowrap; }
+.rs-map { container-type: inline-size; }
+@container (max-width: 480px) {
+  /* A narrow head has no room for these, so they stand below the notes, in reach of the thumb. */
+  .rs-draw { position: absolute; z-index: 6; bottom: 16px; left: 16px; }
+  .rs-draw > .ov-group { box-shadow: var(--ov-lift); }
+  .rs-tools { justify-content: flex-end; }
+  .rs-tools:has(> .ov-group > .ov-menu-wrap) { bottom: 60px; justify-content: center; }
+}
 .rs-blank { position: absolute; z-index: 5; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; color: var(--ov-ink-3); text-align: center; pointer-events: none; }
 .rs-blank > * { max-width: 340px; margin: 0; overflow-wrap: anywhere; }
 .rs-blank h2 { color: var(--ov-ink); font-size: 14px; line-height: 20px; font-weight: 600; }
@@ -93,8 +104,8 @@
 @media (max-width: 840px) {
   .rs-layer .ideas.is-column .ov-map-head:has(> .ov-map-title > .ov-group), .rs-reader .ov-map-head { flex-wrap: nowrap; padding: 0 16px; }
   .rs-layer .ov-map-title:has(> .ov-group) { flex: 1 1 0; }
-  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy) { width: 28px; padding: 6px; }
-  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy) span { display: none; }
+  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy):not(.rs-draw *) { width: 28px; padding: 6px; }
+  .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) .ov-tool:has(.icon-note, .icon-tidy):not(.rs-draw *) span { display: none; }
   /* The switch between the maps needs the width, so this goes below the map as it does beside the conversation. */
   .rs-layer .ov-map-head:has(> .ov-map-title > .ov-group) > .ov-group:has(> .ov-tool[aria-pressed]) { position: absolute; z-index: 5; right: 16px; bottom: 24px; }
   .ov-bar-title.is-line > .ov-menu-wrap > .ov-menu button:has(small) { flex-wrap: wrap; }
