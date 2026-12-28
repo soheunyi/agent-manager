@@ -306,6 +306,15 @@ const OPTIONAL_DURABLE_TABLES: Readonly<Record<string, TableSchemaSpec>> = {
     columns: ["workstream_id", "revision", "canvas", "updated_at"],
     primaryKey: ["workstream_id"],
   },
+  // Created when the user first chooses a research project for a workstream.
+  atlas_projects: {
+    columns: ["workstream_id", "root", "chosen_at"],
+    primaryKey: ["workstream_id"],
+  },
+  atlas_note_links: {
+    columns: ["workstream_id", "root", "note_id", "place", "created_at"],
+    primaryKey: ["workstream_id", "root", "note_id", "place"],
+  },
   router_sends: {
     columns: [
       "draft_id", "target_agent_id", "target_title", "workstream_id", "workstream_name",

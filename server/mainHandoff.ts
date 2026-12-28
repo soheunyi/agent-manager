@@ -31,6 +31,8 @@ export interface MainHandoffInput {
   workers: readonly MainHandoffWorker[];
   recentTurns: readonly Pick<TranscriptMessageView, "role" | "body" | "at">[];
   transcriptNote?: string | null;
+  /** The Project History folder of the project that the user chose for this workstream. */
+  historyFolder?: string | null;
   now: number;
 }
 
@@ -61,6 +63,9 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
   }
   if (input.rootFinding?.text) {
     headerLines.push(`- Latest root finding: ${clip(input.rootFinding.text, 240)}`);
+  }
+  if (input.historyFolder) {
+    headerLines.push(`- Project History (decisions and their reasons): ${input.historyFolder}. Start with CURRENT.md.`);
   }
   sections.push(headerLines.join("\n"));
 

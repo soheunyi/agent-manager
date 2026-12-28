@@ -101,6 +101,7 @@ export async function openFile(written: string, projects: readonly string[], dep
 }
 
 const run = promisify(execFile);
+export const openInApp: OpenFileDeps["open"] = (args) => run("/usr/bin/open", args, { timeout: 15_000 });
 
 export interface OpenFileRouteContext {
   agents: () => readonly Pick<AgentView, "id" | "key" | "projects">[];
@@ -130,7 +131,7 @@ export async function handleOpenFileRoute(
     if ((ctx.platform ?? process.platform) !== "darwin") throw new RegistryError(501, "files can be opened only when the Agent Manager runs on a Mac");
     const agent = typeof body.agent === "string" ? ctx.agents().find((a) => a.id === body.agent) : undefined;
     if (agent?.key.startsWith("machine:")) throw new RegistryError(409, "this chat runs on another computer, and so its files are there");
-    const deps = ctx.deps ?? { home: os.homedir(), open: (args) => run("/usr/bin/open", args, { timeout: 15_000 }) };
+    const deps = ctx.deps ?? { home: os.homedir(), open: openInApp };
     ctx.sendJson(res, 200, await openFile(body.path, agent?.projects ?? [], deps));
   } catch (err) {
     if (err instanceof RegistryError) ctx.sendJson(res, err.status, { error: err.message });
