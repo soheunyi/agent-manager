@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { IdeaView } from "../../../shared/types.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { GlyphMark, IconButton, MenuButton, type MenuItem } from "./controls.tsx";
+import type { Home } from "./home.ts";
 import { ideaRows, type Glyph } from "./model.ts";
 import type { StreamRow } from "./streams.ts";
 import type { StreamTabsProps } from "./StreamTabs.tsx";
@@ -22,10 +23,11 @@ const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
  * `alert` explains why All sessions is marked: the providers' limits and sign-ins are shown there.
  * `waiting` counts what needs the user in all workstreams, for the pages that do not show it themselves.
  */
-export function Rail({ section, onSection, alert, waiting }: { section: Section; onSection: (s: Section) => void; alert: string | null; waiting: number }) {
+export function Rail({ section, onSection, home, alert, waiting }: { section: Section; onSection: (s: Section) => void; home: Home; alert: string | null; waiting: number }) {
+  const brand = `Project Atlas. ${home.label}`;
   return (
     <nav className="ov-rail" aria-label="Global">
-      <span className="ov-brand" title="Project Atlas"><Icon name="brand" /></span>
+      <button type="button" className="ov-brand" aria-label={brand} title={brand} onClick={home.onGo}><Icon name="brand" /></button>
       {SECTIONS.map(({ id, icon, label }) => {
         const why = id === "sessions" ? alert : id === "workstreams" && section !== id && waiting > 0 ? `${waiting} waiting for you.` : null;
         const marked = why !== null;
