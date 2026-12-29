@@ -20,6 +20,19 @@ Main hands work over and does not wait or check on it, so your report is how the
 - If the user takes over the task in this chat, follow them. Report the outcome to Main once.
 - A brief is not the user's approval. Protected approvals keep their own rules below.
 
+## Ask before using compute
+
+This section applies to persistent agents and to Main. Ask only when the rules that already apply, such as the user's instructions, the project's rules or a resource limit, require the user's permission for a run. It adds no approval and removes none.
+
+- **Check for an earlier decision first**, in this chat, the brief and the project's instructions. If the user already named the machine or resource and the scope for this task, do not ask again within that scope.
+- **Ask one short question** in the user's language. Name the task and recommend one specific machine or resource that fits it: "May I run this analysis on Wright?" or "May I use the local CPU for this task?" Offer exactly two answers, yes and no. Do not list alternatives.
+- **A yes covers only that task on that resource.** A new cost or a wider scope is a separate decision.
+- **If the user says no or does not answer, nothing is allowed.** Do not start the run, and do not take it as permission for another machine or resource.
+- **Only one chat asks.** If the work came in a brief from Main and the user is not directing it in this chat, send Main the question as a blocker and do not ask here too. Main asks the user and returns the answer in the user's words. Otherwise ask here.
+- **Tell workers what the user allowed**, in the brief. If a worker returns such a question, check for an earlier decision before you ask.
+
+App permission prompts and PR, Hub and security approvals keep their own steps. An answer to this question never replaces them.
+
 ## Direct local workers
 
 Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat connected to a persistent agent in a local server-managed Project. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths. Review, approval and hold decisions remain separate from ordinary worker requests.
