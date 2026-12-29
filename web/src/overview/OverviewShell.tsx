@@ -11,6 +11,7 @@ import { useStored } from "../useStored.ts";
 import { RAIL_WIDTH } from "./columns.ts";
 import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
 import { HubPage } from "./HubPage.tsx";
+import type { Home } from "./home.ts";
 import { Jump, isJumpKey, type JumpGroup } from "./Jump.tsx";
 import { LAST_LOOK_KEY, readLooks, recordLook } from "./lastLook.ts";
 import type { Mention } from "../research/mention.ts";
@@ -80,6 +81,10 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const current = ordered.find((w) => w.id === currentId) ?? ordered[0];
   /** The Idea left open in each workstream, so its tab leads back there. A page load starts at Main. */
   const [leftAt, setLeftAt] = useState<Record<string, string | null>>({});
+  /** The Idea that was open last in each workstream, also after a look at Main, so the logo leads back to it. */
+  const [lastIdea, setLastIdea] = useState<Record<string, string>>({});
+  /** The logo leads to the conversation, also where the map was left in front of it. */
+  const [talkFirst, setTalkFirst] = useState(false);
   /** The hub sends the Ideas of a workstream only when it is opened. */
   const [hubIdeas, setHubIdeas] = useState<Record<string, readonly IdeaView[]>>({});
   const onHubIdeas = useCallback((id: string, ideas: readonly IdeaView[]) => setHubIdeas((prev) => ({ ...prev, [id]: ideas })), []);
@@ -128,9 +133,10 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       : null
     : async (name: string) => go((await createWorkstream(name, null)).id);
 
-  const rail = (
+  const railWith = (home: Home) => (
     <Rail
       section={section}
+      home={home}
       alert={providerAlert(snapshot)}
       waiting={rows.reduce((n, r) => n + r.needs, 0)}
       onSection={(s) => {
@@ -139,6 +145,31 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       }}
     />
   );
+  const placeAt = (wsId: string, ideaId: string | null) => {
+    setLeftAt((prev) => ({ ...prev, [wsId]: ideaId }));
+    if (ideaId !== null) setLastIdea((prev) => ({ ...prev, [wsId]: ideaId }));
+  };
+  const onPlace = (wsId: string, ideaId: string | null) => {
+    if (wsId !== current?.id) go(wsId);
+    placeAt(wsId, ideaId);
+    setTurn(turn + 1);
+    onSection("workstreams");
+    frame.closeDrawer();
+  };
+  /** For every page but that of a workstream, which knows what it shows. */
+  const rail = railWith(current ? {
+    label: `Go to Main of ${current.name}`,
+    onGo: () => {
+      setTalkFirst(true);
+      onPlace(current.id, null);
+    },
+  } : {
+    label: "Go to Projects",
+    onGo: () => {
+      onSection("workstreams");
+      frame.closeDrawer();
+    },
+  });
   const banner = lost ? <p className="ov-banner" role="status">Reconnecting. What you see can be out of date.</p> : null;
   const plain = (content: ReactNode) => (
     <FrameView frame={frame} rail={rail} side={null}>
@@ -153,13 +184,6 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   if (!snapshot) return plain(<p className="ov-quiet ov-loading">{lost ? "Waiting for the server." : "Connecting…"}</p>);
   const onDraft = (place: string, text: Change<string>) => setDrafts((prev) => ({ ...prev, [place]: typeof text === "string" ? text : text(prev[place] ?? "") }));
   const onMentions = (place: string, change: (now: readonly Mention[]) => readonly Mention[]) => setMentions((prev) => ({ ...prev, [place]: change(prev[place] ?? []) }));
-  const onPlace = (wsId: string, ideaId: string | null) => {
-    if (wsId !== current?.id) go(wsId);
-    setLeftAt((prev) => ({ ...prev, [wsId]: ideaId }));
-    setTurn(turn + 1);
-    onSection("workstreams");
-    frame.closeDrawer();
-  };
   const common = { frame, rail, banner, snapshot, world, flash, onPlace };
   const page = () => {
     if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
@@ -176,7 +200,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       );
     }
     const props = {
-      frame, rail, world, banner, flash, onPrevious,
+      frame, rail: railWith, world, banner, flash, onPrevious, talkFirst,
+      onTalkFirst: () => setTalkFirst(false),
       notices: authLines(snapshot.usage).map((l) => l.text),
       tabs: {
         rows,
@@ -188,7 +213,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
         onJump: () => setJump(true),
       },
       startAt: leftAt[current.id] ?? null,
-      onPlaceChange: (ideaId: string | null) => setLeftAt((prev) => ({ ...prev, [current.id]: ideaId })),
+      lastIdea: lastIdea[current.id] ?? null,
+      onPlaceChange: (ideaId: string | null) => placeAt(current.id, ideaId),
     };
     const ws = hub ? undefined : world.workstreams.find((w) => w.id === current.id);
     return ws ? (

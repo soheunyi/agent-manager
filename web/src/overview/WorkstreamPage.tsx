@@ -20,6 +20,7 @@ import { Timeline } from "../Timeline.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
+import { homeLabel, homeStep, type Home } from "./home.ts";
 import type { HubChatRef } from "../../../shared/hubChats.ts";
 import { ConnectChat } from "./ConnectChat.tsx";
 import { HubChatPlace } from "./HubChat.tsx";
@@ -48,7 +49,8 @@ export type Flash = (text: string, bad?: boolean) => void;
 /** What every workstream page gets from the shell. */
 export interface PageProps {
   frame: Frame;
-  rail: ReactNode;
+  /** The rail, whose logo does what the page tells it to. */
+  rail: (home: Home) => ReactNode;
   world: World;
   /** Problems that belong to no workstream, such as a failed sign-in. */
   notices: string[];
@@ -56,6 +58,11 @@ export interface PageProps {
   tabs: StreamTabsProps;
   /** The Idea to open first: where the user left this workstream, or where another page led. */
   startAt: string | null;
+  /** The Idea that was open last, for the way back from Main. It can be gone. */
+  lastIdea: string | null;
+  /** The logo led here, so the conversation comes before the map. */
+  talkFirst: boolean;
+  onTalkFirst: () => void;
   onPlaceChange: (ideaId: string | null) => void;
   onPrevious: () => void;
   flash: Flash;
@@ -112,7 +119,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
   const frame = connected ? { ...page.frame, split: page.frame.width >= RESEARCH_SPLIT_MIN } : page.frame;
   const { now, agents, places } = world;
   const look = useLook(ws.id);
-  const { view, setView, column, tight, setWidth } = useColumns(frame, { full: false });
+  const { view, setView, column, tight, setWidth } = useColumns(frame, { full: false, talkFirst: page.talkFirst, onTalkFirst: page.onTalkFirst });
   /** Without room for both, the map or the conversation has the page. */
   const alone = view === "map";
   const [place, setPlace] = useState<Place | null>(startAt ? { id: startAt, tab: lastTab.get(startAt) } : null);
@@ -574,10 +581,16 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     </main>
   );
 
+  const home = homeStep(idea === null && !activity && !alone, page.lastIdea, ideas);
+  const goHome = () => {
+    if (home.to !== "write") return go(home.to === "agent" ? home.id : null);
+    frame.closeDrawer();
+    setFocus("kept");
+  };
   return (
     <FrameView
       frame={frame}
-      rail={page.rail}
+      rail={page.rail({ label: home.to === "write" && !main ? "Write a message" : homeLabel(home), onGo: goHome })}
       tabs={<StreamTabs key={ws.id} {...page.tabs} menu={streamMenu} onRename={rename} />}
       side={frame.narrow || covered ? list : null}
     >

@@ -212,7 +212,7 @@
   padding: 8px;
   background: var(--ov-rail);
 }
-.ov-brand { margin-bottom: 12px; padding: 10px; color: #ffffff; }
+.ov-brand { appearance: none; margin: 0 0 12px; padding: 10px; border: 0; border-radius: 10px; background: none; color: #ffffff; cursor: pointer; }
 .ov-brand .icon { width: 20px; height: 20px; }
 .ov-rail-btn {
   appearance: none;

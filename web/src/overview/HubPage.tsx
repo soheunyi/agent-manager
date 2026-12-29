@@ -13,6 +13,7 @@ import { GlyphMark, IconButton, MenuButton, PushButton, ToolButton, ToolGroup } 
 import { Divider } from "./Divider.tsx";
 import { Findings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle } from "./Frame.tsx";
+import { homeLabel, homeStep } from "./home.ts";
 import { decisions, ideaGlyph, ideaLine, since, strayNeeds, type Need } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -40,7 +41,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [place, setPlace] = useState<{ id: string; tab: Tab } | null>(page.startAt ? { id: page.startAt, tab: "findings" } : null);
-  const { view, setView, column, tight, setWidth } = useColumns(frame);
+  const { view, setView, column, tight, setWidth } = useColumns(frame, { talkFirst: page.talkFirst, onTalkFirst: page.onTalkFirst });
   const [heldId, setHeldId] = useState<string | null>(null);
   const [messages, setMessages] = useState(false);
 
@@ -288,10 +289,12 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
     </main>
   );
 
+  const home = homeStep(place === null && (view !== "map" || frame.split), page.lastIdea, ideas);
   return (
     <FrameView
       frame={frame}
-      rail={page.rail}
+      // Nothing can be written to the hub from here.
+      rail={page.rail({ label: home.to === "write" ? "Main is open" : homeLabel(home), onGo: () => go(home.to === "agent" ? home.id : null) })}
       tabs={<StreamTabs key={stream.id} {...page.tabs} menu={streamMenu} onRename={rename} />}
       side={frame.narrow ? list : mapPane || list}
     >
