@@ -142,6 +142,8 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
         return false;
       }),
     review: ({ held: row }) => setHeldId(row.id),
+    // Links of a hub project are answered in the agent's details.
+    answerLink: async () => false,
   };
   const reviewed = held.find((h) => h.id === heldId);
 
@@ -221,7 +223,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       </div>
     </div>
   );
-  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.idea?.id === idea!.id);
+  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.kind !== "link" && n.idea?.id === idea!.id);
   const talk = (view !== "map" || frame.split) && (
     <main className={`ov-talk ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`} style={view === "map" ? { width: column?.width } : undefined}>
       {page.banner}

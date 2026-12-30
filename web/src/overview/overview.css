@@ -604,10 +604,14 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 
 .ov-inspector .findings li { padding: 0; border: 0; background: none; font-size: 13px; line-height: 18px; }
 .ov-inspector .findings { gap: 12px; }
+.ov-inspector .collab-link-item { padding: 10px 0; border: 0; border-top: 1px solid var(--ov-line); border-radius: 0; background: none; }
+.ov-inspector .collab-link-actions { align-items: center; gap: 8px 12px; }
+.ov-inspector .collab-chip-proposed { border-color: transparent; color: var(--ov-need-ink); }
 .ov-inspector .findings-scroll { max-height: none; }
 .ov-inspector .idea-agent { padding: 0; border: 0; background: none; }
 .ov-inspector .why-actions button { flex: none; }
-.ov-inspector :is(.why-actions, .editor .actions, .idea-section, .ws-new, form) > button:not(.link, .open) {
+.ov-inspector :is(.why-actions, .editor .actions, .idea-section, .ws-new, form, .collab-link-actions) > button:not(.link, .open),
+.ov-session .editor button, .ov-session .send button {
   box-sizing: border-box;
   height: 28px;
   min-height: 28px;
@@ -619,7 +623,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
   font-size: 13px;
   font-weight: 500;
 }
-.ov-inspector :is(.why-actions, .editor .actions, form) > button.primary { background: var(--ov-select); color: var(--ov-on-select); }
+.ov-inspector :is(.why-actions, .editor .actions, form, .collab-link-actions) > button.primary, .ov-session .editor button.primary, .ov-session .send button.primary { background: var(--ov-select); color: var(--ov-on-select); }
 
 /* The map as a column beside the conversation */
 .ov-map-pane { display: flex; flex: none; flex-direction: column; box-sizing: border-box; min-height: 0; border-right: 1px solid var(--ov-line); background: var(--ov-ground); }
@@ -788,6 +792,13 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-sheet > header h2 { font-size: 14px; line-height: 20px; font-weight: 500; }
 .ov-sheet-body { min-height: 120px; padding: 16px 20px 20px; overflow: auto; }
 .ov-sheet-body :is(.edge-activity-drawer, .exp-logs, .experiment-logs) { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+/* The sheet has the title and the surface already. */
+.ov-sheet-body .todo-memo { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ov-ink); }
+.ov-sheet-body :is(.todo-memo-title, .todo-close-btn) { display: none; }
+.ov-sheet-body :is(.todo-memo-head, .todo-add-form, .todo-row) { border-color: var(--ov-line); }
+.ov-sheet-body :is(.todo-memo-count, .todo-section-title, .todo-empty, .todo-handle) { color: var(--ov-ink-3); }
+.ov-sheet-body :is(.todo-undo-btn, .todo-add-btn, .todo-reload-btn, .todo-mini-btn) { border: 0; border-radius: 8px; background: var(--ov-fill); color: var(--ov-ink); }
+.ov-sheet-body :is(.todo-add-input, .todo-owner-select, .todo-move-select) { border: 0; border-radius: 8px; background: var(--ov-page); box-shadow: var(--ov-ring); color: var(--ov-ink); }
 .ov-sheet-body :is(.edge-activity-title, .edge-activity-head > button) { display: none; }
 .ov-drawer { display: flex; width: min(320px, calc(100vw - 48px)); height: 100%; background: var(--ov-ground); }
 .ov-drawer .ov-side { flex: 1; width: auto; border: 0; }
@@ -892,10 +903,35 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-table col:nth-child(2) { width: 26%; }
 .ov-table col:nth-child(3) { width: 11%; }
 .ov-table col:nth-child(5) { width: 13%; }
-.ov-table tr > :last-child { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.ov-table col:nth-child(6) { width: 40px; }
+.ov-table tr > :nth-child(5) { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .ov-table td:first-child { position: relative; padding-left: 24px; color: var(--ov-ink); }
 .ov-table td:first-child .ov-glyph { position: absolute; top: 12px; left: 0; }
-.ov-table td:last-child { color: var(--ov-ink-2); }
+.ov-table td:nth-child(5) { color: var(--ov-ink-2); }
+.ov-table tr > :last-child { padding: 0; text-align: right; }
+.ov-table .ov-icon-btn { width: 28px; height: 28px; padding: 0; color: var(--ov-ink-3); text-align: center; }
+.ov-unseen { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+.ov-filter { display: flex; align-items: center; gap: 10px; box-sizing: border-box; max-width: 420px; height: 32px; margin: 20px 0 0; padding: 0 2px 0 11px; border-radius: 10px; background: var(--ov-fill); color: var(--ov-ink-3); }
+.ov-filter:focus-within { box-shadow: var(--ov-focus); }
+.ov-filter input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--ov-ink); font-size: 13px; }
+.ov .ov-filter input:focus-visible { box-shadow: none; }
+.ov-session-extras { display: grid; gap: 12px; margin-top: 28px; }
+
+/* One session, and the search for a chat that a message is for. */
+.ov-session, .ov-find { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.ov-session :is(.convo, .appnote) { min-width: 0; padding: 0; }
+.ov-session .send { align-items: flex-end; }
+.ov-session > label, .ov-session .editor label { display: grid; gap: 4px; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
+.ov-session .editor { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; background: none; }
+.ov-session :is(select, .editor input), .ov-find :is(select, textarea) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 9px; border: 0; border-radius: 8px; background: var(--ov-page); box-shadow: var(--ov-ring); color: var(--ov-ink); font: inherit; font-size: 13px; }
+.ov-find textarea { resize: vertical; }
+.ov-find-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px; }
+.ov-find-row > select { width: auto; margin-right: auto; }
+.ov-find label { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; }
+.ov-find [role="radiogroup"] { display: grid; }
+.ov-find [role="radiogroup"] label { padding: 8px 0; border-top: 1px solid var(--ov-line); }
+.ov-find small { display: block; overflow-wrap: anywhere; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
+.ov-find .ov-problem { color: var(--ov-bad); }
 .ov-table button { appearance: none; overflow: hidden; max-width: 100%; padding: 2px 0; border: 0; border-radius: 4px; background: none; color: inherit; font-size: 13px; line-height: 18px; text-align: left; text-overflow: ellipsis; vertical-align: middle; cursor: pointer; }
 .ov-table button.is-strong { font-weight: 500; }
 .ov-table button:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -994,8 +1030,8 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
   .ov-log-text { grid-column: 2; }
   .ov-sessions { padding: 7px 16px 32px; }
   .ov-table :is(th, td, col):is(:nth-child(2), :nth-child(3), :nth-child(4)) { display: none; }
-  .ov-table col:nth-child(1) { width: 66%; }
-  .ov-table col:nth-child(5) { width: 34%; }
+  .ov-table col:nth-child(1) { width: auto; }
+  .ov-table col:nth-child(5) { width: 30%; }
   .ov-timeline > .ov-bar { flex-wrap: wrap; height: auto; padding-block: 12px; }
   .ov-segments { flex: 1 1 100%; }
   .ov-segments button { flex: 1; padding: 0; }

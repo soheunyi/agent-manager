@@ -10,6 +10,7 @@ export interface NeedActions {
   resolve: (need: Extract<Need, { kind: "idea" }>, accept: boolean) => Promise<boolean>;
   proceed: (need: Extract<Need, { kind: "held" }>) => Promise<boolean>;
   review: (need: Extract<Need, { kind: "held" }>) => void;
+  answerLink: (need: Extract<Need, { kind: "link" }>, accept: boolean) => Promise<boolean>;
   selectIdea: (ideaId: string) => void;
 }
 
@@ -42,6 +43,16 @@ function NeedItem({ need, act, inIdea }: { need: Need; act: NeedActions; inIdea:
       <>
         <PushButton primary disabled={busy} onClick={() => run(act.resolve(need, true))}>Accept</PushButton>
         <PushButton disabled={busy} onClick={() => run(act.resolve(need, false))}>Reject</PushButton>
+      </>
+    );
+  } else if (need.kind === "link") {
+    kind = "Link these agents";
+    title = `${need.names[0]} and ${need.names[1]}`;
+    detail = need.link.rationale || "No reason given.";
+    buttons = (
+      <>
+        <PushButton primary disabled={busy} onClick={() => run(act.answerLink(need, true))}>Accept</PushButton>
+        <PushButton disabled={busy} onClick={() => run(act.answerLink(need, false))}>Reject</PushButton>
       </>
     );
   } else {

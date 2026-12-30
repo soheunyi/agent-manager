@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { listEligibleRouterDestinations } from "../../../shared/router.ts";
 import type { AgentView, IdeaView, Snapshot, WorkstreamView } from "../../../shared/types.ts";
-import { continueHeldPeerRow, connectHubChat, createIdea, deleteWorkstream, disconnectHubChat, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea } from "../api.ts";
+import { approveIdeaLink, continueHeldPeerRow, connectHubChat, createIdea, deleteWorkstream, disconnectHubChat, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea, revokeIdeaLink } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Icon } from "../icons.tsx";
 import { ExperimentLogs } from "../ExperimentLogs.tsx";
@@ -17,6 +17,7 @@ import { MapSwitch, ResearchMap } from "../research/ResearchMap.tsx";
 import { useResearch, type Ref } from "../research/store.ts";
 import { eligibleThreadCandidates } from "../threadCandidates.ts";
 import { Timeline } from "../Timeline.tsx";
+import { TodoMemo } from "../TodoMemo.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
@@ -78,7 +79,7 @@ interface Place {
 /** The tab last chosen in each Idea, so that a look elsewhere comes back to it. */
 const lastTab = new Map<string, Tab>();
 const tabPlace = (ideaId: string, tab: Tab): string => `idea:${ideaId}:${tab}`;
-type SheetName = "logs" | "timeline" | "details" | "project";
+type SheetName = "todos" | "logs" | "timeline" | "details" | "project";
 
 interface ChatUndo {
   ideaId: string;
@@ -231,6 +232,8 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     },
     proceed: ({ held }) => attempt(continueHeldPeerRow(held), "They can carry on"),
     review: ({ held }) => setExchange({ edge: held.edgeKey }),
+    answerLink: ({ link, names }, accept) =>
+      attempt(accept ? approveIdeaLink(link.id, link.revision) : revokeIdeaLink(link.id, link.revision), `${accept ? "Linked" : "Rejected the link between"} ${names[0]} and ${names[1]}`),
   };
   const copyHandoff = async () => {
     try {
@@ -432,7 +435,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       onOpen={() => open(chat.id)}
     />
   );
-  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(here) : n.idea?.id === here);
+  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(here) : n.kind === "link" ? [n.link.ideaAId, n.link.ideaBId].includes(here) : n.idea?.id === here);
   const foot = (
     <div className="ov-foot">
       <NeedDock key={here} needs={idea ? needs.filter(ofIdea) : needs} notices={idea ? [] : page.notices} act={act} inIdea={idea !== null} room={frame.narrow ? 1 : 3} />
@@ -497,6 +500,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       [{ label: "Another chat…", onSelect: () => setSheet("details") }, { label: "Copy Main handoff", onSelect: () => void copyHandoff() }],
     ]} />
   );
+  const openTodos = snapshot.todoCounts?.[ws.id]?.open ?? 0;
   const menu = (
     <MenuButton icon="more" label="More" groups={[
       [
@@ -505,6 +509,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         ...(frame.narrow || idea ? [{ label: "Activity", onSelect: showActivity }] : []),
       ],
       [
+        { label: "To-dos", note: openTodos ? `${openTodos} open` : undefined, onSelect: () => setSheet("todos") },
         { label: "Experiment logs", onSelect: () => setSheet("logs") },
         { label: "Timeline", onSelect: () => setSheet("timeline") },
         { label: "Messages between agents", onSelect: () => setExchange({ edge: null }) },
@@ -564,7 +569,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
         <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place}
-          nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} />} />
+          nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} links={{ onNode: (id) => go(id), onEdge: (edge) => setExchange({ edge }) }} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
           <div className="ov-chat">
@@ -610,6 +615,11 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
             setSheet(null);
             flash(text);
           }} />
+        </Sheet>
+      )}
+      {sheet === "todos" && (
+        <Sheet title={idea ? `To-dos of ${idea.name}` : `To-dos of ${ws.name}`} onClose={() => setSheet(null)}>
+          <TodoMemo ws={ws} ideas={ideas} focusOwnerId={idea?.id ?? null} externalRevision={snapshot.todoCounts?.[ws.id]?.revision ?? null} flash={flash} />
         </Sheet>
       )}
       {sheet === "logs" && <Sheet title="Experiment logs" onClose={() => setSheet(null)}><ExperimentLogs ws={ws} ideas={ideas} flash={flash} /></Sheet>}

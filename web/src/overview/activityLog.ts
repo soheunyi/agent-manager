@@ -38,6 +38,7 @@ export function decisionRows(needs: readonly Need[], nameOf: (id: string) => str
       const { idea } = n;
       return [{ ...base, who: idea.proposedBy ? nameOf(idea.proposedBy) : "An agent", ideaId: idea.id, text: (PROPOSED[idea.pending ?? "new"] ?? PROPOSED.new!)(idea.name) }];
     }
+    if (n.kind === "link") return [{ ...base, who: n.link.proposedBy ? nameOf(n.link.proposedBy) : "An agent", ideaId: null, text: `Proposed a link between ${n.names[0]} and ${n.names[1]}` }];
     return [{ ...base, who: `${n.held.fromIdeaName} and ${n.held.toIdeaName}`, ideaId: null, text: `Exchange paused after they woke each other ${n.held.wakeCount} times` }];
   });
 }

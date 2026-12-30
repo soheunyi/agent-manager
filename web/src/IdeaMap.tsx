@@ -112,6 +112,8 @@ export interface OverviewMap {
   onAdd?: () => void;
   /** The card of an Idea that is being named. It is on the map but not saved. */
   naming?: { id: string; onSave: (name: string, done: "enter" | "blur") => Promise<unknown>; onCancel: () => void } | null;
+  /** The panel also shows the links with other agents. */
+  links?: boolean;
 }
 
 export interface IdeaMapProps {
@@ -1605,7 +1607,11 @@ export function chatOf(ideaId: string | null, ws: WorkstreamView, agents: AgentV
 }
 
 /** The inspector on its own, for a page that does not show it beside the map. */
-export function IdeaInspector({ nodeId, ...props }: Omit<IdeaMapProps, "overview" | "hubInspector" | "selectedNodeId" | "onSelectNode"> & { nodeId: string }) {
+export function IdeaInspector({ nodeId, links, ...props }: Omit<IdeaMapProps, "overview" | "hubInspector" | "selectedNodeId" | "onSelectNode"> & {
+  nodeId: string;
+  /** Shows the links with other agents: where a linked agent opens, and the messages along a link. */
+  links?: { onNode: (id: string) => void; onEdge: (edgeKey: string | null) => void };
+}) {
   const nodes = mapNodes(props.ws, props.ideas);
   const node = nodes.find((n) => n.id === nodeId);
   if (!node) return null;
@@ -1614,8 +1620,9 @@ export function IdeaInspector({ nodeId, ...props }: Omit<IdeaMapProps, "overview
   const ignore = () => {};
   return (
     <Ctx.Provider value={{
-      props: { ...props, overview: { cards: new Map(), inspectorHost: null, expanded: false, onExpandedChange: ignore } },
-      nodes, names: false, open: nodeId, toggleNode: ignore, selectNode: ignore, openEdgeActivity: ignore, continuingHeldId: null, continueHeld: ignore, run,
+      props: { ...props, overview: { cards: new Map(), inspectorHost: null, expanded: false, onExpandedChange: ignore, links: links !== undefined } },
+      nodes, names: false, open: nodeId, toggleNode: ignore,
+      selectNode: (id) => id !== null && links?.onNode(id), openEdgeActivity: (key) => links?.onEdge(key ?? null), continuingHeldId: null, continueHeld: ignore, run,
     }}>
       <IdeaPanel key={nodeId} node={node} inspectorMode="docked" panelRef={{ current: null }} onClose={ignore} />
     </Ctx.Provider>
@@ -1867,7 +1874,7 @@ function IdeaPanel({
           <MainPicker ws={ws} agents={allAgents} workstreams={workstreams} run={run} />
         )}
       </div>
-      {idea && !props.overview && <CollabLinksSection idea={idea} />}
+      {idea && (!props.overview || props.overview.links) && <CollabLinksSection idea={idea} />}
       {!props.overview && <div className="idea-section">
         <TodoMemo
           ws={ws}
@@ -1981,15 +1988,15 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
 
   return (
     <div className="idea-section collab-links-section">
-      <span className="idea-section-label">Collab links</span>
+      <span className="idea-section-label">Links with other agents</span>
       <span className="sub">
-        An agent and the agents directly under it share read-only context and passive peer mailbox automatically.{" "}
+        An agent and the agents directly under it can always read each other’s context and leave each other messages. A link lets two others do the same.{" "}
         <button
           type="button"
           className="link"
           onClick={() => openEdgeActivity(parentEdgeKey)}
         >
-          Parent edge activity
+          Messages with the one above
         </button>
       </span>
       {myLinks.length > 0 && (

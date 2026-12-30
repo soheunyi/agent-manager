@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AgentView, MessageView } from "../../shared/types.ts";
 import { listMessages, readOutput, sendPrompt } from "./api.ts";
+import { leftOf } from "./leftOf.ts";
 
 const POLL_MS = 2000;
 
@@ -57,7 +58,7 @@ export function Conversation({ agent }: { agent: AgentView }) {
     setSendError(null);
     try {
       await sendPrompt(agent.id, text);
-      setDraft("");
+      setDraft((now) => leftOf(now, draft));
       stickToBottom.current = true;
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));

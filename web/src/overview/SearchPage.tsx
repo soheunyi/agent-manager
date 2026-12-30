@@ -9,7 +9,8 @@ import { Icon } from "../icons.tsx";
 import { useSearchTriage } from "../SearchTriage.tsx";
 import { TypedContext } from "./ChatPane.tsx";
 import { GlyphMark, IconButton, PushButton, ToolButton, ToolGroup } from "./controls.tsx";
-import { FrameView, SideToggle } from "./Frame.tsx";
+import { FindChat } from "./FindChat.tsx";
+import { FrameView, Sheet, SideToggle } from "./Frame.tsx";
 import { MessageBox, type Change } from "./MessageBox.tsx";
 import { chatState, clock, kindName, since, type Glyph } from "./model.ts";
 import { Prose } from "./Prose.tsx";
@@ -37,6 +38,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
   const search = useSearchTriage({ workstreams, ideas, agents, triage: snapshot.triage, streamEpoch, now, flash });
   const { query, setQuery, wsFilter, setWsFilter, scope, setScope, request, hits, selection, setSelection, current, history, dotBySessionId, attentionSessions } = search;
   const [list, setList] = useState<List>("all");
+  const [finding, setFinding] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
   useEffect(() => input.current?.focus(), []);
 
@@ -108,6 +110,10 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
               { key: "done", label: "Finished, unread", count: count("done"), current: showing === "done", onSelect: () => show("done") },
               { key: "all", label: scope === "ideas" ? "Main and agents" : "All transcripts", count: count("all"), current: showing === "all", onSelect: () => show("all") },
             ] },
+            { title: "Write", rows: workstreams.length === 0 ? [] : [{ key: "find", label: "Find a chat for a message", current: finding, onSelect: () => {
+              setFinding(true);
+              frame.closeDrawer();
+            } }] },
             { title: "Projects", rows: [{ id: "all", name: "All projects" }, ...workstreams].map((w) => ({
               key: w.id, label: w.name, current: wsFilter === w.id, onSelect: () => chooseWs(w.id),
               count: w.id === "all" || wsFilter !== "all" ? undefined
@@ -235,6 +241,11 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
           )}
         </div>
       </main>
+      {finding && (
+        <Sheet title="Find a chat for a message" onClose={() => setFinding(false)}>
+          <FindChat workstreams={workstreams} draft={drafts.find ?? ""} onDraft={(text) => onDraft("find", text)} flash={flash} />
+        </Sheet>
+      )}
     </FrameView>
   );
 }
