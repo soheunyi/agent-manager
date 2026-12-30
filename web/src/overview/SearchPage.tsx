@@ -243,7 +243,7 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
       </main>
       {finding && (
         <Sheet title="Find a chat for a message" onClose={() => setFinding(false)}>
-          <FindChat workstreams={workstreams} draft={drafts.find ?? ""} onDraft={(text) => onDraft("find", text)} />
+          <FindChat workstreams={workstreams} draft={drafts.find ?? ""} onDraft={(text) => onDraft("find", text)} flash={flash} />
         </Sheet>
       )}
     </FrameView>

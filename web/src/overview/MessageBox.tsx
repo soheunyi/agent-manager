@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { EligibleDestination } from "../../../shared/router.ts";
 import { sendRouterMessage } from "../api.ts";
+import { leftOf } from "../leftOf.ts";
 import { Icon } from "../icons.tsx";
 import { MAX_TEXT, renewed, withNotes, withoutMention, type Mention } from "../research/mention.ts";
 import { useDismiss } from "./controls.tsx";
@@ -15,8 +16,6 @@ export const targetName = (t: EligibleDestination): string =>
 /** A new value, or how to get it from the latest one. */
 export type Change<T> = T | ((now: T) => T);
 const NO_MENTIONS: readonly Mention[] = [];
-/** What is left of a draft once it was sent: words written while it was on its way. */
-const leftOf = (now: string, sent: string): string => (now.startsWith(sent) ? now.slice(sent.length).trimStart() : now);
 
 export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent, focus = null, onFocused, cursor, onCursor, mentions = NO_MENTIONS, onMentions, noteNow }: {
   targets: EligibleDestination[];

@@ -1030,7 +1030,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
   .ov-log-text { grid-column: 2; }
   .ov-sessions { padding: 7px 16px 32px; }
   .ov-table :is(th, td, col):is(:nth-child(2), :nth-child(3), :nth-child(4)) { display: none; }
-  .ov-table col:nth-child(1) { width: 62%; }
+  .ov-table col:nth-child(1) { width: auto; }
   .ov-table col:nth-child(5) { width: 30%; }
   .ov-timeline > .ov-bar { flex-wrap: wrap; height: auto; padding-block: 12px; }
   .ov-segments { flex: 1 1 100%; }

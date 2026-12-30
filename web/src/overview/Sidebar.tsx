@@ -97,7 +97,10 @@ export function NameForm({ label, initial = "", action, onSave, onClose }: {
         });
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
+        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        // The form can be in a sheet, which must stay open.
+        e.stopPropagation();
+        onClose();
       }}
     >
       <input autoFocus value={name} maxLength={80} aria-label={label} placeholder={label} disabled={busy} onChange={(e) => setName(e.target.value)} />

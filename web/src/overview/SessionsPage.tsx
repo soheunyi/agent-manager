@@ -12,7 +12,7 @@ import { FrameView, SideToggle, type Frame } from "./Frame.tsx";
 import { kindName, since, type World } from "./model.ts";
 import { SectionSide } from "./SectionSide.tsx";
 import { SessionSheet } from "./SessionSheet.tsx";
-import { glyphOf, matchesRow, sessionGroups, STATES, usageOf, type SessionState } from "./sessions.ts";
+import { glyphOf, matchesRow, sessionGroups, STATES, usageOf, type SessionRow, type SessionState } from "./sessions.ts";
 import type { Flash } from "./WorkstreamPage.tsx";
 
 export interface SectionProps {
@@ -47,12 +47,13 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
   const helperCount = every.flatMap((g) => g.rows).filter((r) => r.helper).length;
   // Like the counts beside them, the helpers are shown whatever their age. A search looks at every age too.
   const anyAge = helpers || query.trim() !== "";
-  const inAge = all.filter((r) => anyAge || r.older === older);
+  const listed = (r: SessionRow) => (anyAge || r.older === older) && matchesRow(r, query);
+  const inAge = all.filter(listed);
   const openedAgent = opened === null ? null : world.agents.find((a) => a.key === opened) ?? null;
   const hosts = [...new Set([...all.map((r) => r.host), ...(snapshot.remoteInventory?.machines ?? []).map((m) => m.label)])];
   const machine = snapshot.remoteInventory?.machines.find((m) => m.label === host);
   const shown = groups
-    .map((g) => ({ ...g, rows: g.rows.filter((r) => (anyAge || r.older === older) && matchesRow(r, query) && (state === null || r.state === state) && (host === null || r.host === host)) }))
+    .map((g) => ({ ...g, rows: g.rows.filter((r) => listed(r) && (state === null || r.state === state) && (host === null || r.host === host)) }))
     .filter((g) => g.rows.length > 0);
   const count = (old: boolean) => every.flatMap((g) => g.rows).filter((r) => !r.helper && r.older === old).length;
   const readOnly = new Set((snapshot.remoteInventory?.machines ?? []).map((m) => m.label));

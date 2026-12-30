@@ -310,7 +310,7 @@ function TreeRow(props: RowProps) {
       {isEditing && (
         <div className="panel" onClick={(e) => e.stopPropagation()}>
           {a.herdr && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
-          <TaskEditor agent={a} onClose={() => setEditing(null)} />
+          <TaskEditor agent={a} onClose={() => setEditing(null)} flash={flash} />
         </div>
       )}
       {hasChildren && !folded && (

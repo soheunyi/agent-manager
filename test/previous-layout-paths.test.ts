@@ -93,7 +93,7 @@ describe("the sheet of one session", () => {
 });
 
 it("Find a chat never sends without a click unless that is ticked", () => {
-  const html = renderToStaticMarkup(createElement(FindChat, { workstreams: snapshot.workstreams!, draft: "Compare the priors", onDraft: noop }));
+  const html = renderToStaticMarkup(createElement(FindChat, { workstreams: snapshot.workstreams!, draft: "Compare the priors", onDraft: noop, flash: noop }));
   expect(html).toContain("Compare the priors");
   expect(html).toMatch(/<input type="checkbox"\/>/);
   expect(html).toContain("Send at once if one chat clearly matches");
