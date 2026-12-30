@@ -45,6 +45,8 @@ interface ClaudePeer {
   messagingSocketPath?: string;
   status?: string;
   updatedAt?: number;
+  entrypoint?: string;
+  kind?: string;
 }
 
 /** A chat that has just become idle may still be about to run the prompt that opened it. */
@@ -79,6 +81,46 @@ async function wakeBufferedMail(app: "claude" | "codex", hostId: string, hookSes
   }
 }
 
+/** Asks a running chat to look for a wake request (claudeRelay.ts). It names no target, because any session can write to this socket. */
+export async function sendClaudeRelayNotice(hostId: string, cliId: string, directory = path.join(claudeConfig(), "sessions")): Promise<string> {
+  return writeClaudeFrame(hostId, cliId, "[Agent Manager] Check the local hook context for a wake request. If absent, take no action.", directory);
+}
+
+/** True when exactly one Desktop process runs this chat. With `idle`, it must also have been idle for a few seconds. */
+export async function claudeDesktopLive(hostId: string, cliId: string, idle: boolean, now = Date.now(), directory = path.join(claudeConfig(), "sessions")): Promise<boolean> {
+  const peers = await claudePeers(hostId, cliId, directory).catch(() => []);
+  const peer = peers[0];
+  return peers.length === 1 && peer?.hostSessionId === hostId && peer.entrypoint === "claude-desktop" && peer.kind === "interactive"
+    && (!idle || settled(peer, now));
+}
+
+/**
+ * True when no live process has a record for this chat. A record without a usable socket still counts as a process, and
+ * a record that cannot be read could be this chat, so both give false. A dead process can leave its record behind.
+ */
+export async function claudeAbsent(hostId: string, cliId: string, directory = path.join(claudeConfig(), "sessions")): Promise<boolean> {
+  try {
+    for (const name of await fs.readdir(directory)) {
+      const pid = /^(\d+)\.json$/.exec(name)?.[1];
+      if (!pid || !processAlive(Number(pid))) continue;
+      const peer = JSON.parse(await fs.readFile(path.join(directory, name), "utf8")) as ClaudePeer | null;
+      if (typeof peer?.sessionId !== "string" || peer.hostSessionId === hostId || peer.sessionId === cliId) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 /** True when exactly this chat has one reachable inbox and has been idle for a few seconds. */
 export async function claudeInboxIdle(
   hostId: string,
@@ -88,7 +130,11 @@ export async function claudeInboxIdle(
 ): Promise<boolean> {
   const peers = await claudePeers(hostId, cliId, directory).catch(() => []);
   const peer = peers[0];
-  return peers.length === 1 && peer?.status === "idle" && typeof peer.updatedAt === "number" && now - peer.updatedAt >= CLAUDE_SETTLED_MS;
+  return peers.length === 1 && !!peer && settled(peer, now);
+}
+
+function settled(peer: ClaudePeer, now: number): boolean {
+  return peer.status === "idle" && typeof peer.updatedAt === "number" && now - peer.updatedAt >= CLAUDE_SETTLED_MS;
 }
 
 async function claudePeers(hostId: string, cliId: string | null, directory: string): Promise<ClaudePeer[]> {

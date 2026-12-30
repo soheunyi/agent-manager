@@ -29,7 +29,7 @@ export function atWork(chat: AgentView, turnInProgress: boolean | undefined): bo
 }
 
 /** Linked desktop chats with recent unread mail that are not at work. A running turn picks its mail up or gets the notice at its end. */
-function waitingChats(ctx: ActionContext, working: (chat: AgentView) => boolean): Waiting[] {
+export function waitingChats(ctx: ActionContext, working: (chat: AgentView) => boolean): Waiting[] {
   const oldest = ctx.registry.oldestQueued();
   return ctx.agents.flatMap(chat => {
     if (!chat.id || !chat.app || chat.stopped || !oldest.has(chat.id) || working(chat)) return [];
@@ -41,10 +41,11 @@ function waitingChats(ctx: ActionContext, working: (chat: AgentView) => boolean)
   });
 }
 
-function reason(ctx: ActionContext, { chat, unread }: Waiting): string {
+function reason(ctx: ActionContext, { chat, unread }: Waiting, relayed: boolean): string {
   const unsent = unwrittenNotices(ctx.registry).get(chat.id);
   const neverSent = unread.some(m => unsent?.has(m.id));
   if (chat.source === "claude-app") {
+    if (relayed && neverSent) return "Claude has no running process for this chat. Another Claude chat of this Project was asked once to wake it, but the messages are still unread. The user can open that chat once.";
     return neverSent
       ? "Claude has no running process for this chat, and Agent Manager cannot start one in the background. The user can open that chat once."
       : "The notice was handed over, but the chat did not read its inbox. The user can check that chat.";
@@ -69,14 +70,15 @@ export class UnreadWatch {
     db.exec("create table if not exists unread_alerts (agent_id text primary key, message_id integer not null)");
   }
 
-  async check(ctx: ActionContext, working: (chat: AgentView) => boolean): Promise<void> {
+  /** `relayed` tells whether another Claude chat was asked to wake this one (claudeRelay.ts). */
+  async check(ctx: ActionContext, working: (chat: AgentView) => boolean, relayed: (agentId: string) => boolean = () => false): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       const waiting = waitingChats(ctx, working);
       for (const id of this.resumes.keys()) if (!waiting.some(w => w.chat.id === id)) this.resumes.delete(id);
       for (const w of waiting) if (w.chat.source === "codex-app") await this.resume(ctx, w);
-      await this.alert(ctx, waiting);
+      await this.alert(ctx, waiting, relayed);
     } finally {
       this.running = false;
     }
@@ -93,7 +95,7 @@ export class UnreadWatch {
   }
 
   /** One message to Main for all chats that are due. A chat is due again only after it picked up its mail. */
-  private async alert(ctx: ActionContext, waiting: Waiting[]): Promise<void> {
+  private async alert(ctx: ActionContext, waiting: Waiting[], relayed: (agentId: string) => boolean): Promise<void> {
     const now = ctx.now();
     const due = waiting.filter(({ chat, main, unread }) => {
       // Main cannot be told about its own unread mail, and an alert about an alert would never end.
@@ -109,7 +111,7 @@ export class UnreadWatch {
       for (const { chat, unread } of mine) {
         this.db.prepare("insert or replace into unread_alerts (agent_id, message_id) values (?, ?)").run(chat.id, unread[0]!.id);
       }
-      const lines = mine.map(w => `- "${w.chat.title}", message #${w.unread[0]!.id}${w.unread.length > 1 ? ` and ${w.unread.length - 1} more` : ""}: ${reason(ctx, w)}`);
+      const lines = mine.map(w => `- "${w.chat.title}", message #${w.unread[0]!.id}${w.unread.length > 1 ? ` and ${w.unread.length - 1} more` : ""}: ${reason(ctx, w, relayed(w.chat.id))}`);
       await managerMessage(ctx, to, `[Agent Manager] Messages were not picked up within ${UNREAD_ALERT_MS / 60_000} minutes. They stay in the inbox. ` +
         `Do not send them again. Tell the user once, and do not reply to this notice.\n${lines.join("\n")}`);
     }
