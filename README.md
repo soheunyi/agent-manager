@@ -10,7 +10,7 @@
 
 Project Atlas exists to help you remember why you made a decision. When you return to a project weeks later, you should be able to see what you tried, what ruled out an approach, and where to pick up. You can follow a decision back to its evidence even if you have switched AI tools.
 
-We expect the labs building frontier models to do a better job of coordinating agents than we can, with better models and execution tools. Agent control here is a means to an end: we use those tools to help you keep a record of your work that you can read, question, and build on yourself.
+We expect the labs building frontier models to do a better job of coordinating agents than we can. As their models and tools improve, our priority is to help you keep a record of your work that you can read, question, and build on yourself.
 
 ## Overview
 
