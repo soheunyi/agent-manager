@@ -1,10 +1,18 @@
 # Project Atlas
 
-**Keep your notes, project history and AI agents together on your Mac.** Project Atlas is a local web page and server. Your notes and past decisions sit beside the chat you are working in, so they stay with the project when you switch between Claude, Codex and Antigravity. When there is work to do, **Main** helps you plan it and passes tasks on when you ask.
+**Keep your notes, project history and AI agents together on your Mac.** Project Atlas is a local web page and server that puts your notes and past decisions beside your chats in Claude, Codex and Antigravity.
 
 ![The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons.](docs/demo/project-notes.png)
 
 *A sample project: your notes on the left, the conversation with Main on the right.*
+
+## Why Project Atlas exists
+
+Project Atlas exists to help you remember why you made a decision. When you return to a project weeks later, you should be able to see what you tried, what ruled out an approach, and where to pick up. You can follow a decision back to its evidence even if you have switched AI tools.
+
+We expect the labs building frontier models to do a better job of coordinating agents than we can. As their models and tools improve, our priority is to help you keep a record of your work that you can read, question, and build on yourself.
+
+## Overview
 
 Each project has **Main** (the orchestrator) and, when you want them, **persistent agents** on the Agents map for durable lines of work. Connecting a desktop chat to a persistent agent is optional. Main is where you discuss the project. When you ask, Main passes a task to the persistent agent that owns it through its connected chat. Once workers are enabled for the project and the server verifies that connected chat, it can ask the server for a **worker**; the server runs the worker in a [herdr](https://herdr.dev) pane and returns the result to that persistent agent's current connected chat.
 
