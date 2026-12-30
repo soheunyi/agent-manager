@@ -3,7 +3,7 @@
 // message ID until release. Keep its own stable origin, keyed by exchange.
 import type { DatabaseSync } from "node:sqlite";
 import { machineKey } from "../shared/machineIdentity.ts";
-import { relayChatPane, type RelayChat } from "./hubRelayChats.ts";
+import { relayChatPane, type RelayChat } from "./relayChatTypes.ts";
 
 const table = (db: DatabaseSync, name: string) =>
   !!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?").get(name);

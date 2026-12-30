@@ -4,7 +4,7 @@
 import type http from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { EMPTY_CANVAS, readCanvas, type IdeaCanvasView } from "../shared/ideaCanvas.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 /** Room for a full canvas of long notes in a script that needs three bytes a character. */
 export const MAX_CANVAS_BYTES = 2_000_000;

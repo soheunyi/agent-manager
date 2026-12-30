@@ -18,7 +18,6 @@ import type {
   AgentStatus,
   AgentView,
   FollowedUnavailable,
-  MessageView,
   PromptRequest,
   Snapshot,
   PeerEdgeCountSummary,
@@ -31,14 +30,12 @@ import {
   createTab,
   herdrRequest,
   createWorkspace,
-  createWorkspacePane,
   DEFAULT_SOCKET,
   focusAgent,
   getAgent,
   getPane,
   getPaneProcessInfo,
   HerdrError,
-  roleAgentName,
   HerdrWatcher,
   listAgents,
   listPanes,
@@ -48,12 +45,9 @@ import {
   readAgent,
   readWorkerScreen,
   readWorkerScreenAnsi,
-  reportPaneTokens,
-  foregroundProgramNames,
   splitTargetPane,
   paneLayout,
   resizePane,
-  waitForAgentReady,
   startAgent,
 } from "./herdr.ts";
 import { collect, finalizeKeys, herdrAgentToView, livePaneOf, stoppedHerdrView } from "./snapshot.ts";
@@ -86,13 +80,11 @@ import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { localTrial } from "./localTrial.ts";
-import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow, type RegistryRow } from "./registry.ts";
-import { mirrorPlan, tokenAdoptions } from "./mirror.ts";
-import { mainWorkspace, openAgyChat, openOnMac, openTarget, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
+import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
+import { mainWorkspace, openAgyChat, openOnMac, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
 import { resolveExplicitTranscriptSession } from "../shared/triage.ts";
 import { broadcastSnapshot, handleSnapshotRoute, snapshotBroadcastSignature } from "./snapshotWire.ts";
-import { subtreeAgents } from "../shared/tree.ts";
 import { unavailableFollowed } from "./followed.ts";
 import { createVerifiedUsageReader, WorkerAuthEvidence } from "./providerAuth.ts";
 import { authAlertText, authAlerts, providerOfKind } from "./health.ts";
@@ -216,8 +208,6 @@ let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
 const herdrFocusedAtByAgentKey = new Map<string, number>();
 const clients = new Set<http.ServerResponse>();
-/** pane ID -> JSON of the tokens last written there. */
-const writtenTokens = new Map<string, string>();
 /** pane ID -> latest raw terminal_title_stripped from herdr agent.list (for launch args). */
 let herdrTerminalTitles = new Map<string, string>();
 
@@ -562,38 +552,6 @@ async function alertMain(s: Snapshot, ws: WorkstreamView, text: string): Promise
     return;
   }
   await managerMessage(actionContext(), main, text).catch((err) => console.error("alert failed:", err));
-}
-
-/** Adoptions that failed (for example a cycle), so each is logged once instead of every refresh. */
-const failedAdoptions = new Set<string>();
-
-/** Applies roles and parents that agents wrote on their herdr panes. Updates rows in place. */
-function adoptTokens(views: AgentView[], rows: Map<string, RegistryRow>): void {
-  for (const { id, patch } of tokenAdoptions(views, rows, writtenTokens)) {
-    const sig = `${id} ${JSON.stringify(patch)}`;
-    try {
-      const row = registry.update(id, patch, parentMap(), { actor: "herdr-token", kind: "token" });
-      for (const [key, r] of rows) if (r.id === id) rows.set(key, row);
-      failedAdoptions.delete(sig);
-    } catch (err) {
-      if (!failedAdoptions.has(sig)) {
-        failedAdoptions.add(sig);
-        console.error(`herdr token for ${id} not adopted:`, err instanceof Error ? err.message : err);
-      }
-    }
-  }
-}
-
-async function mirrorToHerdr(agents: AgentView[]): Promise<void> {
-  for (const [paneId, tokens] of mirrorPlan(agents, writtenTokens)) {
-    try {
-      await reportPaneTokens(paneId, tokens, HERDR_SOCKET);
-      if (Object.values(tokens).every((v) => v === null)) writtenTokens.delete(paneId);
-      else writtenTokens.set(paneId, JSON.stringify(tokens));
-    } catch (err) {
-      console.error(`herdr token write for ${paneId} failed:`, err instanceof Error ? err.message : err);
-    }
-  }
 }
 
 let pending: NodeJS.Timeout | null = null;

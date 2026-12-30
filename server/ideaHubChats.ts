@@ -7,7 +7,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { HubChatConnectRequest, HubChatRef } from "../shared/hubChats.ts";
-import { RegistryError, type Registry } from "./registry.ts";
+import type { Registry } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 export interface HubChatRow extends HubChatRef {
   ideaId: string;

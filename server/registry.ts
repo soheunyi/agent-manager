@@ -8,6 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending, type IdeaStatus, type Role } from "../shared/types.ts";
+import { RegistryError } from "./registryError.ts";
+export { RegistryError } from "./registryError.ts";
 import {
   ExperimentLogStore,
   deleteWorkstreamExperimentLogs,
@@ -177,14 +179,6 @@ export const MAX_PLAN = 20000;
 /** Longest workstream name and task text. */
 export const MAX_WORKSTREAM_NAME = 80;
 export const MAX_TASK = 300;
-
-export class RegistryError extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
 
 /** Status rows older than this are deleted. */
 export const STATUS_KEEP_MS = 30 * 24 * 3600 * 1000;

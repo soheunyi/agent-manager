@@ -10,7 +10,7 @@ import {
   type ExperimentLogSourceView,
 } from "../shared/experimentMetrics.ts";
 import { validateHostId, validateRelativeLogPath, validateRootId } from "./experimentRootsConfig.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 export interface ExperimentLogSourceRow {
   source_id: string;
