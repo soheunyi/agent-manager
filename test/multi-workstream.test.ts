@@ -238,7 +238,7 @@ it("executes one verified request in the added workstream and delivers only to i
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { IdeaMap } from "../web/src/IdeaMap.tsx";
+import { IdeaInspector } from "../web/src/IdeaMap.tsx";
 import { PR_REVIEW_WORKSTREAM } from "../server/health.ts";
 
 it("admits an unregistered coordinator only when actually absent and excludes the review workstream",async()=>{
@@ -251,7 +251,7 @@ it("admits an unregistered coordinator only when actually absent and excludes th
   expect(op.extend(mode,empty,[b.owner]).members).toEqual([{workstream:member.workstream,project:member.project}]);
 });
 
-it("renders the server header and per-Idea controls even with a parked coordinator",async()=>{
+it("renders the server state and per-Idea controls even with a parked coordinator",async()=>{
   const h=setup();
   const {b,snapshot,agents}=h;
   h.op.extend(h.mode,h.member,[b.owner]);
@@ -259,13 +259,13 @@ it("renders the server header and per-Idea controls even with a parked coordinat
   run.poll();
   const route=describeRouting(b.stream,snapshot,run.service);
   const ws={...b.stream,workerRouting:route};
-  const card=(selectedNodeId:string)=>renderToStaticMarkup(createElement(IdeaMap,{
+  const card=(nodeId:string)=>renderToStaticMarkup(createElement(IdeaInspector,{
     ws,members:agents,allAgents:agents,workstreams:[ws],ideas:snapshot.ideas!.filter(i=>i.workstreamId===ws.id),
-    selectedNodeId,onSelectNode:()=>{},rootFinding:null,now:100,flash:()=>{},renderOpen:()=>null,
+    nodeId,rootFinding:null,now:100,flash:()=>{},renderOpen:()=>null,
   }));
   try {
     const root=card(ws.id);
-    expect(root).toContain("Server dispatch · 1 eligible agent");
+    expect(root).toContain("1 agent can request workers.");
     expect(root).not.toMatch(/Start coordinator|Rotate coordinator|ask the coordinator/);
     expect(card(b.owner.idea)).toContain("Request workers from the connected chat.");
     route.eligibleIdeas=[];

@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fixtureViteConfig from "../vite.fixture.config.ts";
 import {
@@ -7,13 +9,9 @@ import {
   validateFixtureDataset,
 } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
-import {
-  isNarrowViewport,
-  isShellMode,
-  nextNarrowSurface,
-  resolveEffectiveShellMode,
-  resolveInspectorMode,
-} from "../web/src/shellLayout.ts";
+import { App } from "../web/src/App.tsx";
+import { FrameView, SPLIT_MIN, useFrame, type Frame } from "../web/src/overview/Frame.tsx";
+import { useColumns } from "../web/src/overview/useColumns.ts";
 import {
   createIdea,
   createWorkstream,
@@ -25,41 +23,77 @@ import {
 afterEach(() => {
   setRuntimeFixtureForTest(null);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-describe("M1a center-width-aware inspector & narrow surface layout", () => {
-  it("picks docked-wide, docked, overlay, and sheet from available center width", () => {
-    expect(resolveInspectorMode(1050, 1440)).toBe("docked-wide");
-    expect(resolveInspectorMode(820, 1440)).toBe("docked");
-    // A 3-column laptop viewport (1120-1280px) whose center column is <780px must overlay rather than crush the map.
-    expect(resolveInspectorMode(640, 1180)).toBe("overlay");
-    expect(resolveInspectorMode(520, 960)).toBe("overlay");
-    // Narrow containers or phone viewports use a dedicated full-width sheet.
-    expect(resolveInspectorMode(480, 960)).toBe("sheet");
-    expect(resolveInspectorMode(600, 640)).toBe("sheet");
-    expect(resolveInspectorMode(340, 360)).toBe("sheet");
+/** A window this wide with nothing kept in the browser, after the given presses. */
+function pageAt(width: number, presses: ((frame: Frame) => void)[] = []) {
+  vi.stubGlobal("window", { innerWidth: width });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+  const left = [...presses];
+  let got!: Frame & Pick<ReturnType<typeof useColumns>, "view" | "column">;
+  const html = renderToStaticMarkup(createElement(() => {
+    const frame = useFrame();
+    const { view, column } = useColumns(frame, { full: false });
+    left.shift()?.(frame);
+    got = { ...frame, view, column };
+    return createElement(FrameView, { frame, rail: "the rail", side: "the list", children: "the conversation" });
+  }));
+  return { ...got, html };
+}
+
+describe("M1a width-aware map and narrow surface layout", () => {
+  it("puts the map beside the conversation only where both keep a usable width", () => {
+    // A wide window has room for both, and the map gets the larger first width there.
+    expect(pageAt(1800).column!.width).toBeGreaterThan(pageAt(1180).column!.width);
+    for (const width of [SPLIT_MIN, 1180, 1440, 1800]) {
+      const { view, column, split } = pageAt(width);
+      expect(split).toBe(true);
+      expect(view).toBe("split");
+      expect(column!.width).toBeGreaterThanOrEqual(360);
+      expect(width - 56 - column!.width).toBeGreaterThanOrEqual(400);
+    }
+    // Below that the map would be crushed, so one of them has the page, with the list as its column.
+    expect(pageAt(SPLIT_MIN - 1)).toMatchObject({ split: false, view: "list" });
+    expect(pageAt(960)).toMatchObject({ split: false, view: "list", column: { width: 264 } });
+    // A phone has no second column at all.
+    expect(pageAt(640)).toMatchObject({ view: "list", column: null });
+    expect(pageAt(360)).toMatchObject({ view: "list", column: null });
   });
 
-  it("enforces at most one active detail surface on narrow viewports", () => {
-    expect(isNarrowViewport(360)).toBe(true);
-    expect(isNarrowViewport(840)).toBe(true);
-    expect(isNarrowViewport(841)).toBe(false);
-    expect(nextNarrowSurface("none", "nav")).toBe("nav");
-    expect(nextNarrowSurface("nav", "activity")).toBe("activity");
-    expect(nextNarrowSurface("activity", "activity")).toBe("none");
-    expect(nextNarrowSurface("inspector", "nav")).toBe("nav");
+  it("enforces at most one active surface on narrow viewports", () => {
+    expect(pageAt(360).narrow).toBe(true);
+    expect(pageAt(840).narrow).toBe(true);
+    expect(pageAt(841).narrow).toBe(false);
+    const toggle = (f: Frame) => f.toggleSide();
+    const close = (f: Frame) => f.closeDrawer();
+    const drawers = (presses: ((f: Frame) => void)[]) => (pageAt(360, presses).html.match(/role="dialog"/g) ?? []).length;
+    expect(drawers([])).toBe(0);
+    expect(pageAt(360).html).not.toContain("the list");
+    expect(drawers([toggle])).toBe(1);
+    // The rail and the list share the one drawer, over the page.
+    expect(pageAt(360, [toggle]).html).toContain("the railthe list");
+    expect(drawers([toggle, toggle])).toBe(0);
+    expect(drawers([toggle, close])).toBe(0);
+    expect(pageAt(841).html).not.toContain('role="dialog"');
+    expect(pageAt(841).html).toContain("the list");
   });
 
-  it("validates shell mode values and forces Classic outside fixture mode", () => {
-    expect(isShellMode("atlas")).toBe(true);
-    expect(isShellMode("classic")).toBe(true);
-    expect(isShellMode("other")).toBe(false);
-    // Normal build must stay Classic even when localStorage previously saved "atlas".
-    expect(resolveEffectiveShellMode("atlas", false)).toBe("classic");
-    expect(resolveEffectiveShellMode("classic", false)).toBe("classic");
-    // Fixture mode respects the stored Atlas/Classic preference.
-    expect(resolveEffectiveShellMode("atlas", true)).toBe("atlas");
-    expect(resolveEffectiveShellMode("classic", true)).toBe("classic");
+  it("opens the same page whatever layout this browser had saved", () => {
+    const read = new Set<string>();
+    const open = (kept: Record<string, string>) => {
+      vi.stubGlobal("localStorage", { getItem: (key: string) => (read.add(key), kept[key] ?? null), setItem: () => {} });
+      return renderToStaticMarkup(createElement(App));
+    };
+    const plain = open({});
+    expect(plain).toContain('class="ov"');
+    for (const mode of ["atlas", "classic", "other"]) for (const layout of ["previous", "overview", "other"]) {
+      expect(open({ "am-shell-mode": JSON.stringify(mode), "am-layout": JSON.stringify(layout) })).toBe(plain);
+    }
+    // What the page does keep is still read.
+    expect(read).toContain("am-tab");
+    expect(read).not.toContain("am-shell-mode");
+    expect(read).not.toContain("am-layout");
   });
 });
 

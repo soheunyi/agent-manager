@@ -13,7 +13,7 @@ import { trialOperator } from "../server/trialOperator.ts";
 import type { WorkerLifecycle } from "../server/workerLifecycle.ts";
 import { describeRouting } from "../server/workerRouting.ts";
 import type { IdeaView, Snapshot, WorkstreamView } from "../shared/types.ts";
-import { IdeaMap } from "../web/src/IdeaMap.tsx";
+import { IdeaInspector } from "../web/src/IdeaMap.tsx";
 import { view } from "./helpers.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 
@@ -115,12 +115,12 @@ function panel(state: State, selection: "root" | "linked" | "unlinked" | "missin
   // Keep closed parents visible with the map's default "hide done" filter.
   const child: IdeaView = { ...idea, id: "child", parentId: idea.id, status: "active", pending: null };
   const agents = selection === "missing" ? [] : [{ ...chat("owner"), id: "agent", ideaId: idea.id }];
-  return renderToStaticMarkup(createElement(IdeaMap, { ws, members: agents, allAgents: agents,
-    workstreams: [ws], ideas: [idea, child], selectedNodeId: selection === "root" ? ws.id : idea.id,
-    onSelectNode() {}, rootFinding: null, now: 100, flash() {}, renderOpen: () => null }));
+  return renderToStaticMarkup(createElement(IdeaInspector, { ws, members: agents, allAgents: agents,
+    workstreams: [ws], ideas: [idea, child], nodeId: selection === "root" ? ws.id : idea.id,
+    rootFinding: null, now: 100, flash() {}, renderOpen: () => null }));
 }
 
-it("explains workstream and link states in the Idea map", () => {
+it("explains workstream and link states in the details of an agent", () => {
   expect(panel("draining","linked")).toContain("New requests are paused.");
   for (const state of ["unavailable","stopped"] as const)
     expect(panel(state,"linked")).toContain("Worker dispatch is unavailable for this project.");

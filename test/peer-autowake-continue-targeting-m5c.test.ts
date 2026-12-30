@@ -730,14 +730,16 @@ describe("M5c Continue targeting regression (FixtureStore, Idea Map & Edge Activ
     expect(await store.request<{ text: string }[]>("GET", `/api/agents/${threadBId}/messages`)).toHaveLength(bMsgsBefore.length);
   });
 
-  it("both IdeaMap.tsx and EdgeActivity.tsx bind Continue through continueHeldPeerRow(held/ex) and never send chain exchangeId as the route target", () => {
+  it("both the project page and EdgeActivity.tsx bind Continue through continueHeldPeerRow(held/ex) and never send chain exchangeId as the route target", () => {
     const root = path.resolve(import.meta.dirname, "..");
-    const ideaMapSrc = fs.readFileSync(path.join(root, "web/src/IdeaMap.tsx"), "utf8");
+    const pageSrc = fs.readFileSync(path.join(root, "web/src/overview/WorkstreamPage.tsx"), "utf8");
+    const dockSrc = fs.readFileSync(path.join(root, "web/src/overview/NeedDock.tsx"), "utf8");
     const edgeActivitySrc = fs.readFileSync(path.join(root, "web/src/EdgeActivity.tsx"), "utf8");
 
-    expect(ideaMapSrc).toContain("continueHeldPeerRow(held)");
-    expect(ideaMapSrc).not.toContain("continuePeerExchange(held.exchangeId");
-    expect(ideaMapSrc).toContain("setContinuingHeldId(held.id)");
+    expect(pageSrc).toContain("continueHeldPeerRow(held)");
+    expect(pageSrc).not.toContain("continuePeerExchange(");
+    // The row passes its own exchange, and cannot be pressed again while it is sent.
+    expect(dockSrc).toContain("<PushButton disabled={busy} onClick={() => run(act.proceed(need))}>Continue</PushButton>");
 
     expect(edgeActivitySrc).toContain("continueHeldPeerRow(ex)");
     expect(edgeActivitySrc).not.toContain("continuePeerExchange(ex.exchangeId");

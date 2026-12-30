@@ -55,7 +55,7 @@ describe("the head of the Agents map", () => {
   const ws: WorkstreamView = { id: "w", name: "Birds", mainId: null, threadIds: [] };
   const head = (overview: Pick<OverviewMap, "expanded" | "column">) => renderToStaticMarkup(createElement(IdeaMap, {
     ws, ideas: [], rootFinding: null, members: [], allAgents: [], now: 0, flash: () => {}, renderOpen: () => null,
-    overview: { cards: new Map(), inspectorHost: null, onExpandedChange: () => {}, ...overview },
+    overview: { cards: new Map(), onExpandedChange: () => {}, ...overview },
   }));
 
   it("has no full view beside the conversation, and keeps the zoom", () => {
