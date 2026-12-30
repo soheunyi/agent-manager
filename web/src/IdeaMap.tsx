@@ -1,13 +1,8 @@
-// The workstream is the root of its idea map. Each node opens its details and actions in IdeaPanel.
+// The workstream is the root of its idea map. IdeaInspector shows the details and actions of one node.
 
 import "@xyflow/react/dist/style.css";
 import {
-  IDEA_MAP_MIN_HEIGHT,
-  TREE_COLUMN_GAP,
-  badgeRightPadding,
-  branchOffsets,
   computeMapBounds,
-  computeReadableOpenViewport,
   computeSelectionViewport,
   fitMinZoom,
   measureNodeBox,
@@ -24,30 +19,25 @@ import {
   type OverviewShape,
   type TreeNodeBox,
   type Viewport,
-  type ViewportRect,
 } from "./ideaLayout.ts";
-import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "./ideaLinksLayout.ts";
-import { Background, BaseEdge, ConnectionMode, Controls, EdgeLabelRenderer, Handle, Panel, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeChange, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
-import { createPortal } from "react-dom";
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { eligibleCollabTargets } from "./ideaLinksLayout.ts";
+import { BaseEdge, ConnectionMode, Controls, Handle, Position, ReactFlow, type Edge, type EdgeProps, type Node as FlowNode, type NodeChange, type NodeProps, type ReactFlowInstance } from "@xyflow/react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { CanvasNote, CanvasPoint, IdeaCanvas } from "../../shared/ideaCanvas.ts";
 import { CanvasCtx, ConnectDots, ConnectionEdge, DRAFT_ID, NOTE_MIN_HEIGHT, NOTE_WIDTH, NoteCard, type CanvasActions, type NoteNodeData } from "./CanvasCards.tsx";
 import { branchExits, branchLine, facingLine, freeSpot, placeIdeas, rectOf, tidyPositions, turnBranch, withDescendants, type Line, type Rect } from "./canvasLayout.ts";
 import { CanvasSync } from "./canvasSync.ts";
-import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type PeerEdgeCountSummary, type PeerHeldSummaryView, type WorkstreamView } from "../../shared/types.ts";
+import { IDEA_STATUSES, type AgentView, type AttentionTriageSnapshot, type FindingView, type IdeaDetail, type IdeaLinkStatus, type IdeaLinkView, type IdeaView, type MessageView, type WorkstreamView } from "../../shared/types.ts";
 import { isHiddenHelper } from "../../shared/following.ts";
 import { resolveExplicitTranscriptSession } from "../../shared/triage.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
 
 import { MainPicker } from "./MainPicker.tsx";
-import { approveIdeaLink, continueHeldPeerRow, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, loadIdeaCanvas, markTriageRead, openAgent, patchAgent, patchIdea, patchWorkstream, resolveIdea, revokeIdeaLink, saveIdeaCanvas } from "./api.ts";
+import { approveIdeaLink, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink, getIdea, ideaFindings, listMessages, loadIdeaCanvas, markTriageRead, patchAgent, patchIdea, resolveIdea, revokeIdeaLink, saveIdeaCanvas } from "./api.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
 import { useStored } from "./useStored.ts";
-import { resolveInspectorMode, type InspectorMode } from "./shellLayout.ts";
-import { EdgeActivity } from "./EdgeActivity.tsx";
-import { TodoMemo } from "./TodoMemo.tsx";
 import { GlyphMark, IconButton, ToolButton, ToolGroup } from "./overview/controls.tsx";
 import type { Glyph } from "./overview/model.ts";
 
@@ -74,8 +64,6 @@ interface MapNode {
   parentId: string | null;
 }
 
-const PENDING_LABEL: Record<string, string> = { new: "new agent", done: "mark done", dropped: "drop" };
-
 /**
  * Rejecting a proposed new idea deletes it with its reason and plan, so ask first. Rejecting a proposed
  * "done" or "dropped" only keeps the idea as it is, so it needs no question.
@@ -97,8 +85,6 @@ export interface OverviewCard {
 }
 export interface OverviewMap {
   cards: ReadonlyMap<string, OverviewCard>;
-  /** The page's right panel, where the inspector opens. Null while the panel is closed, or when the page has none. */
-  inspectorHost: HTMLElement | null;
   expanded: boolean;
   onExpandedChange: (next: boolean) => void;
   /** Shown before the title in full view, where the map stands in for the page. */
@@ -107,23 +93,19 @@ export interface OverviewMap {
    * The map fills a column beside a conversation. Until it is expanded it shows names only, and nothing can be moved.
    * With `fixed` it has no other view: everything can be done where it stands.
    */
-  column?: { title: ReactNode; tools: ReactNode; fixed?: boolean };
-  /** Adds an Idea in place of the map's own form. */
+  column: { title: ReactNode; tools: ReactNode; fixed?: boolean };
   onAdd?: () => void;
   /** The card of an Idea that is being named. It is on the map but not saved. */
   naming?: { id: string; onSave: (name: string, done: "enter" | "blur") => Promise<unknown>; onCancel: () => void } | null;
-  /** The panel also shows the links with other agents. */
-  links?: boolean;
 }
 
 export interface IdeaMapProps {
-  /** Draws the map as part of the workstream overview, without its own header, badges or panel. */
-  overview?: OverviewMap;
-  /** Mounted nodes use the hub inspector, never local role, pane or dispatch controls. */
-  hubInspector?: (id: string) => ReactNode;
+  overview: OverviewMap;
+  /** A map of the home hub, which has no saved places here. */
+  hub?: boolean;
   ws: WorkstreamView;
   ideas: IdeaView[];
-  /** Canonical undirected collab links for this workstream (rendered as overlays outside Dagre's parent tree). */
+  /** Links between agents, for the inspector. */
   ideaLinks?: IdeaLinkView[];
   rootFinding: { text: string; at: number; by: string } | null;
   /** Agents of this workstream (threads and everything below them). */
@@ -135,15 +117,8 @@ export interface IdeaMapProps {
   now: number;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
-  /** Optional controlled selection (used by Atlas 3-column shell left rail & narrow-screen surface manager). */
   selectedNodeId?: string | null;
-  onSelectNode?: (id: string | null) => void;
-  /** Workstream todo revision for live cross-tab refresh of the panel sticky note. */
-  todoRevision?: string | null;
-  /** Lightweight per-workstream M5b/M5c peer mailbox counts (never includes message bodies). */
-  peerEdgeCount?: PeerEdgeCountSummary | null;
-  /** Currently held M5c auto-wake exchanges for this workstream (metadata only, no message bodies). */
-  peerHeldExchanges?: PeerHeldSummaryView[];
+  onSelectNode?: (id: string) => void;
 }
 
 /** Map nodes: the root, then every idea (an idea whose parent is unknown hangs under the root). */
@@ -179,126 +154,50 @@ function byName(by: string, agents: AgentView[]): string {
 }
 
 interface MapContext {
-  props: IdeaMapProps;
+  overview: OverviewMap;
   nodes: readonly MapNode[];
   /** Cards show only names. */
   names: boolean;
   open: string | null;
-  toggleNode: (id: string) => void;
-  selectNode: (id: string | null) => void;
-  openEdgeActivity: (edgeKey?: string | null) => void;
-  continuingHeldId: string | null;
-  continueHeld: (held: PeerHeldSummaryView) => void;
-  run: (p: Promise<unknown>, ok: string) => void;
+  selectNode: (id: string) => void;
 }
 const Ctx = createContext<MapContext | null>(null);
 
-const BRANCH_COLOR_COUNT = 8;
+interface InspectorContext {
+  props: Omit<IdeaMapProps, "overview" | "hub" | "selectedNodeId" | "onSelectNode">;
+  /** Shows the links with other agents: where a linked agent opens, and the messages along a link. */
+  links?: { onNode: (id: string) => void; onEdge: (edgeKey: string) => void };
+  run: (p: Promise<unknown>, ok: string) => void;
+}
+const InspectorCtx = createContext<InspectorContext | null>(null);
 
-/** Compute each node's tree depth and inherited level-1 branch color index in BFS order. */
-function computeTreeMeta(nodes: readonly MapNode[]): {
-  depths: Map<string, number>;
-  branches: Map<string, number>;
-} {
+/** How far each node is from the root. */
+function depthsOf(nodes: readonly MapNode[]): Map<string, number> {
   const depths = new Map<string, number>();
-  const branches = new Map<string, number>();
   const root = nodes.find((n) => n.parentId === null);
-  if (!root) return { depths, branches };
-
+  if (!root) return depths;
   const children = new Map<string, string[]>();
   for (const node of nodes) {
-    if (node.parentId === null) continue;
-    const list = children.get(node.parentId) ?? [];
-    list.push(node.id);
-    children.set(node.parentId, list);
+    if (node.parentId !== null) children.set(node.parentId, [...(children.get(node.parentId) ?? []), node.id]);
   }
-
   depths.set(root.id, 0);
   const queue = [root.id];
-  let level1Index = 0;
   for (const id of queue) {
-    const depth = depths.get(id)!;
     for (const childId of children.get(id) ?? []) {
       if (depths.has(childId)) continue;
-      depths.set(childId, depth + 1);
-      branches.set(childId, depth === 0 ? level1Index++ % BRANCH_COLOR_COUNT : branches.get(id)!);
+      depths.set(childId, depths.get(id)! + 1);
       queue.push(childId);
     }
   }
-  return { depths, branches };
+  return depths;
 }
 
-type IdeaNodeData = { node: MapNode; depth: number; branchIndex: number | null };
+type IdeaNodeData = { node: MapNode; depth: number };
 
-function basePaddingRight(depth: number): number {
-  return depth === 0 ? 20 : depth === 1 ? 14 : 12;
+function IdeaBox({ data: { node, depth } }: NodeProps<FlowNode<IdeaNodeData>>) {
+  const { naming } = useContext(Ctx)!.overview;
+  return naming?.id === node.id ? <NamingNode naming={naming} /> : <OverviewNode node={node} depth={depth} />;
 }
-
-function IdeaBox({ data: { node, depth, branchIndex } }: NodeProps<FlowNode<IdeaNodeData>>) {
-  const { props, open, toggleNode } = useContext(Ctx)!;
-  const movable = useContext(CanvasCtx)?.editable ?? false;
-  const idea = node.idea;
-  const agent = ideaAgent(node, props.ws, props.allAgents);
-  const selected = open === node.id;
-  if (props.overview?.naming?.id === node.id) return <NamingNode naming={props.overview.naming} />;
-  if (props.overview) return <OverviewNode node={node} depth={depth} />;
-  const classes = [
-    "idea-node", !movable && "nodrag nopan", `depth-${Math.min(depth, 2)}`, `i-${idea?.status ?? "root"}`,
-    idea?.pending && "pending", selected && "selected",
-  ].filter(Boolean).join(" ");
-  const label = [
-    node.name, idea?.status, idea?.pending && `Pending: ${PENDING_LABEL[idea.pending]}`,
-    agent ? `${agent.title}, ${agent.status}` : props.hubInspector ? "hub map" : "no thread yet",
-    agent?.queued ? `${agent.queued} queued` : null,
-  ].filter(Boolean).join(", ");
-  const baseRight = basePaddingRight(depth);
-  const rightPad = badgeRightPadding(
-    { pending: Boolean(idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
-    baseRight,
-  );
-  const buttonStyle: CSSProperties = {
-    ...(branchIndex !== null ? { "--branch-color": `var(--branch-${branchIndex})` } : {}),
-    ...(rightPad > baseRight ? { paddingRight: rightPad } : {}),
-  };
-
-  return (
-    <>
-      <Handle type="target" position={Position.Left} isConnectable={false} />
-      <button
-        type="button"
-        className={classes}
-        style={buttonStyle}
-        aria-label={label}
-        aria-expanded={selected}
-        title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
-        onClick={(e) => {
-          // With a modifier the click only adds the card to the selection, or takes it out.
-          if (movable && (e.shiftKey || e.metaKey || e.ctrlKey)) return;
-          toggleNode(node.id);
-        }}
-      >
-        {branchIndex !== null && <span className="idea-branch-dot" aria-hidden="true" />}
-        <span className="idea-name">{node.name}</span>
-        {(idea?.pending || agent) && (
-          <span className="idea-badges">
-            {idea?.pending && <span className="idea-pending pill p-blocked" title={`Pending: ${PENDING_LABEL[idea.pending]}`}>?</span>}
-            {!!agent?.queued && <span className="idea-queued pill p-queued" title={`${agent.queued} messages waiting`}>{agent.queued}</span>}
-            {agent && (
-              <StatusDot
-                className="idea-thread"
-                dot={resolveAgentDot(agent, props.triage, props.workstreams ?? [props.ws], props.now)}
-              />
-            )}
-          </span>
-        )}
-      </button>
-      <Handle type="source" position={Position.Right} isConnectable={false} />
-      <ConnectDots />
-    </>
-  );
-}
-
-const isCompact = (overview: OverviewMap | undefined): boolean => Boolean(overview?.column) && !overview!.column!.fixed && !overview!.expanded;
 
 function overviewShape(node: MapNode, nodes: readonly MapNode[], depth: number, card: OverviewCard | undefined, names: boolean): OverviewShape {
   if (!node.idea) return "root";
@@ -341,10 +240,10 @@ function NamingNode({ naming }: { naming: NonNullable<OverviewMap["naming"]> }) 
 }
 
 function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
-  const { props, nodes, names, open, toggleNode } = useContext(Ctx)!;
+  const { overview, nodes, names, open, selectNode } = useContext(Ctx)!;
   const movable = useContext(CanvasCtx)?.editable ?? false;
   const { idea } = node;
-  const card = props.overview!.cards.get(node.id);
+  const card = overview.cards.get(node.id);
   const shape = overviewShape(node, nodes, depth, card, names);
   const finished = idea?.status === "done" || idea?.status === "dropped";
   const classes = [
@@ -360,8 +259,9 @@ function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
         aria-expanded={open === node.id}
         title={idea?.description ? `${node.name}\n${idea.description}` : node.name}
         onClick={(e) => {
+          // With a modifier the click only adds the card to the selection, or takes it out.
           if (movable && (e.shiftKey || e.metaKey || e.ctrlKey)) return;
-          toggleNode(node.id);
+          if (open !== node.id) selectNode(node.id);
         }}
       >
         <span className="ov-node-text">
@@ -377,126 +277,23 @@ function OverviewNode({ node, depth }: { node: MapNode; depth: number }) {
   );
 }
 
-function EdgeHeldControl({ x, y, held }: { x: number; y: number; held: readonly PeerHeldSummaryView[] }) {
-  const ctx = useContext(Ctx);
-  if (!ctx || held.length === 0) return null;
-  const first = held[0]!;
-  const targetAgentTitle = ctx.props.allAgents.find((a) => a.id === first.toAgentId)?.title ?? null;
-  const destLabel = targetAgentTitle ? `${first.toIdeaName} (${targetAgentTitle})` : first.toIdeaName;
-  const busy = ctx.continuingHeldId === first.id;
-  return (
-    <EdgeLabelRenderer>
-      <div
-        className="edge-held-pill-card nodrag nopan"
-        style={{
-          position: "absolute",
-          transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`,
-          pointerEvents: "all",
-        }}
-        role="group"
-        aria-label={`Paused peer auto-wake to ${first.toIdeaName}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <span className="edge-held-card-status">
-          Paused · {first.wakeLimit}-wake limit reached
-        </span>
-        <span className="edge-held-card-dest" title={`Held destination: ${destLabel} · rev ${first.pausedRevision}`}>
-          → {first.toIdeaName}
-          {held.length > 1 ? ` (+${held.length - 1})` : ""}
-        </span>
-        <span className="edge-held-card-actions">
-          <button
-            type="button"
-            className="edge-held-continue-btn"
-            disabled={Boolean(ctx.continuingHeldId)}
-            title={`Release this held exchange to ${destLabel} once (rev ${first.pausedRevision})`}
-            onClick={() => ctx.continueHeld(first)}
-          >
-            {busy ? "Continuing…" : "Continue"}
-          </button>
-          <button
-            type="button"
-            className="edge-held-inspect-btn"
-            title="Inspect held peer exchange in Edge Activity"
-            onClick={() => ctx.openEdgeActivity(first.edgeKey)}
-          >
-            Inspect
-          </button>
-        </span>
-      </div>
-    </EdgeLabelRenderer>
-  );
-}
-
-type TreeEdgeData = {
-  offsetY?: number;
-  /** Set once cards are placed freely, when a child can sit on any side of its parent. */
-  line?: Line;
-  /** One plain curve from the middle of the parent. */
-  plain?: boolean;
-  held?: PeerHeldSummaryView[];
-};
+/** Set once cards are placed freely, when a child can sit on any side of its parent. */
+type TreeEdgeData = { line?: Line };
 
 function TreeEdge({ id, sourceX, sourceY, targetX, targetY, data, style }: EdgeProps<Edge<TreeEdgeData>>) {
-  const y = sourceY + (data?.offsetY ?? 0);
-  // Bend only inside the clear column gap. All siblings use the same control x coordinates,
-  // so their top-to-bottom order is preserved across the entire curve.
-  const start = Math.max(sourceX, targetX - TREE_COLUMN_GAP) + 6;
-  const end = targetX - 18;
-  const mid = (start + end) / 2;
   const half = (sourceX + targetX) / 2;
-  const path = data?.line?.path ?? (data?.plain ? `M ${sourceX} ${sourceY} C ${half} ${sourceY}, ${half} ${targetY}, ${targetX} ${targetY}` : `M ${sourceX} ${y} H ${start} C ${mid} ${y}, ${mid} ${targetY}, ${end} ${targetY} H ${targetX}`);
-  const held = data?.held ?? [];
-  const edgeStyle = held.length > 0
-    ? { ...style, stroke: "var(--blocked, #c47a1a)", strokeWidth: 2.25, strokeDasharray: "5 3" }
-    : style;
-  return (
-    <>
-      <BaseEdge id={id} path={path} style={edgeStyle} />
-      {held.length > 0 && <EdgeHeldControl x={data?.line?.x ?? mid} y={data?.line?.y ?? (y + targetY) / 2} held={held} />}
-    </>
-  );
+  return <BaseEdge id={id} path={data?.line?.path ?? `M ${sourceX} ${sourceY} C ${half} ${sourceY}, ${half} ${targetY}, ${targetX} ${targetY}`} style={style} />;
 }
 
-type CollabEdgeData = {
-  path: string;
-  labelX: number;
-  labelY: number;
-  status: IdeaLinkStatus;
-  held?: PeerHeldSummaryView[];
-};
-
-function CollabEdge({ id, data, style }: EdgeProps<Edge<CollabEdgeData>>) {
-  if (!data?.path) return null;
-  const held = data.held ?? [];
-  const edgeStyle = held.length > 0
-    ? { ...style, stroke: "var(--blocked, #c47a1a)", strokeWidth: 2.25, strokeDasharray: "5 3" }
-    : style;
-  return (
-    <>
-      <g className={`collab-edge collab-${data.status} ${held.length > 0 ? "is-held" : ""}`} data-collab-status={data.status}>
-        <BaseEdge id={id} path={data.path} style={edgeStyle} />
-        {data.status === "proposed" && held.length === 0 && (
-          <g transform={`translate(${data.labelX}, ${data.labelY})`} aria-label="Proposed collab link">
-            <circle r={9} className="collab-badge-bg" />
-            <text textAnchor="middle" dominantBaseline="central" className="collab-badge-text">?</text>
-          </g>
-        )}
-      </g>
-      {held.length > 0 && <EdgeHeldControl x={data.labelX} y={data.labelY} held={held} />}
-    </>
-  );
-}
-
-const EDGE_TYPES = { tree: TreeEdge, collab: CollabEdge, connection: ConnectionEdge };
+const EDGE_TYPES = { tree: TreeEdge, connection: ConnectionEdge };
 const NODE_TYPES = { idea: IdeaBox, note: NoteCard };
 
 type MapFlowNode = FlowNode<IdeaNodeData | NoteNodeData>;
 
-/** A map with anything on it needs room to spread out. */
-const FREE_MAP_MIN_HEIGHT = 520;
 /** Screen pixels a pointer may travel and still count as a click. */
 const CLICK_SLACK = 4;
+/** Between the map and the edges of its column. */
+const MARGIN = 24;
 const NUDGE: Record<string, CanvasPoint> = {
   ArrowLeft: { x: -10, y: 0 },
   ArrowRight: { x: 10, y: 0 },
@@ -510,8 +307,8 @@ const roundAll = (points: ReadonlyMap<string, CanvasPoint>): Record<string, Canv
 const isTyping = (target: EventTarget) => target instanceof Element && target.closest("input, textarea, select") !== null;
 
 /**
- * Saved places are top-left corners, and the overview draws the root much narrower than the other layout does.
- * Moving its corner keeps its right edge, where the branches start, in one place in both.
+ * Saved places are top-left corners, measured with the wide root card that maps had at first.
+ * The root is drawn much narrower now. Moving its corner keeps its right edge, where the branches start, in place.
  */
 function shiftRoot(canvas: IdeaCanvas, rootId: string, dx: number): IdeaCanvas {
   const root = canvas.positions[rootId];
@@ -550,10 +347,9 @@ function useCanvas(wsId: string, enabled: boolean, flash: Flash, rootShift: numb
 
 export function IdeaMap(props: IdeaMapProps) {
   const { ws, ideas, flash, overview } = props;
-  const compact = isCompact(overview);
-  const column = overview?.column;
-  const fixed = column?.fixed === true;
-  const margin = column ? 24 : 32;
+  const { column, expanded } = overview;
+  const fixed = column.fixed === true;
+  const compact = !fixed && !expanded;
   const smallest = fixed ? COLUMN_MIN_ZOOM : undefined;
   const [fontsReady, setFontsReady] = useState(0);
   useEffect(() => {
@@ -570,33 +366,23 @@ export function IdeaMap(props: IdeaMapProps) {
   // Live updates arrive every few seconds with new arrays; rebuild the map only when the visible ideas change.
   const ideasKey = JSON.stringify([ws.id, ws.name, shownIdeas]);
   const nodes = useMemo(() => mapNodes(ws, shownIdeas), [ideasKey]);
-  const { depths, branches } = useMemo(() => computeTreeMeta(nodes), [nodes]);
+  const depths = useMemo(() => depthsOf(nodes), [nodes]);
   const rootShift = useMemo(
-    () => (overview ? Math.round(measureNodeBox(ws.name, 0).width - measureOverviewBox(ws.name, "root", 0, false).width) : 0),
-    [Boolean(overview), ws.name, fontsReady],
+    () => Math.round(measureNodeBox(ws.name, 0).width - measureOverviewBox(ws.name, "root", 0, false).width),
+    [ws.name, fontsReady],
   );
-  const { sync, edit, canvas, status: canvasStatus, canUndo } = useCanvas(ws.id, !props.hubInspector, flash, rootShift);
+  const { sync, edit, canvas, status: canvasStatus, canUndo } = useCanvas(ws.id, !props.hub, flash, rootShift);
   const editable = canvasStatus === "ready" && !compact;
   /** Once anything is placed or written, ideas stop rearranging themselves around it. */
   const free = Object.keys(canvas.positions).length + canvas.notes.length + canvas.connections.length > 0;
   /** A map that was arranged by hand keeps the cards it was arranged with, or they would lie over each other. */
   const names = compact && !free;
-  const treeShape = useMemo(() => overview ? (nodes: readonly TreeNodeBox[]) => stackLayout(nodes, names ? COMPACT_GAPS : OVERVIEW_GAPS) : undefined, [Boolean(overview), names]);
+  const treeShape = useMemo(() => (nodes: readonly TreeNodeBox[]) => stackLayout(nodes, names ? COMPACT_GAPS : OVERVIEW_GAPS), [names]);
   const layoutKey = JSON.stringify([
     fontsReady,
     nodes.map((n) => {
-      const depth = depths.get(n.id) ?? 0;
-      const baseRight = basePaddingRight(depth);
-      const agent = ideaAgent(n, ws, props.allAgents);
-      const rightPad = badgeRightPadding(
-        { pending: Boolean(n.idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
-        baseRight,
-      );
-      if (overview) {
-        const card = overview.cards.get(n.id);
-        return [n.id, n.parentId, n.name, overviewShape(n, nodes, depth, card, names), Boolean(card?.glyph), Boolean(card?.short)] as const;
-      }
-      return [n.id, n.parentId, n.name, Math.max(0, rightPad - baseRight)] as const;
+      const card = overview.cards.get(n.id);
+      return [n.id, n.parentId, n.name, overviewShape(n, nodes, depths.get(n.id) ?? 0, card, names), Boolean(card?.glyph), Boolean(card?.short)] as const;
     }),
   ]);
   const [measured, setMeasured] = useState<ReadonlyMap<string, NodeBox>>(new Map());
@@ -607,18 +393,8 @@ export function IdeaMap(props: IdeaMapProps) {
     const boxes = new Map<string, NodeBox>();
     for (const node of nodes) {
       const depth = depths.get(node.id) ?? 0;
-      if (overview) {
-        const card = overview.cards.get(node.id);
-        boxes.set(node.id, measureOverviewBox(node.name, overviewShape(node, nodes, depth, card, names), depth, Boolean(card?.glyph), Boolean(card?.short)));
-        continue;
-      }
-      const baseRight = basePaddingRight(depth);
-      const agent = ideaAgent(node, ws, props.allAgents);
-      const rightPad = badgeRightPadding(
-        { pending: Boolean(node.idea?.pending), hasThread: Boolean(agent), queued: agent?.queued },
-        baseRight,
-      );
-      boxes.set(node.id, measureNodeBox(node.name, depth, Math.max(0, rightPad - baseRight)));
+      const card = overview.cards.get(node.id);
+      boxes.set(node.id, measureOverviewBox(node.name, overviewShape(node, nodes, depth, card, names), depth, Boolean(card?.glyph), Boolean(card?.short)));
     }
     return boxes;
   }, [layoutKey]);
@@ -675,9 +451,9 @@ export function IdeaMap(props: IdeaMapProps) {
     const { width, height } = boxes.get(node.id)!;
     return {
       id: node.id, type: "idea", position: { x: x - width / 2, y: y - height / 2 },
-      width, height, data: { node, depth, branchIndex: branches.get(node.id) ?? null },
+      width, height, data: { node, depth },
     };
-  }), [nodes, positions, boxes, branches, depths]);
+  }), [nodes, positions, boxes, depths]);
   const flowNodes: MapFlowNode[] = useMemo(() => {
     const noteNodes: FlowNode<NoteNodeData>[] = shownNotes.map((note) => ({
       id: note.id, type: "note", position: { x: note.x, y: note.y }, data: { note },
@@ -686,71 +462,16 @@ export function IdeaMap(props: IdeaMapProps) {
     // React Flow drops a card's lines for a moment when a new node object arrives without its measured size.
     return [...ideaNodes, ...noteNodes].map((n) => ({ ...n, measured: measured.get(n.id), selected: picked.has(n.id) }));
   }, [ideaNodes, shownNotes, measured, picked, editingId]);
-  const wsHeld = useMemo(
-    () => (props.peerHeldExchanges ?? []).filter((h) => h.workstreamId === ws.id),
-    [props.peerHeldExchanges, ws.id],
-  );
-  const heldByEdge = useMemo(() => {
-    const map = new Map<string, PeerHeldSummaryView[]>();
-    for (const h of wsHeld) {
-      const list = map.get(h.edgeKey) ?? [];
-      list.push(h);
-      map.set(h.edgeKey, list);
-    }
-    return map;
-  }, [wsHeld]);
-  const offsets = useMemo(() => {
-    if (!free && !drag) return branchOffsets(nodes, positions, boxes);
-    return branchExits(nodes, new Map(nodes.map((n) => [n.id, cardRect(n.id)!])));
-  }, [nodes, positions, boxes, free, drag]);
-  const treeEdges: Edge[] = useMemo(() => nodes.flatMap((node) => {
-    if (node.parentId === null) return [];
-    const color = `var(--branch-${branches.get(node.id) ?? 0})`;
-    const done = node.idea?.status === "done" || node.idea?.status === "dropped";
-    const edgeKey = canonicalEdgeKeyClient(node.parentId, node.id);
-    // The overview lists paused exchanges under "Needs you".
-    const held = overview ? undefined : heldByEdge.get(edgeKey);
-    return [{
+  const treeEdges: Edge[] = useMemo(() => {
+    const exits = free || drag ? branchExits(nodes, new Map(nodes.map((n) => [n.id, cardRect(n.id)!]))) : null;
+    return nodes.flatMap((node) => (node.parentId === null ? [] : [{
       id: `${node.parentId}->${node.id}`, source: node.parentId, target: node.id,
       type: "tree",
-      data: {
-        offsetY: offsets.get(node.id),
-        ...(free || drag ? { line: branchLine(cardRect(node.parentId)!, cardRect(node.id)!, offsets.get(node.id)) } : {}),
-        ...(held ? { held } : {}),
-        plain: Boolean(overview),
-      },
+      data: exits ? { line: branchLine(cardRect(node.parentId)!, cardRect(node.id)!, exits.get(node.id)) } : {},
       className: node.idea?.pending ? "pending" : "",
-      style: overview ? { stroke: "var(--ov-line-strong)", strokeWidth: 1.25 } : { stroke: done ? `color-mix(in srgb, ${color} 48%, var(--map-bg))` : color, strokeWidth: 1.75 },
-    }];
-  }), [nodes, branches, offsets, heldByEdge, positions, free, drag, Boolean(overview)]);
-  const wsLinks = useMemo(() => (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id), [props.ideaLinks, ws.id]);
-  const collabEdges: Edge[] = useMemo(() => {
-    if (overview) return [];
-    const visibleIds = new Set(nodes.map((n) => n.id));
-    const shownLinks = visibleCollabLinks(wsLinks, ws.id, visibleIds);
-    return shownLinks.flatMap((link, idx) => {
-      const posA = positions.get(link.ideaAId);
-      const boxA = boxes.get(link.ideaAId);
-      const posB = positions.get(link.ideaBId);
-      const boxB = boxes.get(link.ideaBId);
-      if (!posA || !boxA || !posB || !boxB) return [];
-      const arc = collabArcPath(posA, boxA, posB, boxB, idx);
-      const isProposed = link.status === "proposed";
-      const edgeKey = canonicalEdgeKeyClient(link.ideaAId, link.ideaBId);
-      const held = heldByEdge.get(edgeKey);
-      return [{
-        id: `collab:${link.id}`,
-        source: link.ideaAId,
-        target: link.ideaBId,
-        type: "collab",
-        className: `collab-overlay collab-${link.status}`,
-        data: { path: arc.path, labelX: arc.labelX, labelY: arc.labelY, status: link.status, ...(held ? { held } : {}) },
-        style: isProposed
-          ? { stroke: "var(--blocked, #c47a1a)", strokeWidth: 1.6, strokeDasharray: "3 4" }
-          : { stroke: "var(--accent, #2e7d6b)", strokeWidth: 1.75, strokeDasharray: "6 4" },
-      }];
-    });
-  }, [nodes, wsLinks, ws.id, positions, boxes, heldByEdge, Boolean(overview)]);
+      style: { stroke: "var(--ov-line-strong)", strokeWidth: 1.25 },
+    }]));
+  }, [nodes, positions, boxes, free, drag]);
   const connectionEdges: Edge[] = useMemo(() => {
     const drawn = draftNote?.from ? [...canvas.connections, { from: draftNote.from, to: DRAFT_ID }] : canvas.connections;
     return drawn.flatMap(({ from, to }) => {
@@ -760,30 +481,16 @@ export function IdeaMap(props: IdeaMapProps) {
       return [{ id: `connection:${from}:${to}`, source: from, target: to, type: "connection", className: "connection", data: { ...facingLine(a, b, 8), from, to } }];
     });
   }, [canvas.connections, draftNote, positions, shownNotes, measured]);
-  const edges: Edge[] = useMemo(() => [...treeEdges, ...collabEdges, ...connectionEdges], [treeEdges, collabEdges, connectionEdges]);
+  const edges: Edge[] = useMemo(() => [...treeEdges, ...connectionEdges], [treeEdges, connectionEdges]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const layoutRef = useRef<HTMLDivElement | null>(null);
-  const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
-  const overviewWidth = layoutWidth ?? 776;
-  const roomy = free || draftNote !== null;
-  const height = useMemo(() => column ? 0 : overview
-    ? Math.min(440, Math.max(roomy ? 320 : 150, bounds.height * Math.min(1, Math.max(0.7, (overviewWidth - 64) / Math.max(1, bounds.width))) + 40))
-    : Math.min(760, Math.max(roomy ? FREE_MAP_MIN_HEIGHT : IDEA_MAP_MIN_HEIGHT, bounds.height * 0.8 + 48)),
-    [bounds, roomy, Boolean(overview), Boolean(column), overviewWidth],
-  );
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 900, height });
-  const [panelSize, setPanelSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const [viewportWidth, setViewportWidth] = useState<number>(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+  const [layoutMeasured, setLayoutMeasured] = useState(false);
+  const [canvasSize, setCanvasSize] = useState<NodeBox>({ width: 900, height: 0 });
   useIsomorphicLayoutEffect(() => {
     const layoutEl = layoutRef.current;
     const canvasEl = canvasRef.current;
     const measureLayout = () => {
-      if (layoutEl) {
-        const w = layoutEl.getBoundingClientRect().width;
-        if (w > 0) setLayoutWidth((prev) => (prev !== null && Math.abs(prev - w) < 1 ? prev : w));
-      }
-      if (typeof window !== "undefined") setViewportWidth(window.innerWidth);
+      if (layoutEl && layoutEl.getBoundingClientRect().width > 0) setLayoutMeasured(true);
     };
     const measureCanvas = () => {
       if (!canvasEl) return;
@@ -813,19 +520,9 @@ export function IdeaMap(props: IdeaMapProps) {
       window.removeEventListener("resize", measureLayout);
     };
   }, []);
-  const layoutMeasured = layoutWidth !== null;
-  const [ownExpanded, setOwnExpanded] = useState(false);
-  const expanded = overview ? overview.expanded : ownExpanded;
-  const setExpanded = overview ? overview.onExpandedChange : setOwnExpanded;
-  /** The page's right panel shows the inspector. */
-  const outside = overview !== undefined;
-  const inspectorMode: InspectorMode =
-    outside ? "docked" : layoutWidth === null
-      ? (viewportWidth <= 640 ? "sheet" : "overlay")
-      : resolveInspectorMode(layoutWidth, viewportWidth);
   const minZoom = useMemo(
-    () => fitMinZoom(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, 0.1),
-    [bounds, canvasSize.width, canvasSize.height, height],
+    () => fitMinZoom(bounds, canvasSize, 0.1),
+    [bounds, canvasSize],
   );
   const fitOptions = useMemo(
     () => ({
@@ -842,151 +539,50 @@ export function IdeaMap(props: IdeaMapProps) {
     return center && box ? { center, box } : null;
   }, [nodes, positions, boxes]);
   const defaultViewport = useMemo(
-    () => {
-      const size = { width: canvasSize.width, height: Math.max(height, canvasSize.height) };
-      return overview ? overviewViewport(bounds, size, rootMeta, margin, smallest) : computeReadableOpenViewport(bounds, size, rootMeta);
-    },
-    [bounds, canvasSize.width, canvasSize.height, height, rootMeta],
+    () => overviewViewport(bounds, canvasSize, rootMeta, MARGIN, smallest),
+    [bounds, canvasSize, rootMeta],
   );
-  const pending = ideas.filter((i) => i.pending).length;
-  const pendingLinks = wsLinks.filter((l) => l.status === "proposed").length;
-  const [internalOpen, setInternalOpen] = useState<string | null>(null);
-  const controlled = props.selectedNodeId !== undefined && props.onSelectNode !== undefined;
-  const open = controlled ? (props.selectedNodeId ?? null) : internalOpen;
-  const setOpen = (next: string | null | ((current: string | null) => string | null)) => {
-    const resolved = typeof next === "function" ? next(open) : next;
-    if (controlled) props.onSelectNode!(resolved);
-    else setInternalOpen(resolved);
-  };
-  const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [edgeDrawer, setEdgeDrawer] = useState<{ open: boolean; edgeKey: string | null }>({ open: false, edgeKey: null });
-  const [continuingHeldId, setContinuingHeldId] = useState<string | null>(null);
-  const peerCount = props.peerEdgeCount ?? null;
-  const heldSig = wsHeld.map((h) => `${h.id}:${h.pausedRevision}`).join(",");
-  const peerRefreshKey = `${peerCount ? `${peerCount.total}:${peerCount.unread}:${peerCount.edges}:${peerCount.held ?? 0}` : "0:0:0:0"}|${heldSig}`;
-  const openEdgeActivity = (edgeKey?: string | null) => {
-    setEdgeDrawer({ open: true, edgeKey: edgeKey ?? null });
-  };
-  const continueHeld = (held: PeerHeldSummaryView) => {
-    if (continuingHeldId) return;
-    setContinuingHeldId(held.id);
-    void continueHeldPeerRow(held)
-      .then(() => flash(`Continued held exchange to "${held.toIdeaName}"`))
-      .catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true))
-      .finally(() => setContinuingHeldId(null));
-  };
-  const run = (p: Promise<unknown>, ok: string) =>
-    p.then(() => flash(ok)).catch((err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  const open = props.selectedNodeId ?? null;
   const openNode = nodes.find((n) => n.id === open) ?? null;
   const prevSelectionRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = prevSelectionRef.current;
     prevSelectionRef.current = open;
     if (open === null || openNode) return;
-    // A new selection of a done or dropped idea (from the rail or the activity feed) that "Show done/dropped"
-    // hides: reveal done and dropped ideas. Any other way the open node disappears (the user clicks Hide done/dropped, or
-    // the selected idea becomes done while done ideas are hidden) clears the selection instead, so
-    // Hide done/dropped never turns itself back on.
-    if (open !== previous && !showDone && ideas.some((idea) => idea.id === open)) {
-      setShowDone(true);
-      return;
-    }
-    setOpen(null);
+    // A done or dropped Idea that "Show done" hides comes back when it is chosen, from the list or from Activity.
+    // Hiding it again, or finishing it while it is open, does not turn "Show done" back on.
+    if (open !== previous && !showDone && ideas.some((idea) => idea.id === open)) setShowDone(true);
   }, [open, openNode, showDone, ideas]);
-  useIsomorphicLayoutEffect(() => {
-    const panelEl = panelRef.current;
-    if (!openNode || !panelEl) {
-      setPanelSize((prev) => (prev.width === 0 && prev.height === 0 ? prev : { width: 0, height: 0 }));
-      return;
-    }
-    const updatePanel = () => {
-      const rect = panelEl.getBoundingClientRect();
-      setPanelSize((prev) =>
-        Math.abs(prev.width - rect.width) < 1 && Math.abs(prev.height - rect.height) < 1
-          ? prev
-          : { width: rect.width, height: rect.height },
-      );
-    };
-    updatePanel();
-    if (typeof ResizeObserver === "undefined") return;
-    const obs = new ResizeObserver(updatePanel);
-    obs.observe(panelEl);
-    return () => obs.disconnect();
-  }, [openNode?.id, inspectorMode]);
-  useEffect(() => {
-    if (!openNode) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) setOpen(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openNode]);
   const flow = useRef<ReactFlowInstance<MapFlowNode, Edge> | null>(null);
   const userMovedRef = useRef(false);
-  const overviewFitRef = useRef(false);
   const moveStartViewportRef = useRef<Viewport | null>(null);
   const initialFitAppliedRef = useRef(false);
   const lastWsRef = useRef(ws.id);
   const prevOpenRef = useRef<string | null>(null);
-  const prevModeRef = useRef<InspectorMode>(inspectorMode);
   const prevPositionsRef = useRef(positions);
   const prevExpandedRef = useRef(expanded);
   if (lastWsRef.current !== ws.id) {
     lastWsRef.current = ws.id;
     userMovedRef.current = false;
-    overviewFitRef.current = false;
     initialFitAppliedRef.current = false;
   }
 
-  const readCanvasGeometry = useCallback(() => {
-    const canvasEl = canvasRef.current;
-    if (!canvasEl) return null;
-    const rect = canvasEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    let visibleWidth = rect.width;
-    if (openNode && inspectorMode === "overlay" && panelRef.current) {
-      const panelRect = panelRef.current.getBoundingClientRect();
-      if (panelRect.width > 0) {
-        const unoccluded = panelRect.left - rect.left;
-        if (unoccluded > 0) visibleWidth = Math.max(120, Math.min(rect.width, unoccluded));
-      }
-    }
-    const controlsEl = canvasEl.querySelector(".react-flow__controls");
-    let controlsBox: ViewportRect | null = null;
-    if (controlsEl) {
-      const cRect = controlsEl.getBoundingClientRect();
-      if (cRect.width > 0 && cRect.height > 0) {
-        controlsBox = {
-          x: cRect.left - rect.left,
-          y: cRect.top - rect.top,
-          width: cRect.width,
-          height: cRect.height,
-        };
-      }
-    }
-    return { cw: rect.width, ch: rect.height, visibleWidth, controlsBox };
-  }, [openNode, inspectorMode]);
+  const readCanvasSize = useCallback((): NodeBox | null => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    return rect && rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null;
+  }, []);
 
   const applyViewport = useCallback(
     (duration: number) => {
       const rf = flow.current;
       if (!rf) return;
-      if (overviewFitRef.current && !openNode && !overview) {
-        void rf.fitView({ ...fitOptions, duration });
-        return;
-      }
-      const geom = readCanvasGeometry();
-      if (!geom) return;
-      const canvas = { width: geom.visibleWidth, height: geom.ch };
+      const canvas = readCanvasSize();
+      if (!canvas) return;
       const current = rf.getViewport();
-      const whole = overview !== undefined && overviewFit(bounds, canvas, margin, smallest) !== null;
-      const target = overview && (whole || !openNode?.idea)
-        ? overviewViewport(bounds, canvas, rootMeta, margin, smallest)
-        : openNode
-        ? computeSelectionViewport(openNode.id, nodes, positions, boxes, bounds, canvas, current,
-            overview ? { x: 0, y: canvas.height, width: 0, height: 0 } : geom.controlsBox)
-        : computeReadableOpenViewport(bounds, canvas, rootMeta, geom.controlsBox);
+      const whole = overviewFit(bounds, canvas, MARGIN, smallest) !== null;
+      const target = whole || !openNode?.idea
+        ? overviewViewport(bounds, canvas, rootMeta, MARGIN, smallest)
+        : computeSelectionViewport(openNode.id, nodes, positions, boxes, bounds, canvas, current, { x: 0, y: canvas.height, width: 0, height: 0 });
 
       if (
         Math.abs(target.x - current.x) > 0.5 ||
@@ -996,51 +592,34 @@ export function IdeaMap(props: IdeaMapProps) {
         void rf.setViewport(target, duration > 0 ? { duration } : undefined);
       }
     },
-    [readCanvasGeometry, openNode, nodes, positions, boxes, bounds, rootMeta, fitOptions, Boolean(overview), margin],
+    [readCanvasSize, openNode, nodes, positions, boxes, bounds, rootMeta],
   );
 
   // Re-fit or reveal only when selection, workstream, or unmoved layout changes; preserve manual user pan/zoom across resizes, font loads, and live refreshes.
   useEffect(() => {
     if (!layoutMeasured) return;
     const openChanged = prevOpenRef.current !== open;
-    const modeChanged = prevModeRef.current !== inspectorMode;
     const positionsChanged = prevPositionsRef.current !== positions;
     const expandedChanged = prevExpandedRef.current !== expanded;
     prevOpenRef.current = open;
-    prevModeRef.current = inspectorMode;
     prevPositionsRef.current = positions;
     prevExpandedRef.current = expanded;
 
-    if (overview && userMovedRef.current) {
+    if (userMovedRef.current) {
       // The user placed this map. Another view or Idea only brings the chosen card into sight.
       if (!expandedChanged && !openChanged) return;
       const moved = requestAnimationFrame(() => {
         const rf = flow.current;
-        const geom = readCanvasGeometry();
+        const size = readCanvasSize();
         const card = open === null ? undefined : positions.get(open);
-        if (!rf || !geom || !card) return;
+        if (!rf || !size || !card) return;
         void rf.setViewport(
-          revealNode(card, boxes.get(open!)!, { width: geom.visibleWidth, height: geom.ch }, rf.getViewport()),
+          revealNode(card, boxes.get(open!)!, size, rf.getViewport()),
           { duration: motionDuration() },
         );
       });
       return () => cancelAnimationFrame(moved);
     }
-    if (expandedChanged) refit();
-    // The overview opens no card while it shows Activity, and has no inspector to close.
-    if (openChanged && open === null && !expandedChanged && !overview) {
-      // Closing the inspector (Escape, Close, a pane click) keeps the camera where it is: treat the
-      // current view as held, so a wide map does not snap back to the root.
-      userMovedRef.current = true;
-      overviewFitRef.current = false;
-      return;
-    }
-    if (openChanged) {
-      userMovedRef.current = false;
-      overviewFitRef.current = false;
-    }
-    if (userMovedRef.current) return;
-
     const isInitial = !initialFitAppliedRef.current;
     const duration = isInitial || !openChanged ? 0 : motionDuration();
 
@@ -1049,7 +628,7 @@ export function IdeaMap(props: IdeaMapProps) {
       if (!flow.current || userMovedRef.current) return;
       initialFitAppliedRef.current = true;
       applyViewport(duration);
-      if (openChanged || modeChanged || positionsChanged) {
+      if (openChanged || positionsChanged) {
         settleTimer = setTimeout(() => {
           if (!userMovedRef.current) applyViewport(0);
         }, 320);
@@ -1063,30 +642,26 @@ export function IdeaMap(props: IdeaMapProps) {
     layoutMeasured,
     open,
     openNode,
-    inspectorMode,
     expanded,
     positions,
     boxes,
     bounds,
     canvasSize.width,
     canvasSize.height,
-    panelSize.width,
-    panelSize.height,
-    height,
     fontsReady,
     applyViewport,
   ]);
 
   // A card that is being named has to be in sight, wherever the user left the map.
-  const newCard = overview?.naming?.id;
+  const newCard = overview.naming?.id;
   useEffect(() => {
     if (!newCard) return;
     const show = () => {
       const rf = flow.current;
-      const geom = readCanvasGeometry();
+      const size = readCanvasSize();
       const card = positions.get(newCard);
       const box = boxes.get(newCard);
-      if (rf && geom && card && box) void rf.setViewport(revealNode(card, box, { width: geom.visibleWidth, height: geom.ch }, rf.getViewport()));
+      if (rf && size && card && box) void rf.setViewport(revealNode(card, box, size, rf.getViewport()));
     };
     const frame = requestAnimationFrame(show);
     const settled = setTimeout(show, 360); // after the map has fitted its new size
@@ -1099,7 +674,7 @@ export function IdeaMap(props: IdeaMapProps) {
   // Free-form editing.
 
   /** Every edit fixes the places of all shown ideas, so what the user sees is what stays. */
-  const namingId = overview?.naming?.id;
+  const namingId = overview.naming?.id;
   const savedPlaces = () => new Map([...placed].filter(([id]) => id !== namingId));
   const pinned = (c: IdeaCanvas): IdeaCanvas => ({ ...c, positions: { ...roundAll(savedPlaces()), ...c.positions } });
   /** An existing connection returns the same canvas, so nothing is saved and no undo step is added. */
@@ -1136,7 +711,6 @@ export function IdeaMap(props: IdeaMapProps) {
   /** Keeps the camera still while the user arranges cards. */
   const holdCamera = () => {
     userMovedRef.current = true;
-    overviewFitRef.current = false;
   };
   const writeNoteAt = (at: CanvasPoint, from: string | null = null) => {
     holdCamera();
@@ -1290,21 +864,16 @@ export function IdeaMap(props: IdeaMapProps) {
   };
   const refit = () => {
     userMovedRef.current = false;
-    overviewFitRef.current = true;
-  };
-  const showExpanded = (next: boolean) => {
-    if (!overview) refit();
-    setExpanded(next);
   };
   useEffect(() => {
     // Beside a conversation a card is always selected, so there Escape only leaves the full view.
-    if (!expanded || (openNode && !column)) return;
+    if (!expanded) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !(column && isTyping(e.target!))) showExpanded(false);
+      if (e.key === "Escape" && !e.isComposing && !isTyping(e.target!)) overview.onExpandedChange(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded, openNode, Boolean(column)]);
+  }, [expanded, openNode]);
   // Show the map only at its saved places, never the automatic tree sliding into them.
   const [settledFor, setSettledFor] = useState<string | null>(null);
   useEffect(() => {
@@ -1313,157 +882,39 @@ export function IdeaMap(props: IdeaMapProps) {
     return () => cancelAnimationFrame(frame);
   }, [canvasStatus, ws.id]);
 
-  const addForm = adding && !props.hubInspector && (
-    <form
-      className="ws-new"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const name = draft.trim();
-        if (!name) return setAdding(false);
-        // Under the root; a sub-idea is added from its parent's panel. The draft stays if the add fails.
-        void createIdea(ws.id, name).then(
-          () => {
-            flash(`Added: ${name}`);
-            setDraft("");
-            setAdding(false);
-          },
-          (err: unknown) => flash(err instanceof Error ? err.message : String(err), true),
-        );
-      }}
-    >
-      <input autoFocus value={draft} maxLength={120} placeholder="New agent" aria-label="New agent" onChange={(e) => setDraft(e.target.value)} />
-      <button type="submit" className="link">Add</button>
-      <button type="button" className="link" onClick={() => setAdding(false)}>Cancel</button>
-    </form>
-  );
-  const fits = overviewFit(bounds, { width: canvasSize.width, height: Math.max(height, canvasSize.height) }, margin, smallest) !== null;
-  const inspector = openNode && (props.hubInspector ? (
-    <div ref={panelRef} className={`panel idea-panel mode-${inspectorMode}`} role="region"
-         aria-label={`Hub inspector for ${openNode.name}`}>
-      <div className="idea-section idea-panel-head">
-        <strong className="idea-panel-title">{openNode.name}</strong>
-        <button type="button" className="idea-close" onClick={() => setOpen(null)}>Close</button>
-      </div>
-      {props.hubInspector(openNode.id)}
-    </div>
-  ) : (
-    <IdeaPanel
-      key={openNode.id}
-      panelRef={panelRef}
-      node={openNode}
-      inspectorMode={inspectorMode}
-      onClose={() => setOpen(null)}
-    />
-  ));
+
+  const fits = overviewFit(bounds, canvasSize, MARGIN, smallest) !== null;
 
   const doneToggle = (hiddenDone > 0 || (showDone && ideas.some((i) => i.status === "done" || i.status === "dropped"))) && (
     <ToolButton pressed={showDone} onClick={() => setShowDone(!showDone)}>{showDone ? "Show done" : `Show ${hiddenDone} done`}</ToolButton>
   );
 
   return (
-    <div className={`ideas ${expanded ? "is-expanded" : ""} ${overview ? "is-overview" : ""} ${column ? "is-column" : ""}`}>
-      {overview ? (
-        <div className="ov-map-head">
-          {expanded && overview.lead}
-          {column ? !(compact && adding) && column.title : <h2>Agents map</h2>}
-          {addForm}
-          {!compact && !fixed && doneToggle && <ToolGroup>{doneToggle}</ToolGroup>}
-          {editable && (expanded || fixed || free || canUndo) && (
-            <ToolGroup>
-              {(expanded || fixed) && <ToolButton icon="note" onClick={addNote} title="Or double-click empty space">Note</ToolButton>}
-              {free && <ToolButton icon="tidy" onClick={tidyUp} title="Put the agents back in a tree. Notes and connections stay.">Tidy up</ToolButton>}
-              {canUndo && <IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => sync.undo()} />}
-            </ToolGroup>
-          )}
+    <div className={`ideas is-overview is-column ${expanded ? "is-expanded" : ""}`}>
+      <div className="ov-map-head">
+        {expanded && overview.lead}
+        {column.title}
+        {!compact && !fixed && doneToggle && <ToolGroup>{doneToggle}</ToolGroup>}
+        {editable && (
           <ToolGroup>
-            <IconButton icon="plus" label={props.hubInspector ? "Edit Main or add an agent" : "New agent"} onClick={() => (overview.onAdd ? overview.onAdd() : props.hubInspector ? setOpen(ws.id) : setAdding(true))} />
-            {column?.tools}
-            {!fixed && <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => showExpanded(!expanded)} />}
+            <ToolButton icon="note" onClick={addNote} title="Or double-click empty space">Note</ToolButton>
+            {free && <ToolButton icon="tidy" onClick={tidyUp} title="Put the agents back in a tree. Notes and connections stay.">Tidy up</ToolButton>}
+            {canUndo && <IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => sync.undo()} />}
           </ToolGroup>
-        </div>
-      ) : (
-      <div className="workers-head">
-        <span className="ideas-title" onClick={(e) => e.stopPropagation()}>
-          Agents ({ideas.length}){pending > 0 && <span className="pill p-blocked"> {pending} to approve</span>}
-          {pendingLinks > 0 && (
-            <span className="pill p-blocked" title="Collab link proposals waiting for your approval">
-              {" "}{pendingLinks} link{pendingLinks === 1 ? "" : "s"} to approve
-            </span>
-          )}
-          {(hiddenDone > 0 || showDone) && (
-            <button type="button" className="link" aria-pressed={showDone} onClick={() => setShowDone(!showDone)}>
-              {showDone ? "Hide done/dropped" : `Show done/dropped (${hiddenDone})`}
-            </button>
-          )}
-          {props.hubInspector ? (
-            <button type="button" className="link" onClick={() => setOpen(ws.id)}>Edit root or add agent</button>
-          ) : adding ? addForm : (
-            <button type="button" className="link add-idea" onClick={() => setAdding(true)} title="Add a persistent agent under the project. To add one under another agent, click that agent on the map.">
-              + Add agent
-            </button>
-          )}
-          {!props.hubInspector && <button
-            type="button"
-            className={`link edge-activity-trigger ${edgeDrawer.open ? "open" : ""}`}
-            aria-expanded={edgeDrawer.open}
-            title="Inspect passive peer mailbox exchanges across linked agents (dedicated human read cursor)"
-            onClick={() => setEdgeDrawer((prev) => ({ open: !prev.open, edgeKey: prev.open ? null : prev.edgeKey }))}
-          >
-            Edge activity
-            {wsHeld.length > 0 && (
-              <span className="pill p-blocked edge-trigger-badge"> Paused ({wsHeld.length})</span>
-            )}
-            {peerCount && peerCount.unread > 0 ? (
-              <span className="pill p-queued edge-trigger-badge"> {peerCount.unread} unread</span>
-            ) : peerCount && peerCount.total > 0 ? (
-              <span className="edge-trigger-count"> ({peerCount.total})</span>
-            ) : null}
-          </button>}
-        </span>
-        {!props.hubInspector && <span className="links">
-          {ws.workerRouting?.mode==="server" ? (
-            <span className="no-coord">Server dispatch · {ws.workerRouting.state==="active"
-              ? ws.workerRouting.eligibleIdeas.length===1 ? "1 eligible agent" : ws.workerRouting.eligibleIdeas.length+" eligible agents"
-              : ws.workerRouting.state==="no-eligible-idea" ? "No eligible agents" : ws.workerRouting.state}</span>
-          ) : <span className="no-coord">Worker dispatch unavailable</span>}
-        </span>}
-      </div>
-      )}
-      <Ctx.Provider
-        value={{
-          props,
-          nodes,
-          names,
-          open,
-          toggleNode: (id) => setOpen((current) => current === id ? null : id),
-          selectNode: (id) => setOpen(id),
-          openEdgeActivity,
-          continuingHeldId,
-          continueHeld,
-          run,
-        }}
-      >
-        {edgeDrawer.open && (
-          <EdgeActivity
-            ws={ws}
-            initialEdgeKey={edgeDrawer.edgeKey}
-            allAgents={props.allAgents}
-            now={props.now}
-            refreshKey={peerRefreshKey}
-            flash={flash}
-            onClose={() => setEdgeDrawer({ open: false, edgeKey: null })}
-          />
         )}
-        <div
-          ref={layoutRef}
-          className={`idea-layout ${openNode && !outside ? "with-panel" : ""} inspector-${inspectorMode}`}
-          data-inspector-mode={inspectorMode}
-        >
+        <ToolGroup>
+          <IconButton icon="plus" label={props.hub ? "Edit Main or add an agent" : "New agent"} onClick={() => overview.onAdd?.()} />
+          {column.tools}
+          {!fixed && <IconButton icon={expanded ? "shrink" : "expand"} label={expanded ? "Close full view" : "Full view"} onClick={() => overview.onExpandedChange(!expanded)} />}
+        </ToolGroup>
+      </div>
+      <Ctx.Provider value={{ overview, nodes, names, open, selectNode: (id) => props.onSelectNode?.(id) }}>
+        <div ref={layoutRef} className="idea-layout">
           <CanvasCtx.Provider value={canvasActions}>
           <div
             ref={canvasRef}
             className={["idea-canvas", editable && "is-free", settledFor !== ws.id && "is-loading", drag && "is-moving"].filter(Boolean).join(" ")}
-            style={{ minHeight: expanded || column ? 0 : height }}
+            style={{ minHeight: 0 }}
             tabIndex={-1}
             onKeyDown={onCanvasKeyDown}
             onDoubleClick={(e) => {
@@ -1475,7 +926,7 @@ export function IdeaMap(props: IdeaMapProps) {
             <ReactFlow
               nodes={flowNodes}
               onNodesChange={onNodesChange}
-              onNodeDragStart={(e, node, grabbed) => {
+              onNodeDragStart={(e, _, grabbed) => {
                 const cards = movingWith(grabbed.map((n) => n.id), e.altKey);
                 dragStart.current = new Map([...cards].flatMap((id) => {
                   const at = cardRect(id);
@@ -1511,7 +962,6 @@ export function IdeaMap(props: IdeaMapProps) {
               edges={edges}
               nodeTypes={NODE_TYPES}
               edgeTypes={EDGE_TYPES}
-              onPaneClick={() => setOpen(null)}
               defaultViewport={defaultViewport}
               onInit={(rf) => {
                 flow.current = rf;
@@ -1523,23 +973,17 @@ export function IdeaMap(props: IdeaMapProps) {
               onMoveStart={(event, viewport) => {
                 if (event) moveStartViewportRef.current = viewport;
                 // One step of a scroll reports a start and no move.
-                if (overview && event?.type === "wheel") holdCamera();
+                if (event?.type === "wheel") holdCamera();
               }}
               onMove={(event, viewport) => {
                 if (!event || !moveStartViewportRef.current) return;
-                if (viewportMoved(moveStartViewportRef.current, viewport)) {
-                  userMovedRef.current = true;
-                  overviewFitRef.current = false;
-                }
+                if (viewportMoved(moveStartViewportRef.current, viewport)) holdCamera();
               }}
               onMoveEnd={(event, viewport) => {
                 const start = moveStartViewportRef.current;
                 moveStartViewportRef.current = null;
                 if (!event) return;
-                if (viewportMoved(start, viewport)) {
-                  userMovedRef.current = true;
-                  overviewFitRef.current = false;
-                }
+                if (viewportMoved(start, viewport)) holdCamera();
               }}
               nodesFocusable={false}
               edgesFocusable={false}
@@ -1555,44 +999,17 @@ export function IdeaMap(props: IdeaMapProps) {
               nodeClickDistance={CLICK_SLACK}
               zoomOnDoubleClick={!editable}
               zoomOnScroll={false}
-              panOnScroll={expanded || Boolean(column)}
-              preventScrolling={expanded || Boolean(column)}
+              panOnScroll
+              preventScrolling
               minZoom={minZoom}
             >
-              {editable && !overview && <Background gap={24} size={1.5} color="var(--map-border)" />}
-              {editable && !overview && (
-                <Panel position="top-left" className="canvas-tools">
-                  <button type="button" onClick={addNote} title="Or double-click empty space">+ Note</button>
-                  <button type="button" aria-pressed={expanded} onClick={() => showExpanded(!expanded)}>{expanded ? "Close full view" : "Full view"}</button>
-                  {/* These two come and go, so they sit last and never shift another button under the pointer. */}
-                  {free && <button type="button" onClick={tidyUp} title="Put the agents back in a tree. Notes and connections stay.">Tidy up</button>}
-                  {canUndo && <button type="button" onClick={() => sync.undo()} title="Undo the last map change (⌘Z)">Undo</button>}
-                </Panel>
+              {(expanded || fixed || !fits) && (
+                <Controls showInteractive={false} fitViewOptions={fitOptions} onZoomIn={holdCamera} onZoomOut={holdCamera} onFitView={refit} />
               )}
-              {(!overview || expanded || fixed || !fits) && <Controls
-                showInteractive={false}
-                fitViewOptions={fitOptions}
-                onZoomIn={() => {
-                  userMovedRef.current = true;
-                  overviewFitRef.current = false;
-                }}
-                onZoomOut={() => {
-                  userMovedRef.current = true;
-                  overviewFitRef.current = false;
-                }}
-                onFitView={() => {
-                  userMovedRef.current = false;
-                  overviewFitRef.current = true;
-                }}
-              />}
             </ReactFlow>
             {(compact || fixed) && doneToggle && <div className="ov-map-done">{doneToggle}</div>}
           </div>
           </CanvasCtx.Provider>
-          {openNode && inspectorMode === "overlay" && (
-            <div className="idea-overlay-scrim" aria-hidden="true" onClick={() => setOpen(null)} />
-          )}
-          {!outside ? inspector : overview.inspectorHost && createPortal(inspector, overview.inspectorHost)}
         </div>
       </Ctx.Provider>
     </div>
@@ -1606,41 +1023,17 @@ export function chatOf(ideaId: string | null, ws: WorkstreamView, agents: AgentV
     : ideaAgent({ id: ideaId, name: "", idea: { id: ideaId } as IdeaView, parentId: ws.id }, ws, agents);
 }
 
-/** The inspector on its own, for a page that does not show it beside the map. */
-export function IdeaInspector({ nodeId, links, ...props }: Omit<IdeaMapProps, "overview" | "hubInspector" | "selectedNodeId" | "onSelectNode"> & {
-  nodeId: string;
-  /** Shows the links with other agents: where a linked agent opens, and the messages along a link. */
-  links?: { onNode: (id: string) => void; onEdge: (edgeKey: string | null) => void };
-}) {
-  const nodes = mapNodes(props.ws, props.ideas);
-  const node = nodes.find((n) => n.id === nodeId);
+/** Details and actions of one Idea, or of Main. */
+export function IdeaInspector({ nodeId, links, ...props }: InspectorContext["props"] & { nodeId: string; links?: InspectorContext["links"] }) {
+  const node = mapNodes(props.ws, props.ideas).find((n) => n.id === nodeId);
   if (!node) return null;
   const run = (work: Promise<unknown>, ok: string) =>
     work.then(() => props.flash(ok), (err: unknown) => props.flash(err instanceof Error ? err.message : String(err), true));
-  const ignore = () => {};
-  return (
-    <Ctx.Provider value={{
-      props: { ...props, overview: { cards: new Map(), inspectorHost: null, expanded: false, onExpandedChange: ignore, links: links !== undefined } },
-      nodes, names: false, open: nodeId, toggleNode: ignore,
-      selectNode: (id) => id !== null && links?.onNode(id), openEdgeActivity: (key) => links?.onEdge(key ?? null), continuingHeldId: null, continueHeld: ignore, run,
-    }}>
-      <IdeaPanel key={nodeId} node={node} inspectorMode="docked" panelRef={{ current: null }} onClose={ignore} />
-    </Ctx.Provider>
-  );
+  return <InspectorCtx.Provider value={{ props, links, run }}><IdeaPanel key={nodeId} node={node} /></InspectorCtx.Provider>;
 }
 
-function IdeaPanel({
-  node,
-  inspectorMode,
-  panelRef,
-  onClose,
-}: {
-  node: MapNode;
-  inspectorMode: InspectorMode;
-  panelRef: RefObject<HTMLDivElement | null>;
-  onClose: () => void;
-}) {
-  const { props, run } = useContext(Ctx)!;
+function IdeaPanel({ node }: { node: MapNode }) {
+  const { props, links, run } = useContext(InspectorCtx)!;
   const { allAgents, now, renderOpen, workstreams, ws } = props;
   const idea = node.idea;
   const agent = ideaAgent(node, ws, allAgents);
@@ -1684,25 +1077,10 @@ function IdeaPanel({
       cancelled = true;
     };
   }, [agent?.id, agent?.queued]);
-  const statusChip = idea ? (idea.pending ? "Pending" : idea.status) : "Project";
-  const statusChipClass = idea ? (idea.pending ? "s-pending" : `s-${idea.status}`) : "s-root";
-
   return (
-    <div
-      ref={panelRef}
-      className={`panel idea-panel mode-${inspectorMode}`}
-      role="region"
-      aria-label={`Inspector for ${node.name}`}
-      onClick={(e) => e.stopPropagation()}
-    >
+    <div className="panel idea-panel" role="region" aria-label={`Inspector for ${node.name}`}>
       <div className="idea-section idea-panel-head">
-        <div className="idea-panel-title-wrap">
-          <span className={`idea-status-chip ${statusChipClass}`}>{statusChip}</span>
-          <strong className="idea-panel-title">{node.name}</strong>
-        </div>
-        <button type="button" className="idea-close" onClick={onClose}>
-          {inspectorMode === "sheet" ? "← Back to map" : "Close"}
-        </button>
+        <strong className="idea-panel-title">{node.name}</strong>
       </div>
       {idea && (idea.proposedBy || idea.pending) && (
         <WhySection idea={idea} detail={detail} allAgents={allAgents} now={now} />
@@ -1789,7 +1167,8 @@ function IdeaPanel({
           <p className="empty small">{
             ws.workerRouting.state === "draining" ? "Worker dispatch is draining. New requests are paused."
             : ws.workerRouting.state === "unavailable" || ws.workerRouting.state === "stopped" ? "Worker dispatch is unavailable for this project."
-            : !idea ? "Connect a Desktop chat to a persistent agent to request workers automatically."
+            : !idea ? (ws.workerRouting.eligibleIdeas.length === 0 ? "Connect a Desktop chat to a persistent agent to request workers automatically."
+              : ws.workerRouting.eligibleIdeas.length === 1 ? "1 agent can request workers." : `${ws.workerRouting.eligibleIdeas.length} agents can request workers.`)
             : idea.pending || idea.status === "done" || idea.status === "dropped" ? "Worker requests require an open or active agent with no pending decision."
             : !agent || !ws.threadIds.includes(agent.id) ? "Connect a Desktop chat to this agent to enable worker requests."
             : ws.workerRouting.eligibleIdeas.some(o => o.idea === idea.id && o.agent === agent.id)
@@ -1874,17 +1253,7 @@ function IdeaPanel({
           <MainPicker ws={ws} agents={allAgents} workstreams={workstreams} run={run} />
         )}
       </div>
-      {idea && (!props.overview || props.overview.links) && <CollabLinksSection idea={idea} />}
-      {!props.overview && <div className="idea-section">
-        <TodoMemo
-          ws={ws}
-          ideas={props.ideas}
-          focusOwnerId={idea ? idea.id : null}
-          externalRevision={props.todoRevision ?? null}
-          compact
-          flash={props.flash}
-        />
-      </div>}
+      {idea && links && <CollabLinksSection idea={idea} links={links} />}
       <div className="idea-section findings-section">
         <span className="idea-section-label">Findings</span>
         {findings === null ? (
@@ -1922,7 +1291,7 @@ const PENDING_TITLE: Record<string, string> = {
 
 /** The submitted reason and plan for a proposal, with Accept / Reject while it waits. */
 function WhySection({ idea, detail, allAgents, now }: { idea: IdeaView; detail: IdeaDetail | null; allAgents: AgentView[]; now: number }) {
-  const { run } = useContext(Ctx)!;
+  const { run } = useContext(InspectorCtx)!;
   const reason = idea.pending && idea.pending !== "new" ? idea.pendingReason : idea.rationale;
   const who = idea.proposedBy ? byName(idea.proposedBy, allAgents) : null;
   return (
@@ -1975,8 +1344,8 @@ function canonicalEdgeKeyClient(a: string, b: string): string {
 }
 
 /** Same-workstream undirected collab links for one idea, with user approval/revocation controls. */
-function CollabLinksSection({ idea }: { idea: IdeaView }) {
-  const { props, selectNode, openEdgeActivity, run } = useContext(Ctx)!;
+function CollabLinksSection({ idea, links }: { idea: IdeaView; links: NonNullable<InspectorContext["links"]> }) {
+  const { props, run } = useContext(InspectorCtx)!;
   const { ws, ideas, allAgents, now } = props;
   const wsLinks = (props.ideaLinks ?? []).filter((l) => l.workstreamId === ws.id);
   const myLinks = wsLinks.filter((l) => l.ideaAId === idea.id || l.ideaBId === idea.id);
@@ -1994,7 +1363,7 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
         <button
           type="button"
           className="link"
-          onClick={() => openEdgeActivity(parentEdgeKey)}
+          onClick={() => links.onEdge(parentEdgeKey)}
         >
           Messages with the one above
         </button>
@@ -2020,7 +1389,7 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
                     type="button"
                     className="link collab-peer-btn"
                     title={`Inspect "${peerName}"`}
-                    onClick={() => selectNode(peerId)}
+                    onClick={() => links.onNode(peerId)}
                   >
                     {peerName}
                   </button>
@@ -2034,7 +1403,7 @@ function CollabLinksSection({ idea }: { idea: IdeaView }) {
                   <button
                     type="button"
                     className="link"
-                    onClick={() => openEdgeActivity(canonicalEdgeKeyClient(link.ideaAId, link.ideaBId))}
+                    onClick={() => links.onEdge(canonicalEdgeKeyClient(link.ideaAId, link.ideaBId))}
                   >
                     Activity
                   </button>

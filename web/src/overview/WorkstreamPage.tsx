@@ -348,11 +348,9 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         ideas={drawn}
         // Activity stands for the whole workstream, so no card is open and every card leads somewhere.
         selectedNodeId={activity ? null : idea?.id ?? ws.id}
-        // A click beside the cards, or on the open one, leaves you where you are.
-        onSelectNode={(id) => id !== null && go(id)}
+        onSelectNode={(id) => go(id)}
         overview={{
           cards,
-          inspectorHost: null,
           expanded: alone,
           // Escape reaches this map even while something else covers it.
           onExpandedChange: (full) => (full || onResearch || (connected && (reading || covered)) ? undefined : toTalk()),

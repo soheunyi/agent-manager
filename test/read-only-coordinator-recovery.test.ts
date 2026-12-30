@@ -9,7 +9,7 @@ import { SETTLE_MS, workerChanges } from "../server/health.ts";
 import { applyRegistry, Registry } from "../server/registry.ts";
 import { finalizeKeys } from "../server/snapshot.ts";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
-import { IdeaMap } from "../web/src/IdeaMap.tsx";
+import { IdeaInspector, IdeaMap } from "../web/src/IdeaMap.tsx";
 import { herdrView, view } from "./helpers.ts";
 
 const now = 1_800_000_000_000;
@@ -45,10 +45,16 @@ it("hides Start coordinator on the card when a live pane has been projected as s
   const { ws, agents, coordinator } = world();
   expect(coordinator).toMatchObject({ status: "stopped", location: { kind: "herdr", paneId: coordinatorPane } });
   expect(coordinator.stopped).toBeUndefined();
-  const card = renderToStaticMarkup(createElement(IdeaMap, {
+  const props = {
     ws, members: agents, allAgents: agents, workstreams: [ws], ideas: [], rootFinding: null,
     now, flash: () => {}, renderOpen: () => null,
-  }));
+  };
+  // The map, and the details of Main.
+  const card = renderToStaticMarkup(createElement(IdeaMap, {
+    ...props, overview: { cards: new Map(), expanded: false, onExpandedChange: () => {}, column: { title: ws.name, tools: null, fixed: true } },
+  })) + renderToStaticMarkup(createElement(IdeaInspector, { ...props, nodeId: ws.id }));
+  expect(card).toContain("Agent Manager");
+  expect(card).toContain("Main (the root&#x27;s agent)");
   expect(card).not.toMatch(/<button[^>]*>Start coordinator<\/button>/);
   expect(card).not.toContain("is read-only");
   expect(card).not.toContain("Rotate coordinator");

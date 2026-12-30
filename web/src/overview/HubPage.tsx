@@ -166,11 +166,10 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
         renderOpen={() => null}
         flash={flash}
         selectedNodeId={idea?.id ?? stream.id}
-        onSelectNode={(id) => id !== null && go(id)}
-        hubInspector={() => null}
+        onSelectNode={(id) => go(id)}
+        hub
         overview={{
           cards,
-          inspectorHost: null,
           expanded: view === "map",
           onExpandedChange: (full) => setView(full ? "map" : "split"),
           onAdd: () => go(stream.id, "details"),
