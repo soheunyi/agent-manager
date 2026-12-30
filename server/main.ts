@@ -122,6 +122,7 @@ import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdmin
 import { refreshHubAlerts, hubRuntime } from "./hubAlerts.ts";
 import { NotificationDispatcher } from "./notificationDispatcher.ts";
 import { handleNotificationRoute } from "./notificationRoutes.ts";
+import { RefreshQueue, waitWithTimeout } from "./refreshQueue.ts";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.AM_PORT ?? 7777);
@@ -130,6 +131,7 @@ const MAX_AGE_MS = Number(process.env.AM_MAX_AGE_HOURS ?? 24) * 3600 * 1000;
 const HERDR_SOCKET = process.env.AM_HERDR_SOCKET ?? DEFAULT_SOCKET;
 const POLL_MS = 5000;
 const DEBOUNCE_MS = 250;
+const SHUTDOWN_TIMEOUT_MS = 3000;
 const MAX_BODY_BYTES = 100_000;
 const MAX_PROMPT_CHARS = 20_000;
 
@@ -269,6 +271,17 @@ const notificationDispatcher = new NotificationDispatcher({
   uiBaseUrl: `http://${HOST}:${PORT}`,
 });
 
+const refreshQueue = new RefreshQueue(runRefresh, {
+  debounceMs: DEBOUNCE_MS,
+  onError: (err) => console.error("refresh failed:", err),
+});
+function refresh(): Promise<void> {
+  return refreshQueue.runNow();
+}
+function scheduleRefresh(): void {
+  refreshQueue.schedule();
+}
+
 const dispatchRuntime = createDispatchRuntime({
   beforePrompt: a => lifecycle.beforePrompt(a, Date.now()),
   onAssignment: (a, ws, idea, now) => {
@@ -306,7 +319,7 @@ const dispatchRuntime = createDispatchRuntime({
   now: () => Date.now(),
 });
 
-async function refresh(): Promise<void> {
+async function runRefresh(): Promise<void> {
   const poll = workerMetrics.beginPoll();
   const usagePoll = tokenUsage?.beginPoll();
   const now = Date.now();
@@ -552,15 +565,6 @@ async function alertMain(s: Snapshot, ws: WorkstreamView, text: string): Promise
     return;
   }
   await managerMessage(actionContext(), main, text).catch((err) => console.error("alert failed:", err));
-}
-
-let pending: NodeJS.Timeout | null = null;
-function scheduleRefresh(): void {
-  if (pending) return;
-  pending = setTimeout(() => {
-    pending = null;
-    refresh().catch((err) => console.error("refresh failed:", err));
-  }, DEBOUNCE_MS);
 }
 
 /** Agent id -> effective parent id (declared or native) in the current snapshot. */
@@ -1376,9 +1380,9 @@ const usageTimer = tokenUsage && setInterval(() => {
 }, 4000);
 notificationDispatcher.start();
 hub?.watcher?.start();
-setInterval(scheduleRefresh, POLL_MS);
+const pollTimer = setInterval(scheduleRefresh, POLL_MS);
 // Keep SSE connections open through idle proxies and browsers.
-setInterval(() => {
+const pingTimer = setInterval(() => {
   for (const res of clients) res.write(": ping\n\n");
 }, 25_000);
 
@@ -1421,21 +1425,39 @@ if (phoneServer) {
   console.error("phone projection listener disabled:", phoneConfig.configError);
 }
 
+let shuttingDown: Promise<void> | null = null;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
-    watcher.stop();
-    remoteMonitor.stop();
-    transcriptIndexer.stop();
-    if (usageTimer) clearInterval(usageTimer);
-    if (relayMaintenance) clearInterval(relayMaintenance);
-    pairedWorkstreams?.close();
-    hubControl?.stop();
-    void phoneServer?.close();
-    hub?.watcher?.stop();
-    notificationDispatcher.stop();
-    agyWakeBroker.close();
-    server.close();
-    registry.close();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = (async () => {
+      try {
+        clearInterval(pollTimer);
+        clearInterval(pingTimer);
+        const drainRefresh = refreshQueue.stop();
+        watcher.stop();
+        remoteMonitor.stop();
+        transcriptIndexer.stop();
+        if (usageTimer) clearInterval(usageTimer);
+        if (relayMaintenance) clearInterval(relayMaintenance);
+        hub?.watcher?.stop();
+        notificationDispatcher.stop();
+        agyWakeBroker.close();
+        for (const res of clients) res.end();
+        clients.clear();
+        const closeHttp = server.listening
+          ? new Promise<void>((resolve) => server.close(() => resolve()))
+          : Promise.resolve();
+        server.closeIdleConnections?.();
+        const closePhone = phoneServer?.isListening
+          ? phoneServer.close().catch(() => undefined)
+          : Promise.resolve();
+        await waitWithTimeout(Promise.allSettled([drainRefresh, closeHttp, closePhone]), SHUTDOWN_TIMEOUT_MS);
+        try { pairedWorkstreams?.close(); } catch { /* best effort on shutdown */ }
+        try { hubControl?.stop(); } catch { /* best effort on shutdown */ }
+        try { registry.close(); } catch { /* best effort on shutdown */ }
+      } finally {
+        process.exit(0);
+      }
+    })();
   });
 }
