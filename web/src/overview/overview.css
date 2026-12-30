@@ -576,7 +576,6 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-inspector .idea-panel :is(.idea-section, .editor) { margin: 0; padding: 14px 20px 16px; border: 0; border-top: 1px solid var(--ov-line); background: none; }
 .ov-inspector .idea-panel > .idea-panel-head { padding-top: 0; border-top: 0; }
 .ov-inspector .idea-panel-title { font-size: 17px; line-height: 23px; letter-spacing: -0.05px; }
-.ov-inspector :is(.idea-close, .idea-panel-head .idea-status-chip) { display: none; }
 .ov-inspector .findings-section { order: 1; }
 .ov-inspector .agent-section { order: 2; }
 .ov-inspector .editor { order: 3; }
