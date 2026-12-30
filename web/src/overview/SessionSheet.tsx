@@ -25,7 +25,7 @@ export function SessionSheet({ agent, world, machine, projects, flash, onClose }
   return (
     <Sheet title={agent.title || "Untitled chat"} onClose={onClose}>
       <div className="ov-session">
-        <p className="ov-quiet">{[activityMetadata(agent, machine), pane && `pane ${pane}`, agent.ideaLabel].filter(Boolean).join(" · ")}</p>
+        <p className="ov-quiet">{[activityMetadata(agent, machine?.trim() || "This computer"), pane && `pane ${pane}`, agent.ideaLabel].filter(Boolean).join(" · ")}</p>
         {agent.herdr ? <Conversation agent={agent} /> : agent.stopped && <AppNote agent={agent} />}
         {projects && world.places.of(agent).kind === "unlinked" && !agent.dispatch && <AddToProject agent={agent} projects={projects} flash={flash} />}
         <TaskEditor agent={agent} onClose={onClose} flash={flash} />
