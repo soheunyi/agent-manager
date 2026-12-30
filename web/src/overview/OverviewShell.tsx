@@ -190,6 +190,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   if (!snapshot) return plain(<p className="ov-quiet ov-loading">{lost ? "Waiting for the server." : "Connecting…"}</p>);
   const onDraft = (place: string, text: Change<string>) => setDrafts((prev) => ({ ...prev, [place]: typeof text === "string" ? text : text(prev[place] ?? "") }));
   const onMentions = (place: string, change: (now: readonly Mention[]) => readonly Mention[]) => setMentions((prev) => ({ ...prev, [place]: change(prev[place] ?? []) }));
+  const signIns = authLines(snapshot.usage).map((l) => l.text);
   const common = { frame, rail, banner, snapshot, world, flash, onPlace };
   const page = () => {
     if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
@@ -202,14 +203,14 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
           <h1>Start a project</h1>
           <p>A project holds one research question: its persistent agents, the workers that help them and what they find.</p>
           {create && <NameForm label="Project name" action="Create" onSave={create} onClose={() => {}} />}
-          <NeedDock needs={elsewhere} notices={[]} act={openOnly(flash)} inIdea={false} room={3} />
+          <NeedDock needs={elsewhere} notices={signIns} act={openOnly(flash)} inIdea={false} room={3} />
         </div>,
       );
     }
     const props = {
       frame, rail: railWith, world, banner, flash, talkFirst,
       onTalkFirst: () => setTalkFirst(false),
-      notices: authLines(snapshot.usage).map((l) => l.text),
+      notices: signIns,
       tabs: {
         rows,
         currentId: current.id,

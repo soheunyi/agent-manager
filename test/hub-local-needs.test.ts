@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { placeIndex } from "../shared/places.ts";
-import type { AgentView } from "../shared/types.ts";
+import type { AgentView, Snapshot } from "../shared/types.ts";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
 import { localNeeds, type World } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
@@ -69,7 +69,16 @@ describe("stopped workers of this computer, with a mounted hub", () => {
     expect(html).toContain("Start a project");
     expect(html).toContain("Lost work");
     expect(html).toContain("Go to pane");
-    expect(page([], "workstreams", { hubMailWorkstreams: [] })).not.toContain("ov-dock");
+    expect(page([], "workstreams", { hubMailWorkstreams: [], usage: [] })).not.toContain("ov-dock");
+  });
+
+  it("asks for a new sign-in also where there is no project yet", () => {
+    const usage = [{ provider: "claude", authError: "expired" }] as unknown as Snapshot["usage"];
+    for (const change of [{ hubMailWorkstreams: [] }, { workstreams: [], ideas: [] }]) {
+      const html = page([], "workstreams", { ...change, usage });
+      expect(html).toContain("Start a project");
+      expect(html).toContain("Claude needs you to sign in again");
+    }
   });
 
   it("counts them on every other page", () => {

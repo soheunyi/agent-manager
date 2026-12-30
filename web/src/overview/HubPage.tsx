@@ -5,7 +5,7 @@ import type { HubMapView, MapEdit } from "../../../shared/hubMap.ts";
 import type { IdeaView, Snapshot } from "../../../shared/types.ts";
 import { continueHeldPeerRow, loadHubMap } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
-import { Inspector } from "../HubMap.tsx";
+import { Inspector } from "../HubInspector.tsx";
 import { confirmReject, IdeaMap, type OverviewCard } from "../IdeaMap.tsx";
 import { LogItem } from "./Activity.tsx";
 import { decisionRows, logDays, lookRow, type LogRow } from "./activityLog.ts";
@@ -143,6 +143,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       }),
     review: ({ held: row }) => setHeldId(row.id),
   };
+  const unread = snapshot.peerEdgeCounts?.[stream.id]?.unread ?? 0;
   const reviewed = held.find((h) => h.id === heldId);
 
   const rename = async (next: string) => {
@@ -243,7 +244,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
         <ToolGroup>
           <MenuButton icon="more" label="More" groups={[
             [
-              { label: "Messages between agents", onSelect: () => setMessages(true) },
+              { label: "Messages between agents", note: unread ? `${unread} unread` : undefined, onSelect: () => setMessages(true) },
               { label: "Read the hub again", onSelect: () => void load() },
             ],
           ]} />

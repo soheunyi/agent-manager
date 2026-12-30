@@ -162,7 +162,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
           </div>
         </div>
       </main>
-      {openedAgent && <SessionSheet key={openedAgent.key} agent={openedAgent} world={world} projects={snapshot.hubMailWorkstreams ? null : world.workstreams} flash={flash} onClose={() => setOpened(null)} />}
+      {openedAgent && <SessionSheet key={openedAgent.key} agent={openedAgent} world={world} machine={snapshot.localMachine} projects={snapshot.hubMailWorkstreams ? null : world.workstreams} flash={flash} onClose={() => setOpened(null)} />}
     </FrameView>
   );
 }

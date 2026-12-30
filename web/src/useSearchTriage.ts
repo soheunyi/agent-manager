@@ -1,5 +1,4 @@
-// M2a Full-message Search, On-demand History & Three-State Attention Triage panel.
-// Renders all transcript text as plain text (never HTML). Bulk Mark-as-read submits displayed
+// The state of Search & Triage: full-message search, history on demand and what waits to be read. Marking as read submits displayed
 // (sessionId, displayedHighWaterSeq) pairs so newer replies arriving mid-click are never erased.
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -20,10 +19,8 @@ import {
   type TriageScope,
 } from "../../shared/triage.ts";
 import { resolveSessionDot, type DotStatus, type ResolvedDot } from "../../shared/statusDot.ts";
-import { StatusDot } from "./StatusDot.tsx";
 import { markTriageRead, readTranscriptHistory, readTriage, searchTranscripts } from "./api.ts";
 import { openTranscriptMatch, type MatchSelection } from "./transcriptMatch.ts";
-import { ago } from "./format.ts";
 import { createLatestOnly, nextFetchDelay, TRIAGE_REFETCH_MIN_MS } from "./latestOnly.ts";
 
 interface Selection {
@@ -34,7 +31,7 @@ interface Selection {
 const TRIAGE_RETRY_MAX_MS = 30_000;
 const TRIAGE_RETRY_MIN_WAIT_MS = 1_000;
 
-export interface SearchTriageViewProps {
+export interface SearchTriageProps {
   workstreams: WorkstreamView[];
   ideas: IdeaView[];
   agents: AgentView[];
@@ -44,8 +41,8 @@ export interface SearchTriageViewProps {
   flash: (msg: string, bad?: boolean) => void;
 }
 
-/** What the search page shows and does, shared by both layouts. */
-export function useSearchTriage({ workstreams, agents, triage: liveTriage, streamEpoch = 0, now, flash }: SearchTriageViewProps) {
+/** What the search page shows and does. */
+export function useSearchTriage({ workstreams, agents, triage: liveTriage, streamEpoch = 0, now, flash }: SearchTriageProps) {
   const [query, setQuery] = useState("");
   const [wsFilter, setWsFilter] = useState("all");
   // Idea chats (Main and idea threads) by default; the switch widens list, totals and search to every session.
@@ -334,263 +331,4 @@ export function useSearchTriage({ workstreams, agents, triage: liveTriage, strea
     marking, triage, agentByKey, dotBySessionId, attentionSessions, greenSessions, greenMarkItems, metadataOnlyAgents,
     startSearch, handleMarkAllRead, handleMarkSessionRead,
   };
-}
-
-export function SearchTriageView(props: SearchTriageViewProps) {
-  const { workstreams, now } = props;
-  const {
-    query, setQuery, wsFilter, setWsFilter, scope, setScope, request, hits, selection, setSelection, current, history,
-    marking, triage, agentByKey, dotBySessionId, attentionSessions, greenSessions, greenMarkItems, metadataOnlyAgents,
-    startSearch, handleMarkAllRead, handleMarkSessionRead,
-  } = useSearchTriage(props);
-  const activeSessionId = selection?.sessionId;
-  const matchRef = useRef<HTMLLIElement>(null);
-  const agentTitleByKey = useMemo(() => new Map(props.agents.map((a) => [a.key, a.title])), [props.agents]);
-  useEffect(() => {
-    if (current?.seq != null) matchRef.current?.scrollIntoView({ block: "nearest" });
-  }, [current]);
-
-  const blockedCount = attentionSessions.filter((s) => dotBySessionId.get(s.sessionId)?.status === "blocked").length;
-
-  return (
-    <section className="search-triage-view" aria-label="Transcript search and attention triage">
-      <div className="triage-toolbar">
-        <div className="triage-summary">
-          {blockedCount > 0 && <span className="atlas-badge badge-warn">⚠ {blockedCount} needs input</span>}
-          <span className="atlas-badge badge-info">{greenSessions.length} finished</span>
-          {triage?.indexing && <span className="atlas-badge badge-info">indexing…</span>}
-          {triage?.lastIndexedAt && (
-            <span className="triage-freshness">Indexed {ago(triage.lastIndexedAt, now)}</span>
-          )}
-        </div>
-        <button
-          type="button"
-          className="triage-mark-btn"
-          disabled={marking || greenMarkItems.length === 0}
-          onClick={() => void handleMarkAllRead()}
-        >
-          Mark all read ({greenMarkItems.length})
-        </button>
-      </div>
-
-      <form className="search-bar" onSubmit={(e) => {
-        e.preventDefault();
-        startSearch(query, scope, wsFilter);
-      }}>
-        <input
-          type="search"
-          className="search-input"
-          value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
-            if (request) startSearch("", scope, wsFilter);
-          }}
-          placeholder="Search transcripts (EN / 한국어)…"
-          aria-label="Search transcripts"
-        />
-        <select
-          className="search-ws-select"
-          value={wsFilter}
-          onChange={(e) => {
-            setWsFilter(e.target.value);
-            if (request) startSearch(request.query, scope, e.target.value);
-          }}
-          aria-label="Filter by project"
-        >
-          <option value="all">All projects</option>
-          {workstreams.map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.name}
-            </option>
-          ))}
-        </select>
-        <label className="search-scope-toggle">
-          <input
-            type="checkbox"
-            checked={scope === "all"}
-            onChange={(e) => {
-              const next = e.target.checked ? "all" : "ideas";
-              setScope(next);
-              if (request) startSearch(request.query, next, wsFilter);
-            }}
-          />
-          All sessions
-        </label>
-        <button type="submit" className="search-submit-btn" disabled={!!request && !hits}>
-          {request && !hits ? "Searching…" : "Search"}
-        </button>
-      </form>
-
-      <div className="search-triage-grid">
-        <div className="search-results-col">
-          {request && !hits ? (
-            <p className="triage-empty" role="status">Searching…</p>
-          ) : request && hits ? (
-            <>
-              <h2 className="triage-section-heading">
-                Search results for “{request.query}” ({hits.length})
-              </h2>
-              {hits.length === 0 ? (
-                <p className="triage-empty">No matching messages found.</p>
-              ) : (
-                <ul className="search-hit-list">
-                  {hits.map((hit) => (
-                    <li key={`${hit.sessionId}:${hit.seq}`} className="search-hit-item">
-                      <button
-                        type="button"
-                        className={`search-hit-btn ${selection?.match?.hit === hit ? "active" : ""}`}
-                        aria-current={selection?.match?.hit === hit || undefined}
-                        onClick={() => setSelection({ sessionId: hit.sessionId, match: { ...request, hit } })}
-                      >
-                        <div className="search-hit-meta">
-                          <strong>{hit.agentTitle ?? hit.sessionId}</strong>
-                          <span className="atlas-badge badge-info">{hit.provider}</span>
-                          <span>{hit.role}</span>
-                          <span>{ago(hit.at, now)}</span>
-                        </div>
-                        <p className="search-hit-snippet">{hit.snippet}</p>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          ) : (
-            <>
-              <h2 className="triage-section-heading">
-                {scope === "ideas" ? "Main and persistent agents" : "Indexed sessions"} ({attentionSessions.length})
-              </h2>
-              {attentionSessions.length === 0 ? (
-                <p className="triage-empty">
-                  {scope === "ideas"
-                    ? "No indexed chats of Main or persistent agents yet. Turn on All sessions to see every transcript."
-                    : "No indexed Codex or Claude transcripts yet."}
-                </p>
-              ) : (
-                <ul className="triage-session-list">
-                  {attentionSessions.map((s) => {
-                    const dot = dotBySessionId.get(s.sessionId) ?? resolveSessionDot(s, agentByKey, triage, workstreams, now);
-                    return (
-                      <li key={s.sessionId} className={`triage-session-item state-${dot.status}`}>
-                        <button
-                          type="button"
-                          className={`triage-session-btn ${activeSessionId === s.sessionId ? "active" : ""}`}
-                          onClick={() => setSelection({ sessionId: s.sessionId })}
-                        >
-                          <span className="triage-session-title">
-                            <StatusDot dot={dot} />
-                            {(s.agentKey && agentTitleByKey.get(s.agentKey)) || s.sessionId}
-                          </span>
-                          <span className="triage-session-badges">
-                            {dot.status === "done" && (
-                              <span
-                                role="button"
-                                tabIndex={0}
-                                className="triage-mark-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleMarkSessionRead(
-                                    s.sessionId,
-                                    s.latestAssistantSeq,
-                                    s.latestAssistantUid,
-                                  );
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === " ") {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    void handleMarkSessionRead(
-                                      s.sessionId,
-                                      s.latestAssistantSeq,
-                                      s.latestAssistantUid,
-                                    );
-                                  }
-                                }}
-                              >
-                                Mark read
-                              </span>
-                            )}
-                            <span className="atlas-badge badge-info">{s.coverage}</span>
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {metadataOnlyAgents.length > 0 && (
-                <div className="triage-coverage-note">
-                  <strong>Metadata-only ({metadataOnlyAgents.length}):</strong>{" "}
-                  {metadataOnlyAgents
-                    .map((a) => `${a.title}${a.lastActivityAt ? ` (${ago(a.lastActivityAt, now)})` : ""}`)
-                    .join(", ")}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="history-col">
-          <div className="history-head">
-            <h2 className="triage-section-heading">
-              {activeSessionId ? `Transcript · ${activeSessionId}` : "Select a session or search hit"}
-            </h2>
-            {selection?.match && history && (
-              <button type="button" className="triage-mark-btn"
-                onClick={() => setSelection({ sessionId: selection.sessionId })}>
-                Latest messages
-              </button>
-            )}
-            {!selection?.match && history && dotBySessionId.get(history.sessionId)?.status === "done" && (
-              <button
-                type="button"
-                className="triage-mark-btn"
-                disabled={marking}
-                onClick={() =>
-                  void handleMarkSessionRead(
-                    history.sessionId,
-                    history.latestAssistantSeq,
-                    history.latestAssistantUid,
-                  )
-                }
-              >
-                Mark read
-              </button>
-            )}
-          </div>
-          {selection && !current ? (
-            <p className="triage-empty">Loading transcript history…</p>
-          ) : current && !history ? (
-            <p className="triage-empty" role="status">
-              {selection?.match ? "This match is unavailable. Search again to refresh the results." : "Transcript unavailable."}
-            </p>
-          ) : !history ? (
-            <p className="triage-empty">Transcript bodies load on demand and stay out of live SSE snapshots.</p>
-          ) : history.messages.length === 0 ? (
-            <p className="triage-empty">No indexed messages for this session ({history.coverage}).</p>
-          ) : (
-            <ol className="history-list">
-              {history.messages.map((m) => {
-                const isMatch = m.seq === current?.seq;
-                const isUnread = m.role === "assistant" && m.seq > history.humanSeenSeq;
-                return (
-                  <li key={m.seq} ref={isMatch ? matchRef : undefined} aria-current={isMatch || undefined}
-                      className={`history-msg role-${m.role} ${isUnread ? "is-unread" : ""}`}>
-                    <div className="history-msg-meta">
-                      {isMatch && <span className="atlas-badge badge-info">Match</span>}
-                      <strong>{m.role}</strong>
-                      <span>#{m.seq}</span>
-                      <span>{ago(m.at, now)}</span>
-                      {isUnread && <span className="atlas-badge badge-urgent">● unread</span>}
-                    </div>
-                    <p className="history-msg-body">{m.body}</p>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </div>
-      </div>
-    </section>
-  );
 }
