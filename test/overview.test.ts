@@ -386,7 +386,7 @@ describe("page", () => {
     const next = { ...snapshot, ...change };
     return renderToStaticMarkup(createElement(OverviewShell, {
       snapshot: next, places: placeIndex(next.agents, next.workstreams ?? [], next.ideas ?? []), now: NOW, lost: false, section: "workstreams",
-      onSection: () => {}, onPrevious: () => {}, flash: () => {}, renderOpen: () => null, children: null,
+      onSection: () => {}, flash: () => {}, renderOpen: () => null, children: null,
     }));
   };
 

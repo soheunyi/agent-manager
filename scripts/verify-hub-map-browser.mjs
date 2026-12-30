@@ -4,8 +4,8 @@ export async function verifyHubMap(server,cdp,waitFor,assert,setViewport,saveSho
   const calls=[];
   const map={ws,revision:"old",links:[],findings:[],routes:[{node:"a",machine:"hub",pane:"codex-app:sender"}],
     ideas:[{id:"a",parentId:null,workstreamId:ws.id,name:"Data checks",status:"active",pending:null,description:"Review results"}]};
-  await cdp.evalJs("document.querySelector('.hub-mail .idea-close').click()");
-  await waitFor(()=>cdp.evalJs("!document.querySelector('.hub-mail .idea-close')"),"Closed message history");
+  await cdp.evalJs("__ui.escape()");
+  await waitFor(()=>cdp.evalJs("!document.querySelector('.ov-sheet')"),"Closed message history");
   server.showHub({hubMailWorkstreams:[ws],hubCatalogRevision:"catalog"},(req,res,url)=>{
     if(!url.pathname.endsWith("/hub-map"))return false;
     let data="";
@@ -22,14 +22,15 @@ export async function verifyHubMap(server,cdp,waitFor,assert,setViewport,saveSho
     });
     return true;
   });
-  const run=code=>cdp.evalJs(`(()=>{const find=s=>document.querySelector(".hub-mail "+s);${code}})()`);
-  await waitFor(()=>run('return !!find("button[aria-expanded]") && document.querySelector(".atlas-rail-idea-name")?.textContent==="Travel rehearsal"'),"Mounted workspace");
-  assert(await run('return !document.querySelector(".ws-toolbar")'),"Local workspace actions visible");
-  await run('find("button[aria-expanded]").click()');
-  await waitFor(()=>run('return !!find(".idea-node[aria-label^=Data]")'),"Hub map");
-  await run('find(".idea-node[aria-label^=Data]").click()');
+  const run=code=>cdp.evalJs(`(()=>{const find=s=>document.querySelector(".ov-page "+s);${code}})()`);
+  await waitFor(()=>run('return document.querySelector(".ov-stream.is-open strong")?.textContent==="Travel rehearsal"'),"Mounted workspace");
+  await waitFor(()=>run('return [...document.querySelectorAll(".ov-node-name")].some(e=>e.textContent==="Data checks")'),"Hub map");
+  assert(await run('return !find(".ov-composer")'),"Local workspace actions visible");
+  await cdp.evalJs(`__ui.click(".ov-node","Data checks")`);
+  await waitFor(()=>cdp.evalJs(`__ui.all("[role=tab]","Details").length===1`),"Hub agent open");
+  await cdp.evalJs(`__ui.click("[role=tab]","Details")`);
   await waitFor(()=>run('return find(".idea-panel")?.textContent.includes("codex-app:sender")'),"Mounted route");
-  assert(await run('return !find(".coord-open,.no-coord,.add-idea,.edge-activity-trigger")'),"Local action exposed on hub map");
+  assert(await run('return !find(".ov-composer,.coord-open,.no-coord,.edge-activity-trigger")'),"Local action exposed on hub map");
   await run('const f=find("textarea[name=finding]");f.value="Saved on hub";f.form.requestSubmit()');
   await waitFor(()=>run('return find(".idea-panel")?.innerText.includes("Saved on hub")'),"Finding saved");
   assert(calls.length===2&&calls.every(c=>c.token&&c.path==="/api/workstreams/hub-travel/hub-map")&&

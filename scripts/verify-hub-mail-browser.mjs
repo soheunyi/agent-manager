@@ -33,11 +33,16 @@ export async function verifyHubMail(server,cdp,waitFor,assert){
     }
     return true;
   });
-  const run=code=>cdp.evalJs(`(()=>{const root=document.querySelector(".hub-mail");const find=s=>root?.querySelector(s);const send=()=>find(".edge-continue-btn");${code}})()`);
-  await waitFor(()=>run('return !!find("button")'),"Mounted hub messages");
-  await run('find("button").click()');
+  const run=code=>cdp.evalJs(`(()=>{const root=document.querySelector(".ov-sheet");const find=s=>root?.querySelector(s);const send=()=>find(".edge-continue-btn");${code}})()`);
+  await waitFor(()=>cdp.evalJs(`document.querySelector(".ov-stream.is-open")?.textContent.includes("Mounted") ?? false`),"Mounted hub messages");
+  await cdp.evalJs(`__ui.click(".ov-talk button","More")`);
+  await cdp.evalJs(`__ui.click("[role=menuitem]","Messages between agents")`);
   await waitFor(()=>run('return find(".edge-exchange-text")?.textContent==="First hold"'),"Oldest hold");
-  await run(`const select=find(".hub-mail-filters label:last-child select");select.value="second";select.dispatchEvent(new Event("change",{bubbles:true}))`);
+  await cdp.evalJs("__ui.escape()");
+  await waitFor(()=>cdp.evalJs('!document.querySelector(".ov-sheet")'),"Closed the whole history");
+  // The dock leads to one message, which then stands first.
+  const second='[...document.querySelectorAll(".ov-dock li")].filter(e=>e.checkVisibility())[1]';
+  await cdp.evalJs(`[...${second}.querySelectorAll("button")].find(b=>b.textContent==="Read messages").click()`);
   await waitFor(()=>run('return find(".edge-exchange-text")?.textContent==="Second hold"'),"Selected hold first");
   assert(focus.at(-1)==="second" && await run('return find(".edge-held-dest").textContent.includes("laptop · codex-app · second")'),"Wrong focus or destination");
   await run('window.confirm=msg=>{window.question=msg;return false};send().click()');

@@ -192,7 +192,6 @@ Agents are also told to ask first when a change would do something you did not r
 - **Phone access**: sign-in for the optional phone page.
 - **Token history** — [Compare two periods](docs/token-usage.md) by project, provider and role with `node scripts/token-usage.ts`.
 - **Open in Claude** (or Codex, or Antigravity) and **Go to pane** bring that agent to the front. Opening a stopped herdr agent resumes its session.
-- **Previous layout**, in the **⋯** menu, brings back the earlier page.
 - A file link in a conversation opens that file on this Mac. Documents and folders open in their app and code opens in your text editor. Apps, installers and unknown types are only shown in Finder, so a link never runs anything.
 
 Desktop chats from Claude and Codex do not report a run state. The page reads it from their own records, and says so when there has been no sign for 10 minutes. herdr agents and Antigravity report a real state ("working", "needs input", "idle").

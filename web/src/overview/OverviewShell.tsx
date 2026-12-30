@@ -35,7 +35,7 @@ function providerAlert(snapshot: Snapshot | null): string | null {
   return null;
 }
 
-export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, streamEpoch = 0, notices = null, noticeOpen = false, children }: {
+export function OverviewShell({ snapshot, places, now, lost, section, onSection, flash, renderOpen, streamEpoch = 0, notices = null, noticeOpen = false, children }: {
   /** Null until the first snapshot arrives. */
   snapshot: Snapshot | null;
   places: PlaceIndex;
@@ -44,7 +44,6 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   lost: boolean;
   section: Section;
   onSection: (section: Section) => void;
-  onPrevious: () => void;
   flash: Flash;
   renderOpen: (agent: AgentView) => ReactNode;
   /** Goes up when the live connection starts again. */
@@ -203,7 +202,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       );
     }
     const props = {
-      frame, rail: railWith, world, banner, flash, onPrevious, talkFirst,
+      frame, rail: railWith, world, banner, flash, talkFirst,
       onTalkFirst: () => setTalkFirst(false),
       notices: authLines(snapshot.usage).map((l) => l.text),
       tabs: {

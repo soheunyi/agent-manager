@@ -247,7 +247,6 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
               { label: "Messages between agents", onSelect: () => setMessages(true) },
               { label: "Read the hub again", onSelect: () => void load() },
             ],
-            [{ label: "Previous layout", onSelect: page.onPrevious }],
           ]} />
         </ToolGroup>
       </header>

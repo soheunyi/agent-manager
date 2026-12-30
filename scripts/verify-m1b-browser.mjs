@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Automated headless Chrome verification for M1b sticky-note To-dos & scoped 10-step undo against dist-fixture/web.
 // Verifies:
-// 1. Yellow sticky-note memo opens from Workstream card, displays 3-level indented AM hierarchy (root -> parent -> child)
+// 1. Yellow sticky-note memo opens from the menu of the project page, displays 3-level indented AM hierarchy (root -> parent -> child)
 // 2. Add, check off, reorder (up/down), move to another idea, delete, and Undo inside the memo
 // 3. Stale-tab conflict banner (409) + Reload latest recovery
 // 4. Atomic orphan cleanup when rejecting a pending-new idea (bound to-do vanishes; Undo never resurrects idea)
-// 5. All To-dos Atlas rail view at 1440px and 360px with 0px horizontal overflow
+// 5. To-dos of every project at 1440px and 360px with 0px horizontal overflow
 // 6. Zero live network requests (0 /api calls, 0 console/page errors)
 
 import http from "node:http";
@@ -154,6 +154,32 @@ async function waitFor(fn, label, timeoutMs = 8000) {
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+// What a check can do in the page: find, click and type as a user would, on visible elements only.
+const PAGE_HELPERS = `window.__ui = {
+  all: (sel, text) => [...document.querySelectorAll(sel)].filter((e) => e.checkVisibility() && !e.closest('[inert]') &&
+    (text === undefined || e.textContent.includes(text) || (e.getAttribute('aria-label') || '').includes(text))),
+  click(sel, text) {
+    const e = this.all(sel, text)[0];
+    if (!e) throw new Error('Nothing to click: ' + sel + ' ' + (text || ''));
+    e.click();
+  },
+  type(el, value) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  escape: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  async jump(name) {
+    const soon = () => new Promise((r) => setTimeout(r, 60));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: /Mac/.test(navigator.platform), ctrlKey: !/Mac/.test(navigator.platform), bubbles: true }));
+    await soon();
+    this.type(document.querySelector('.ov-jump input'), name);
+    await soon();
+    this.click('.ov-jump [role=option]', name);
+    await soon();
+  },
+}`;
+
 async function setViewport(cdp, width, height) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width,
@@ -184,10 +210,7 @@ async function main() {
     const cdp = await connectPage(wsUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
-    // These checks cover the previous layout; the app now opens on the overview.
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: 'try { localStorage.setItem("am-layout", JSON.stringify("previous")); } catch {}',
-    });
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_HELPERS });
     await cdp.send("Network.enable");
 
     cdp.on("Network.requestWillBeSent", (p) => requests.push(p.request.url));
@@ -198,16 +221,24 @@ async function main() {
 
     await setViewport(cdp, 1440, 900);
     await cdp.send("Page.navigate", { url: `${origin}/?fixture=default` });
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .todo-trigger'))`), "Todo trigger rendered");
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-node').length >= 3`), "Overview rendered");
+    /** Opens the to-dos of a project from the menu of its page. */
+    const openTodos = async (project) => {
+      await cdp.evalJs(`document.querySelector('.ov-sheet') && __ui.escape()`);
+      await cdp.evalJs(`__ui.jump(${JSON.stringify(project)})`);
+      await cdp.evalJs(`__ui.click('.ov-talk button', 'More')`);
+      await cdp.evalJs(`__ui.click('[role=menuitem]', 'To-dos')`);
+      await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-sheet .todo-memo').length === 1`), `To-dos of ${project}`);
+    };
 
     // 1. Open sticky-note memo on ws-ordinary and verify 3-level indented hierarchy
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .todo-trigger').click()`);
+    await openTodos("Atlas Shell Workspace");
     await waitFor(
-      () => cdp.evalJs(`document.querySelectorAll('#ws-card-ws-ordinary .ws-todo-wrap .todo-section').length === 3`),
+      () => cdp.evalJs(`document.querySelectorAll('.ov-sheet .todo-section').length === 3`),
       "3 indented hierarchy sections in sticky-note memo",
     );
     const depths = await cdp.evalJs(
-      `[...document.querySelectorAll('#ws-card-ws-ordinary .ws-todo-wrap .todo-section')].map(s => [...s.classList].find(c => c.startsWith('depth-')))`,
+      `[...document.querySelectorAll('.ov-sheet .todo-section')].map(s => [...s.classList].find(c => c.startsWith('depth-')))`,
     );
     assert(JSON.stringify(depths) === JSON.stringify(["depth-0", "depth-1", "depth-2"]), `Expected depth-0/1/2, got ${JSON.stringify(depths)}`);
     await saveShot(cdp, "m1b-1440-sticky-memo");
@@ -215,31 +246,31 @@ async function main() {
 
     // 2. Add, toggle, reorder, delete, and Undo inside the memo
     await cdp.evalJs(`(() => {
-      const wrap = document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap');
+      const wrap = document.querySelector('.ov-sheet');
       const input = wrap.querySelector('.todo-add-input');
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Second root checklist task');
       input.dispatchEvent(new Event('input', { bubbles: true }));
       wrap.querySelector('.todo-add-form').requestSubmit();
     })()`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap').textContent.includes('Second root checklist task')`),
+      () => cdp.evalJs(`document.querySelector('.ov-sheet').textContent.includes('Second root checklist task')`),
       "Added new todo",
     );
     // Move new task up
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap button[aria-label=\\'Move "Second root checklist task" up\\']').click()`);
+    await cdp.evalJs(`document.querySelector('.ov-sheet button[aria-label=\\'Move "Second root checklist task" up\\']').click()`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap .depth-0 .todo-text')?.textContent === 'Second root checklist task'`),
+      () => cdp.evalJs(`document.querySelector('.ov-sheet .depth-0 .todo-text')?.textContent === 'Second root checklist task'`),
       "Reordered todo to top",
     );
     // Delete it then Undo -> restores it!
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap button[aria-label=\\'Delete "Second root checklist task"\\']').click()`);
+    await cdp.evalJs(`document.querySelector('.ov-sheet button[aria-label=\\'Delete "Second root checklist task"\\']').click()`);
     await waitFor(
-      () => cdp.evalJs(`!document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap').textContent.includes('Second root checklist task')`),
+      () => cdp.evalJs(`!document.querySelector('.ov-sheet').textContent.includes('Second root checklist task')`),
       "Deleted todo",
     );
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap .todo-undo-btn').click()`);
+    await cdp.evalJs(`document.querySelector('.ov-sheet .todo-undo-btn').click()`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap').textContent.includes('Second root checklist task')`),
+      () => cdp.evalJs(`document.querySelector('.ov-sheet').textContent.includes('Second root checklist task')`),
       "Undo restored deleted todo",
     );
     console.log("PASS [2/6] Add, reorder, delete, and scoped Undo work end-to-end");
@@ -247,52 +278,61 @@ async function main() {
     // 3. Stale-tab conflict (409) & Reload latest recovery
     await cdp.evalJs(`window.__AM_FIXTURE__.simulateExternalTodoEdit('ws-ordinary', 'Concurrent edit from Tab B')`);
     // Toggle first checkbox while holding stale revision -> must show conflict banner!
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap input[type="checkbox"]').click()`);
+    await cdp.evalJs(`document.querySelector('.ov-sheet input[type="checkbox"]').click()`);
     await waitFor(
-      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap .todo-conflict'))`),
+      () => cdp.evalJs(`Boolean(document.querySelector('.ov-sheet .todo-conflict'))`),
       "Stale conflict alert banner",
     );
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap .todo-reload-btn').click()`);
+    await cdp.evalJs(`document.querySelector('.ov-sheet .todo-reload-btn').click()`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('#ws-card-ws-ordinary .ws-todo-wrap').textContent.includes('Concurrent edit from Tab B')`),
+      () => cdp.evalJs(`document.querySelector('.ov-sheet').textContent.includes('Concurrent edit from Tab B')`),
       "Reload latest brought in external edit",
     );
     console.log("PASS [3/6] Stale-tab 409 conflict surfaced and recovered cleanly via Reload latest");
 
     // 4. Rejecting pending-new idea atomically cleans up its bound todo (never resurrected)
     await cdp.evalJs(`window.confirm = () => true`);
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-pending .todo-trigger').click()`);
+    await openTodos("Pending Approvals Queue");
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('#ws-card-ws-pending .ws-todo-wrap')?.textContent?.includes('Verify orphan cleanup')`),
+      () => cdp.evalJs(`document.querySelector('.ov-sheet')?.textContent?.includes('Verify orphan cleanup')`),
       "Pending-new idea todo initially visible",
     );
-    // Open idea-pend-new inspector and click Reject
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Add Keyboard Focus Trap Guard'));
-      btn.click();
-    })()`);
+    // Reject the agent it belongs to, in the dock of the page
+    await cdp.evalJs(`__ui.escape()`);
+    await cdp.evalJs(`__ui.jump('Add Keyboard Focus Trap Guard')`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-dock button', 'Reject').length === 1`), "Reject button visible");
+    await cdp.evalJs(`__ui.click('.ov-dock button', 'Reject')`);
+    await waitFor(() => cdp.evalJs(`window.__AM_FIXTURE__.capturedWrites().some(w => w.path.includes('idea-pend-new/resolve'))`), "Reject write captured in memory");
+    await openTodos("Pending Approvals Queue");
     await waitFor(
-      () => cdp.evalJs(`[...document.querySelectorAll('#ws-card-ws-pending .idea-panel button')].some(b => b.textContent.trim() === 'Reject')`),
-      "Reject button visible",
-    );
-    await cdp.evalJs(`[...document.querySelectorAll('#ws-card-ws-pending .idea-panel button')].find(b => b.textContent.trim() === 'Reject').click()`);
-    await waitFor(
-      () => cdp.evalJs(`!document.querySelector('#ws-card-ws-pending .ws-todo-wrap').textContent.includes('Verify orphan cleanup')`),
+      () => cdp.evalJs(`!document.querySelector('.ov-sheet').textContent.includes('Verify orphan cleanup')`),
       "Orphaned todo disappeared immediately on proposal rejection",
     );
     console.log("PASS [4/6] Rejecting pending-new idea atomically cleaned up bound to-do");
 
-    // 5. Atlas left-rail To-dos view at 1440px and 360px with zero horizontal overflow
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-nav-btn')].find(b => b.textContent.includes('To-dos')).click()`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.all-todos-grid .todo-memo').length >= 4`), "All To-dos view rendered");
-    const overflow1440 = await cdp.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-    assert(overflow1440 <= 1, `All To-dos overflow at 1440px: +${overflow1440}px`);
-
-    await setViewport(cdp, 360, 780);
-    const overflow360 = await cdp.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
-    assert(overflow360 <= 1, `All To-dos overflow at 360px: +${overflow360}px`);
+    // 5. The to-dos of every project at 1440px and 360px with zero horizontal overflow
+    const projects = await cdp.evalJs(`[...document.querySelectorAll('.ov-stream strong')].map(e => e.textContent)`);
+    assert(projects.length >= 4, `Expected 4 projects, got ${JSON.stringify(projects)}`);
+    const widest = {};
+    for (const [w, h] of [[1440, 900], [360, 780]]) {
+      await setViewport(cdp, w, h);
+      widest[w] = 0;
+      for (const project of projects) {
+        if (w === 360) {
+          await cdp.evalJs(`document.querySelector('.ov-sheet') && __ui.escape()`);
+          await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+        }
+        await openTodos(project);
+        const over = await cdp.evalJs(`(() => {
+          const sheet = document.querySelector('.ov-sheet').getBoundingClientRect();
+          return Math.max(document.documentElement.scrollWidth - window.innerWidth, sheet.right - window.innerWidth, -sheet.left);
+        })()`);
+        assert(over <= 1, `To-dos of ${project} overflow at ${w}px: +${over}px`);
+        widest[w] = Math.max(widest[w], over);
+      }
+    }
     await saveShot(cdp, "m1b-360-todos");
-    console.log(`PASS [5/6] All To-dos view verified at 1440px (overflow=${overflow1440}) & 360px (overflow=${overflow360})`);
+    console.log(`PASS [5/6] To-dos of ${projects.length} projects verified at 1440px (overflow=${widest[1440]}) & 360px (overflow=${widest[360]})`);
 
     // 6. Zero live network leaks & zero errors
     const leaks = requests.filter((u) => {
