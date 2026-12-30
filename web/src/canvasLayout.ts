@@ -2,7 +2,7 @@
 // still read well when a card can sit on any side of another.
 
 import type { CanvasPoint } from "../../shared/ideaCanvas.ts";
-import { TREE_COLUMN_GAP, treeLayout, type NodeBox, type TreeNodeBox } from "./ideaLayout.ts";
+import { stackLayout, TREE_COLUMN_GAP, type NodeBox, type TreeNodeBox } from "./ideaLayout.ts";
 
 export interface Rect extends CanvasPoint {
   width: number;
@@ -30,7 +30,7 @@ export function freeSpot(card: Rect, taken: readonly Rect[]): CanvasPoint {
 }
 
 /** The automatic tree, as top-left corners. */
-export function tidyPositions(nodes: readonly TreeNodeBox[], layout = treeLayout): Map<string, CanvasPoint> {
+export function tidyPositions(nodes: readonly TreeNodeBox[], layout = stackLayout): Map<string, CanvasPoint> {
   const centers = layout(nodes);
   return new Map(
     nodes.map(({ id, width, height }) => {
@@ -49,7 +49,7 @@ export function placeIdeas(
   nodes: readonly TreeNodeBox[],
   saved: Readonly<Record<string, CanvasPoint>>,
   obstacles: readonly Rect[],
-  layout = treeLayout,
+  layout = stackLayout,
 ): Map<string, CanvasPoint> {
   if (!nodes.some((n) => saved[n.id])) return tidyPositions(nodes, layout);
   const placed = new Map<string, CanvasPoint>();

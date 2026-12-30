@@ -1,8 +1,6 @@
-import dagre from "@dagrejs/dagre";
 import type { IdeaView } from "../../shared/types.ts";
 
 export const TREE_COLUMN_GAP = 64;
-export const IDEA_MAP_MIN_HEIGHT = 260;
 export const READABLE_MIN_ZOOM = 0.75;
 export const CONTROLS_CLEARANCE_LEFT = 56;
 export const CONTROLS_CLEARANCE_BOTTOM = 104;
@@ -247,8 +245,8 @@ export function measureOverviewBox(name: string, shape: OverviewShape, depth: nu
 }
 
 /**
- * The overview's tree: Ideas from top to bottom in the same order as the sidebar lists them, which dagre
- * does not promise. Each branch keeps its own band, with its parent in the middle.
+ * The automatic tree: Ideas from top to bottom in the same order as the sidebar lists them.
+ * Each branch keeps its own band, with its parent in the middle.
  */
 export function stackLayout(nodes: readonly TreeNodeBox[], gaps = OVERVIEW_GAPS): Map<string, Center> {
   const ids = new Set(nodes.map((n) => n.id));
@@ -306,27 +304,6 @@ export function overviewViewport(bounds: MapBounds, canvas: Bounds, root: { cent
   }
   const zoom = fit ?? READABLE_MIN_ZOOM;
   return { x: (canvas.width - bounds.width * zoom) / 2 - bounds.minX * zoom, y: (canvas.height - bounds.height * zoom) / 2 - bounds.minY * zoom, zoom };
-}
-
-/** Align card entrances within each Dagre rank to leave a clear routing channel between columns. */
-export function treeLayout(nodes: readonly TreeNodeBox[]): Map<string, Center> {
-  const graph = new dagre.graphlib.Graph();
-  graph.setGraph({ rankdir: "LR", nodesep: 18, ranksep: TREE_COLUMN_GAP });
-  graph.setDefaultEdgeLabel(() => ({}));
-  for (const node of nodes) graph.setNode(node.id, { width: node.width, height: node.height });
-  for (const node of nodes) {
-    if (node.parentId !== null) graph.setEdge(node.parentId, node.id);
-  }
-  dagre.layout(graph);
-  const columnLeft = new Map<number, number>();
-  for (const { id, width } of nodes) {
-    const { x } = graph.node(id);
-    columnLeft.set(x, Math.min(columnLeft.get(x) ?? Infinity, x - width / 2));
-  }
-  return new Map(nodes.map(({ id, width }) => {
-    const { x, y } = graph.node(id);
-    return [id, { x: columnLeft.get(x)! + width / 2, y }];
-  }));
 }
 
 /** Give each child its own exit on the parent's right edge, ordered as the children appear on screen. */

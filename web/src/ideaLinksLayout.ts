@@ -1,5 +1,5 @@
 // Pure collab-link overlay helpers for IdeaMap (M5a).
-// Kept strictly outside `treeLayout` so Dagre's authoritative parent tree is never altered.
+// Kept strictly outside `stackLayout`, so the parent tree is never altered.
 
 import type { IdeaLinkView, IdeaView } from "../../shared/types.ts";
 import type { NodeBox } from "./ideaLayout.ts";
@@ -42,7 +42,7 @@ export function visibleCollabLinks(
 
 /**
  * Computes an arched SVG path between two already-laid-out idea cards without modifying
- * their Dagre coordinates. Distinct from horizontal `TreeEdge` curves so collab overlays
+ * their coordinates. Distinct from horizontal `TreeEdge` curves so collab overlays
  * never read as parent-child hierarchy.
  */
 export function collabArcPath(
