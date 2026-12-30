@@ -101,7 +101,7 @@ const agent = (id: string): AgentView => snapshot.agents.find((a) => a.id === id
 let flash = vi.fn();
 beforeEach(() => {
   flash = vi.fn();
-  for (const fn of [api.findRouterTargets, api.sendRouterMessage, api.patchAgent, api.addWorkstreamThread, api.createWorkstream, api.sendPrompt]) fn.mockReset();
+  for (const fn of [api.findRouterTargets, api.sendRouterMessage, api.patchAgent, api.addWorkstreamThread, api.createWorkstream, api.sendPrompt, api.readTranscriptHistory]) fn.mockReset();
 });
 
 describe("Find a chat for a message", () => {
@@ -290,7 +290,7 @@ describe("the chat that is open in Search & Triage", () => {
       agents: snapshot.agents, workstreams: snapshot.workstreams!, ideas: snapshot.ideas!, now: NOW, flash,
       triage: { revision: "one", byAgentKey: {}, bySessionId: { [sessionId]: { sessionId, agentKey: main.key, state: "clear", unreadCount: 0 } } },
     } as unknown as SearchTriageProps;
-    const view = hooks.mount((p: SearchTriageProps) => SearchPageProbe(p, narrow), props);
+    const view = hooks.mount(SearchPageProbe, { ...props, narrow });
     const reads = () => all(view.tree, (el) => Array.isArray(el.props.messages)).length;
     all(sessionRow(view.tree, sessionId), (el) => el.type === "button")[0]!.props.onClick();
     await settle();
@@ -312,6 +312,22 @@ describe("a chat in no project", () => {
     return hooks.mount(add.type as (props: Props) => ReactNode, add.props);
   };
   const select = (tree: ReactNode) => one(tree, (el) => el.type === "select");
+
+  it("is on this computer where the server does not say its name, as in the list", () => {
+    const world = { agents, workstreams: snapshot.workstreams!, ideas: snapshot.ideas!, places: placeIndex(agents, snapshot.workstreams!, snapshot.ideas!), held: [], now: NOW } as never;
+    const lineWith = (machine?: string) => said(one(SessionSheet({ agent: loose, world, machine, projects: null, flash, onClose() {} }), (el) => el.type === "p"));
+    expect([undefined, "  ", "studio-mac"].map((m) => lineWith(m).split(" · ")[0])).toEqual(["This computer", "This computer", "studio-mac"]);
+  });
+
+  it("cannot be put into a project when an app started it for itself", () => {
+    const offered = (over: Partial<AgentView>) => {
+      const chat = { ...loose, ...over }, everyone = [...snapshot.agents, chat];
+      const world = { agents: everyone, workstreams: snapshot.workstreams!, ideas: snapshot.ideas!, places: placeIndex(everyone, snapshot.workstreams!, snapshot.ideas!), held: [], now: NOW } as never;
+      return all(SessionSheet({ agent: chat, world, projects: snapshot.workstreams!, flash, onClose() {} }), (el) => typeof el.type === "function" && el.type.name === "AddToProject").length;
+    };
+    // Its parent is gone, so it stands in no project.
+    expect([{}, { source: "claude-subagent" as const, parentKey: "claude-app:gone" }].map(offered)).toEqual([1, 0]);
+  });
 
   it("can be put into one project at a time, and again after that failed", async () => {
     const view = field(), way = later<unknown>();

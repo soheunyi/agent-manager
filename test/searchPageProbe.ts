@@ -11,8 +11,8 @@ import type { SideRow } from "../web/src/overview/SectionSide.tsx";
 type Element = ReactElement<Record<string, unknown>>;
 const FRAME: Frame = { width: 1440, narrow: false, split: true, sideOpen: true, toggleSide() {}, closeDrawer() {} };
 
-export function SearchPageProbe(props: SearchTriageProps, narrow = false): ReactNode {
-  const { agents, workstreams, ideas, triage, now, flash, streamEpoch = 0 } = props;
+export function SearchPageProbe(props: SearchTriageProps & { narrow?: boolean }): ReactNode {
+  const { agents, workstreams, ideas, triage, now, flash, streamEpoch = 0, narrow = false } = props;
   return SearchPage({
     frame: { ...FRAME, narrow }, rail: null, banner: null, flash, streamEpoch, drafts: {},
     snapshot: { generatedAt: now, agents, workstreams, ideas, health: [], triage } as Snapshot,

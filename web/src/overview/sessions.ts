@@ -57,7 +57,7 @@ function hostOf(a: AgentView, local: string): string {
   }
 }
 
-const isHelper = (a: AgentView): boolean => !a.dispatch && (isNativeSubagent(a) || a.parentSource === "agy-parent");
+export const isHelper = (a: AgentView): boolean => !a.dispatch && (isNativeSubagent(a) || a.parentSource === "agy-parent");
 
 /** Every word must be somewhere in what the row shows, or in what the app knows about the chat. */
 export function matchesRow(row: SessionRow, query: string): boolean {
