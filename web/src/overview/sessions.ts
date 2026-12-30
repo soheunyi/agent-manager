@@ -1,6 +1,6 @@
 // What All sessions and the Timeline show, worked out from the snapshot. Pure, so it is unit-tested.
 
-import { allSessionsGroups } from "../../../shared/following.ts";
+import { allSessionsGroups, matchesQuery } from "../../../shared/following.ts";
 import { splitMachineKey } from "../../../shared/machineIdentity.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../../shared/timeline.ts";
 import type { AgentView, FindingView, IdeaView, ProviderUsage, Snapshot, UsageWindow, WorkstreamView } from "../../../shared/types.ts";
@@ -35,6 +35,8 @@ export interface SessionRow {
   agent: AgentView | null;
   /** Left out until older sessions are asked for. */
   older: boolean;
+  /** An app started it for itself, such as a subagent. Left out until these are asked for. */
+  helper: boolean;
 }
 
 export interface SessionGroup {
@@ -55,7 +57,16 @@ function hostOf(a: AgentView, local: string): string {
   }
 }
 
-export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] {
+const isHelper = (a: AgentView): boolean => !a.dispatch && ["claude-subagent", "codex-spawn", "agy-parent"].includes(a.parentSource ?? "");
+
+/** Every word must be somewhere in what the row shows, or in what the app knows about the chat. */
+export function matchesRow(row: SessionRow, query: string): boolean {
+  const shown = [row.title, row.place, row.kind, row.host].join(" ").toLowerCase();
+  return query.trim().split(/\s+/).filter(Boolean).every((word) => shown.includes(word.toLowerCase()) || (row.agent !== null && matchesQuery(row.agent, word)));
+}
+
+/** `helpers` lists what apps started for themselves too. */
+export function sessionGroups(snapshot: Snapshot, world: World, helpers = false): SessionGroup[] {
   const { now, places } = world;
   const local = snapshot.localMachine?.trim() || "This computer";
   const options = { agents: world.agents, workstreams: world.workstreams, ideas: world.ideas, query: "", showHelpers: true, now };
@@ -80,13 +91,14 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
         : at ? since(now - at) : "",
       agent,
       older: !current.has(agent.key) || agent.stopped !== undefined,
+      helper: isHelper(agent),
     };
   };
   const groups: SessionGroup[] = allSessionsGroups({ ...options, showRecent: true }).groups.map(({ ws, agents }) => ({
     ws,
     host: null,
     // Helpers that an app starts for itself are not sessions of the user's.
-    rows: agents.filter((a) => a.dispatch || !["claude-subagent", "codex-spawn", "agy-parent"].includes(a.parentSource ?? "")).map(rowOf),
+    rows: agents.filter((a) => helpers || !isHelper(a)).map(rowOf),
   }));
   const remote = new Map<string, SessionRow[]>();
   for (const a of snapshot.remoteInventory?.agents ?? []) {
@@ -94,7 +106,7 @@ export function sessionGroups(snapshot: Snapshot, world: World): SessionGroup[] 
     remote.set(a.machineLabel, [...(remote.get(a.machineLabel) ?? []), {
       key: a.qualifiedId, state, glyph: glyphOf(state), title: a.title, place: "", ideaId: null, kind: kindName(a), host: a.machineLabel,
       active: a.stale ? `Read ${since(now - a.lastSeenAt)}` : state === "work" ? "Now" : state === "need" ? "Waiting" : since(now - a.lastSeenAt),
-      agent: null, older: false,
+      agent: null, older: false, helper: false,
     }]);
   }
   for (const [host, rows] of remote) groups.push({ ws: null, host, rows });

@@ -5,11 +5,14 @@ import { REACHABILITY_LABEL } from "../remoteHostText.ts";
 import type { ProviderUsage, Snapshot } from "../../../shared/types.ts";
 import { authLines } from "../providerAlerts.ts";
 import { openAgent } from "../api.ts";
-import { GlyphMark } from "./controls.tsx";
+import { Icon } from "../icons.tsx";
+import { RemoteHosts } from "../RemoteHosts.tsx";
+import { GlyphMark, IconButton } from "./controls.tsx";
 import { FrameView, SideToggle, type Frame } from "./Frame.tsx";
 import { kindName, since, type World } from "./model.ts";
 import { SectionSide } from "./SectionSide.tsx";
-import { glyphOf, sessionGroups, STATES, usageOf, type SessionState } from "./sessions.ts";
+import { SessionSheet } from "./SessionSheet.tsx";
+import { glyphOf, matchesRow, sessionGroups, STATES, usageOf, type SessionState } from "./sessions.ts";
 import type { Flash } from "./WorkstreamPage.tsx";
 
 export interface SectionProps {
@@ -23,23 +26,35 @@ export interface SectionProps {
   onPlace: (wsId: string, ideaId: string | null) => void;
 }
 
-export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPlace, onTimeline, notices }: SectionProps & {
+export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPlace, onTimeline, notices, noticeOpen }: SectionProps & {
   onTimeline: () => void;
-  /** The delivery log, when a notice led here. */
+  /** The delivery log of notices. */
   notices: ReactNode;
+  /** A notice led here, so its log comes first. */
+  noticeOpen: boolean;
 }) {
   const { now } = world;
   const [older, setOlder] = useState(false);
   const [state, setState] = useState<SessionState | null>(null);
   const [host, setHost] = useState<string | null>(null);
-  const groups = useMemo(() => sessionGroups(snapshot, world), [snapshot, world]);
+  const [helpers, setHelpers] = useState(false);
+  const [query, setQuery] = useState("");
+  /** The session whose sheet is open, by key. */
+  const [opened, setOpened] = useState<string | null>(null);
+  const every = useMemo(() => sessionGroups(snapshot, world, true), [snapshot, world]);
+  const groups = every.map((g) => ({ ...g, rows: g.rows.filter((r) => r.helper === helpers) }));
   const all = groups.flatMap((g) => g.rows);
-  const inAge = all.filter((r) => r.older === older);
+  const helperCount = every.flatMap((g) => g.rows).filter((r) => r.helper).length;
+  // Like the counts beside them, the helpers are shown whatever their age. A search looks at every age too.
+  const anyAge = helpers || query.trim() !== "";
+  const inAge = all.filter((r) => anyAge || r.older === older);
+  const openedAgent = opened === null ? null : world.agents.find((a) => a.key === opened) ?? null;
   const hosts = [...new Set([...all.map((r) => r.host), ...(snapshot.remoteInventory?.machines ?? []).map((m) => m.label)])];
   const machine = snapshot.remoteInventory?.machines.find((m) => m.label === host);
   const shown = groups
-    .map((g) => ({ ...g, rows: g.rows.filter((r) => r.older === older && (state === null || r.state === state) && (host === null || r.host === host)) }))
+    .map((g) => ({ ...g, rows: g.rows.filter((r) => (anyAge || r.older === older) && matchesRow(r, query) && (state === null || r.state === state) && (host === null || r.host === host)) }))
     .filter((g) => g.rows.length > 0);
+  const count = (old: boolean) => every.flatMap((g) => g.rows).filter((r) => !r.helper && r.older === old).length;
   const readOnly = new Set((snapshot.remoteInventory?.machines ?? []).map((m) => m.label));
   const problems = [
     ...snapshot.health.filter((h) => !h.ok).map((h) => `${h.source} could not be read: ${h.error ?? "unknown error"}`),
@@ -48,8 +63,9 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
   const open = (id: string) => {
     openAgent(id).then((r) => flash(`Opened: ${r.opened}`), (err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
-  const age = (next: boolean) => {
+  const age = (next: boolean, onlyHelpers = false) => {
     setOlder(next);
+    setHelpers(onlyHelpers);
     setState(null);
     setHost(null);
     frame.closeDrawer();
@@ -63,9 +79,10 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
           title="All sessions"
           groups={[
             { rows: [
-              { key: "now", label: "Now", count: all.filter((r) => !r.older).length, current: !older && state === null && host === null, onSelect: () => age(false) },
+              { key: "now", label: "Now", count: count(false), current: !helpers && !older && state === null && host === null, onSelect: () => age(false) },
               { key: "timeline", label: "Timeline", current: false, onSelect: onTimeline },
-              { key: "older", label: "Older sessions", count: all.filter((r) => r.older).length, current: older && state === null && host === null, onSelect: () => age(true) },
+              { key: "older", label: "Older sessions", count: count(true), current: !helpers && older && state === null && host === null, onSelect: () => age(true) },
+              ...(helperCount > 0 || helpers ? [{ key: "helpers", label: "Subagents", count: helperCount, current: helpers && state === null && host === null, onSelect: () => age(false, true) }] : []),
             ] },
             { title: "State", rows: STATES.map((s) => ({
               key: s.id, label: s.label, count: inAge.filter((r) => r.state === s.id).length, glyph: glyphOf(s.id), current: state === s.id,
@@ -90,7 +107,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
         {banner}
         {frame.narrow && <header className="ov-bar"><SideToggle frame={frame} /><div className="ov-bar-title"><strong>All sessions</strong></div></header>}
         <div className="ov-sessions">
-          {notices}
+          {noticeOpen && notices}
           {problems.map((p) => <p key={p} className="ov-problem" role="alert">{p}</p>)}
           <UsageRow usage={snapshot.usage ?? []} now={now} />
           {machine && (
@@ -99,14 +116,19 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
               {machine.lastError && ` ${machine.lastError}`}
             </p>
           )}
-          {shown.length === 0 && <p className="ov-quiet">No session matches this filter.</p>}
+          <label className="ov-filter">
+            <Icon name="search" />
+            <input value={query} placeholder="Find a session by its title, agent or app" aria-label="Find a session" onChange={(e) => setQuery(e.target.value)} />
+            {query && <IconButton icon="close" label="Clear" onClick={() => setQuery("")} />}
+          </label>
+          {shown.length === 0 && <p className="ov-quiet">{query.trim() ? `No session matches “${query.trim()}”.` : "No session matches this filter."}</p>}
           {shown.map((g, i) => (
             <section key={g.ws?.id ?? g.host ?? "none"}>
               <h2>{g.ws?.name ?? g.host ?? "In no project"}</h2>
               <table className="ov-table">
-                <colgroup><col /><col /><col /><col /><col /></colgroup>
+                <colgroup><col /><col /><col /><col /><col /><col /></colgroup>
                 <thead className={i > 0 ? "is-hidden" : ""}>
-                  <tr><th>Session</th><th>Agent</th><th>App</th><th>Runs on</th><th>Last active</th></tr>
+                  <tr><th>Session</th><th>Agent</th><th>App</th><th>Runs on</th><th>Last active</th><th><span className="ov-unseen">Details</span></th></tr>
                 </thead>
                 <tbody>
                   {g.rows.map((r) => (
@@ -121,14 +143,25 @@ export function SessionsPage({ frame, rail, banner, snapshot, world, flash, onPl
                       <td>{r.kind}</td>
                       <td title={r.host}>{r.host}</td>
                       <td>{r.active}</td>
+                      <td>{r.agent?.id && <IconButton icon="more" label={`Details of ${r.title}`} onClick={() => setOpened(r.key)} />}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </section>
           ))}
+          <div className="ov-session-extras">
+            {snapshot.remoteInventory && (snapshot.remoteInventory.machines.length > 0 || snapshot.remoteInventory.hub.role === "standby") && (
+              <details>
+                <summary>Remote hosts</summary>
+                <RemoteHosts inventory={snapshot.remoteInventory} workstreams={world.workstreams} now={now} />
+              </details>
+            )}
+            {!noticeOpen && notices}
+          </div>
         </div>
       </main>
+      {openedAgent && <SessionSheet key={openedAgent.key} agent={openedAgent} world={world} projects={snapshot.hubMailWorkstreams ? null : world.workstreams} flash={flash} onClose={() => setOpened(null)} />}
     </FrameView>
   );
 }

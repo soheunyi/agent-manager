@@ -4,6 +4,7 @@ import { isNativeSubagent, workstreamWorkers } from "../../../shared/following.t
 import type { PlaceIndex } from "../../../shared/places.ts";
 import { resolveAgentDot } from "../../../shared/statusDot.ts";
 import type {
+  IdeaLinkView,
   AgentView,
   AttentionTriageSnapshot,
   FindingView,
@@ -24,6 +25,8 @@ export interface World {
   places: PlaceIndex;
   triage?: AttentionTriageSnapshot;
   held: PeerHeldSummaryView[];
+  /** Links between agents. Those an agent proposed wait for the user. */
+  links?: readonly IdeaLinkView[];
   now: number;
 }
 
@@ -112,22 +115,26 @@ function ideaOf(a: AgentView, world: World): IdeaView | null {
 export type Need =
   | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean }
   | { kind: "idea"; id: string; at: number | null; idea: IdeaView }
-  | { kind: "held"; id: string; at: number; held: PeerHeldSummaryView };
+  | { kind: "held"; id: string; at: number; held: PeerHeldSummaryView }
+  | { kind: "link"; id: string; at: number | null; link: IdeaLinkView; names: [string, string] };
 
 /** Stopped agents come first, because work waits on them. Then the newest decision. */
 export function needsOf(ws: WorkstreamView, world: World): Need[] {
   const agents = crew(ws, world)
     .filter((a) => agentGlyph(a, world) === "need")
     .map((agent): Need => ({ kind: "agent", id: `agent:${agent.key}`, at: agent.lastActivityAt, agent, idea: ideaOf(agent, world), ...(asksUser(agent, world) ? { asks: true } : {}) }));
-  return [...agents, ...decisions(ws.id, world.ideas, world.held)];
+  return [...agents, ...decisions(ws.id, world.ideas, world.held, world.links)];
 }
 
-export function decisions(wsId: string, ideas: readonly IdeaView[], held: readonly PeerHeldSummaryView[]): Need[] {
+export function decisions(wsId: string, ideas: readonly IdeaView[], held: readonly PeerHeldSummaryView[], links: readonly IdeaLinkView[] = []): Need[] {
+  const nameOf = (id: string) => ideas.find((i) => i.id === id)?.name ?? "An agent";
   const rows: Need[] = [
     ...ideas
       .filter((i) => i.workstreamId === wsId && i.pending)
       .map((idea): Need => ({ kind: "idea", id: `idea:${idea.id}`, at: idea.proposedAt, idea })),
     ...held.filter((h) => h.workstreamId === wsId).map((h): Need => ({ kind: "held", id: `held:${h.id}`, at: h.createdAt, held: h })),
+    ...links.filter((l) => l.workstreamId === wsId && l.status === "proposed")
+      .map((link): Need => ({ kind: "link", id: `link:${link.id}`, at: link.proposedAt, link, names: [nameOf(link.ideaAId), nameOf(link.ideaBId)] })),
   ];
   return rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 }

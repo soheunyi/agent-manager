@@ -20,6 +20,7 @@ import { Alerts } from "./Alerts.tsx";
 import { Usage } from "./Usage.tsx";
 import { RemoteHosts } from "./RemoteHosts.tsx";
 import { NotificationStatus } from "./NotificationStatus.tsx";
+import { TaskEditor } from "./TaskEditor.tsx";
 import { InboxMessage } from "./InboxMessage.tsx";
 import { ago } from "./format.ts";
 import { allSessionsGroups, filterVisibleHelpers, hasReliableStatus } from "../../shared/following.ts";
@@ -160,53 +161,7 @@ function placeChip(p: Place): ReactNode {
   }
 }
 
-interface EditorProps {
-  agent: AgentView;
-  onClose: () => void;
-}
-
 /** Note and task only: an agent's place is set by the idea map and the workstream, not here (4.15). */
-function Editor({ agent, onClose }: EditorProps) {
-  const [note, setNote] = useState(agent.roleNote);
-  const [task, setTask] = useState(agent.task?.text ?? "");
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const taskChanged = task.trim() !== (agent.task?.text ?? "");
-      await patchAgent(agent.id, { roleNote: note.trim(), ...(taskChanged ? { task: task.trim() } : {}) });
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <div className="editor" onClick={(e) => e.stopPropagation()}>
-      <label className="wide">
-        Task
-        <input value={task} maxLength={300} placeholder="what this agent works on now (agents set it through the skill)" onChange={(e) => setTask(e.target.value)} />
-      </label>
-      <label className="wide">
-        Note
-        <input value={note} maxLength={200} placeholder="optional" onChange={(e) => setNote(e.target.value)} />
-      </label>
-      <div className="actions">
-        {error && <span className="error">{error}</span>}
-        <button type="button" onClick={onClose}>
-          Close
-        </button>
-        <button type="button" className="primary" disabled={saving || !agent.id} onClick={save}>
-          {saving ? "Saving" : "Save"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
 interface RowProps {
   node: TreeNode;
   depth: number;
@@ -355,7 +310,7 @@ function TreeRow(props: RowProps) {
       {isEditing && (
         <div className="panel" onClick={(e) => e.stopPropagation()}>
           {a.herdr && a.id ? <Conversation agent={a} /> : <AppNote agent={a} />}
-          <Editor agent={a} onClose={() => setEditing(null)} />
+          <TaskEditor agent={a} onClose={() => setEditing(null)} />
         </div>
       )}
       {hasChildren && !folded && (
@@ -913,7 +868,8 @@ export function App() {
           flash={flash}
           renderOpen={(a) => <OpenButton agent={a} flash={flash} />}
           streamEpoch={streamEpoch}
-          notices={focusEvent && <NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
+          notices={<NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
+          noticeOpen={Boolean(focusEvent)}
         >
           <h1>Phone access</h1>
           {snapshot && <PhoneAccess snapshot={snapshot} now={now} flash={flash} />}

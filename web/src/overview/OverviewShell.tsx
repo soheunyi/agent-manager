@@ -35,7 +35,7 @@ function providerAlert(snapshot: Snapshot | null): string | null {
   return null;
 }
 
-export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, streamEpoch = 0, notices = null, children }: {
+export function OverviewShell({ snapshot, places, now, lost, section, onSection, onPrevious, flash, renderOpen, streamEpoch = 0, notices = null, noticeOpen = false, children }: {
   /** Null until the first snapshot arrives. */
   snapshot: Snapshot | null;
   places: PlaceIndex;
@@ -49,8 +49,10 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   renderOpen: (agent: AgentView) => ReactNode;
   /** Goes up when the live connection starts again. */
   streamEpoch?: number;
-  /** The delivery log, when a notice led to All sessions. */
+  /** The delivery log of notices, for All sessions. */
   notices?: ReactNode;
+  /** A notice led to All sessions, so the log stands first there. */
+  noticeOpen?: boolean;
   /** Phone access, the one section that keeps its earlier page. */
   children: ReactNode;
 }) {
@@ -69,6 +71,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     places,
     triage: snapshot?.triage,
     held: snapshot?.peerHeldExchanges ?? NONE,
+    links: snapshot?.ideaLinks ?? NONE,
     now,
   }), [snapshot, places, now]);
 
@@ -187,7 +190,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const common = { frame, rail, banner, snapshot, world, flash, onPlace };
   const page = () => {
     if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
-    if (section === "sessions") return <SessionsPage {...common} notices={notices} onTimeline={() => onSection("timeline")} />;
+    if (section === "sessions") return <SessionsPage {...common} notices={notices} noticeOpen={noticeOpen} onTimeline={() => onSection("timeline")} />;
     if (section === "timeline") return <TimelinePage {...common} />;
     if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
     if (!current) {
