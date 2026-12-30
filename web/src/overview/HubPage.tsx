@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HubMapView, MapEdit } from "../../../shared/hubMap.ts";
 import type { IdeaView, Snapshot } from "../../../shared/types.ts";
-import { continueHeldPeerRow, loadHubMap, openAgent } from "../api.ts";
+import { continueHeldPeerRow, loadHubMap } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Inspector } from "../HubMap.tsx";
 import { confirmReject, IdeaMap, type OverviewCard } from "../IdeaMap.tsx";
@@ -14,11 +14,11 @@ import { Divider } from "./Divider.tsx";
 import { Findings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle } from "./Frame.tsx";
 import { homeLabel, homeStep } from "./home.ts";
-import { decisions, ideaGlyph, ideaLine, since, strayNeeds, type Need } from "./model.ts";
+import { decisions, ideaGlyph, ideaLine, localNeeds, since, type Need } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { StreamTabs } from "./StreamTabs.tsx";
-import { NeedDock, type NeedActions } from "./NeedDock.tsx";
+import { NeedDock, openOnly, type NeedActions } from "./NeedDock.tsx";
 import { useColumns } from "./useColumns.ts";
 import { useLook } from "./useLook.ts";
 import type { PageProps } from "./WorkstreamPage.tsx";
@@ -102,7 +102,9 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
   const idea = ideas.find((i) => i.id === place?.id) ?? null;
   const tab = place?.tab ?? "findings";
   const held = world.held.filter((h) => h.workstreamId === stream.id);
-  const needs = [...decisions(stream.id, ideas, held), ...strayNeeds(world)];
+  const asked = decisions(stream.id, ideas, held);
+  // Work waits on a stopped worker of this computer, so it comes first. It is no part of this project and its record.
+  const needs = [...localNeeds(world), ...asked];
   const findings = map?.findings ?? [];
   const cards = new Map<string, OverviewCard>(
     ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now)
@@ -117,7 +119,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       key: `finding:${n}`, kind: "finding", who: ideas.find((i) => i.id === f.node)?.name ?? "Main", text: `Finding: ${f.text}`, at: f.at,
       ideaId: f.node === stream.id ? null : f.node, state: null,
     })),
-    ...decisionRows(needs, nameOf),
+    ...decisionRows(asked, nameOf),
     ...lookRow(look.since),
   ];
 
@@ -128,9 +130,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
     if (view === "map" && !frame.split) setView("list");
   };
   const act: NeedActions = {
-    open: (id) => {
-      openAgent(id).then((r) => flash(`Opened: ${r.opened}`), (err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
-    },
+    ...openOnly(flash),
     selectIdea: go,
     resolve: async ({ idea }, accept) => (accept || confirmReject(idea) ? save({ op: "resolve", node: idea.id, accept }) : false),
     proceed: ({ held: row }) =>
@@ -142,8 +142,6 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
         return false;
       }),
     review: ({ held: row }) => setHeldId(row.id),
-    // Links of a hub project are answered in the agent's details.
-    answerLink: async () => false,
   };
   const reviewed = held.find((h) => h.id === heldId);
 
@@ -223,7 +221,8 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       </div>
     </div>
   );
-  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.kind !== "link" && n.idea?.id === idea!.id);
+  // A stopped worker of this computer belongs to no agent here, and no tab points to it, so it shows everywhere.
+  const ofIdea = (n: Need) => n.kind === "agent" || (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.kind !== "link" && n.idea?.id === idea!.id);
   const talk = (view !== "map" || frame.split) && (
     <main className={`ov-talk ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`} style={view === "map" ? { width: column?.width } : undefined}>
       {page.banner}
@@ -247,7 +246,6 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
               { label: "Messages between agents", onSelect: () => setMessages(true) },
               { label: "Read the hub again", onSelect: () => void load() },
             ],
-            [{ label: "Previous layout", onSelect: page.onPrevious }],
           ]} />
         </ToolGroup>
       </header>

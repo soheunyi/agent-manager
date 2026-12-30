@@ -65,7 +65,6 @@ export interface PageProps {
   talkFirst: boolean;
   onTalkFirst: () => void;
   onPlaceChange: (ideaId: string | null) => void;
-  onPrevious: () => void;
   flash: Flash;
 }
 
@@ -516,7 +515,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
       ],
       research.state === "absent" || research.state === "loading" ? [] : [{ label: connected ? "Project folder…" : "Connect project folder…", onSelect: () => setSheet("project") }],
-      [{ label: "Previous layout", onSelect: page.onPrevious }],
     ]} />
   );
   // Behind the map it keeps its width, so its lines and the reading place stay the same.

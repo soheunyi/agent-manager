@@ -5,8 +5,6 @@ import { placeIndex } from "../../shared/places.ts";
 import { BUSY, busyMs, segments, type Segment } from "../../shared/timeline.ts";
 import { useTimeline } from "./useTimeline.ts";
 
-export { WINDOWS } from "./useTimeline.ts";
-
 const ROLE_SHORT: Record<Role, string> = {
   "user-interface": "UI",
   coordinator: "retired",

@@ -4,13 +4,13 @@
 // - Fail-closed behavior on missing fixture dataset
 // - Zero live network requests (no /api/*, no port 7777) and zero page/console errors
 // - 360px / 540px / 840px / 900px / 1120px / 1440px responsive layout & zero horizontal overflow
-// - Center-width-aware inspector modes (sheet / overlay / docked / docked-wide)
-// - Single active detail surface on narrow viewports + Escape handling
+// - The details of an agent beside the map, or alone where there is no room for both
+// - Single active surface on narrow viewports + Escape handling
 // - All 4 fixture scenarios (ordinary, pending approval, done-with-open-descendant, 30-leaf wide map)
-// - All views (Workstreams, IdeaMap, Timeline, All sessions, Usage, Classic fallback)
+// - All views (Projects, Agents map, Timeline, All sessions, Search & Triage), and saved settings of removed layouts
 // - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
-// - Rail pick of a hidden done idea, Hide done staying off, inspector close keeping the camera,
-//   and a narrow drawer reopen cancelling the pending page scroll
+// - Jump to a hidden done agent, Hide done staying off, clearing the selection keeping the camera,
+//   and a narrow drawer opening over a page that stays still
 // - The ?message=N link from inbox notices opening a read-only message dialog
 
 import http from "node:http";
@@ -160,6 +160,32 @@ async function waitFor(fn, label, timeoutMs = 8000) {
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+// What a check can do in the page: find, click and type as a user would, on visible elements only.
+const PAGE_HELPERS = `window.__ui = {
+  all: (sel, text) => [...document.querySelectorAll(sel)].filter((e) => e.checkVisibility() && !e.closest('[inert]') &&
+    (text === undefined || e.textContent.includes(text) || (e.getAttribute('aria-label') || '').includes(text))),
+  click(sel, text) {
+    const e = this.all(sel, text)[0];
+    if (!e) throw new Error('Nothing to click: ' + sel + ' ' + (text || ''));
+    e.click();
+  },
+  type(el, value) {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+  escape: () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+  async jump(name) {
+    const soon = () => new Promise((r) => setTimeout(r, 60));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: /Mac/.test(navigator.platform), ctrlKey: !/Mac/.test(navigator.platform), bubbles: true }));
+    await soon();
+    this.type(document.querySelector('.ov-jump input'), name);
+    await soon();
+    this.click('.ov-jump [role=option]', name);
+    await soon();
+  },
+}`;
+
 async function setViewport(cdp, width, height) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     width,
@@ -297,10 +323,7 @@ async function main() {
     const cdp = await connectPage(wsUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
-    // These checks cover the previous layout; the app now opens on the overview.
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: 'try { localStorage.setItem("am-layout", JSON.stringify("previous")); } catch {}',
-    });
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_HELPERS });
     await cdp.send("Network.enable");
 
     cdp.on("Network.requestWillBeSent", (p) => {
@@ -327,19 +350,20 @@ async function main() {
     // 2. Load default fixture and verify zero live requests
     await setViewport(cdp, 1440, 900);
     await cdp.send("Page.navigate", { url: `${origin}/?fixture=default` });
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.page.shell-atlas'))`), "Atlas shell mount");
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-node').length >= 3`), "IdeaMap nodes rendered");
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov .ov-talk'))`), "Overview mount");
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-node').length >= 3`), "Agents map nodes rendered");
+    const overflow = () => cdp.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
+    const openAgent = async (name) => {
+      await cdp.evalJs(`__ui.jump(${JSON.stringify(name)})`);
+      await waitFor(() => cdp.evalJs(`document.querySelector('.ov-idea-head h1, .ov-proposal h1')?.textContent.includes(${JSON.stringify(name)}) ?? false`), `Agent page of ${name}`);
+    };
 
-    // 3. Verify center-width-aware inspector modes across viewports + zero horizontal overflow
+    // 3. The details of an agent stay beside the map or have the page alone, across viewports + zero horizontal overflow
     const viewportResults = [];
-    // Open idea-ord-inspector first via left rail
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Center-Width-Aware Inspector'));
-      if (!btn) throw new Error('Inspector idea rail button not found');
-      btn.click();
-    })()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.idea-panel'))`), "IdeaPanel open");
-    await saveShot(cdp, "m1a-1440-atlas");
+    await openAgent("Center-Width-Aware Inspector");
+    await cdp.evalJs(`__ui.click('[role=tab]', 'Details')`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-inspector .idea-panel').length === 1`), "Details open");
+    await saveShot(cdp, "m1a-1440-overview");
 
     for (const [w, h] of [
       [1440, 900],
@@ -351,105 +375,83 @@ async function main() {
     ]) {
       await setViewport(cdp, w, h);
       const metrics = await cdp.evalJs(`(() => {
-        const layout = document.querySelector('#ws-card-ws-ordinary .idea-layout');
-        const mode = layout?.getAttribute('data-inspector-mode') || null;
-        const layoutWidth = layout ? Math.round(layout.getBoundingClientRect().width) : 0;
-        const overflow = document.documentElement.scrollWidth - window.innerWidth;
-        const panelVisible = Boolean(document.querySelector('#ws-card-ws-ordinary .idea-panel'));
-        return { mode, layoutWidth, overflow, panelVisible };
+        const map = __ui.all('.ov-map-pane')[0]?.getBoundingClientRect() ?? null;
+        const talk = __ui.all('.ov-talk')[0]?.getBoundingClientRect() ?? null;
+        return {
+          mode: map && talk ? 'beside' : talk ? 'alone' : null,
+          covered: Boolean(map && talk && map.right > talk.left + 1),
+          talkWidth: talk ? Math.round(talk.width) : 0,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          panelVisible: __ui.all('.ov-inspector .idea-panel').length === 1,
+        };
       })()`);
       assert(metrics.overflow <= 1, `Horizontal overflow at ${w}px: +${metrics.overflow}px`);
-      assert(metrics.panelVisible, `Inspector vanished at ${w}px`);
-      if (w === 1120) await saveShot(cdp, "m1a-1120-overlay");
-      if (w === 360) {
-        assert(metrics.mode === "sheet", `Expected sheet at 360px, got ${metrics.mode}`);
-        await saveShot(cdp, "m1a-360-sheet");
-      }
-      if (w === 1120 || w === 900) {
-        // With both rails open at 900-1120px, center width is <780px, so inspector MUST overlay (not dock!).
-        assert(
-          metrics.layoutWidth < 780 ? metrics.mode === "overlay" || metrics.mode === "sheet" : true,
-          `Center width ${metrics.layoutWidth}px at ${w}px should not dock inspector (got ${metrics.mode})`,
-        );
-      }
-      viewportResults.push(`${w}px: mode=${metrics.mode} (center=${metrics.layoutWidth}px, overflow=${metrics.overflow})`);
+      assert(metrics.panelVisible, `Details vanished at ${w}px`);
+      assert(!metrics.covered, `The map covers the details at ${w}px`);
+      // Below 1160px there is no room for both, so the map must give way.
+      assert(metrics.mode === (w >= 1160 ? "beside" : "alone"), `Unexpected layout at ${w}px: ${JSON.stringify(metrics)}`);
+      if (w === 1120) await saveShot(cdp, "m1a-1120-alone");
+      if (w === 360) await saveShot(cdp, "m1a-360-details");
+      viewportResults.push(`${w}px: ${metrics.mode} (details=${metrics.talkWidth}px, overflow=${metrics.overflow})`);
     }
-    console.log("PASS [2/9] Multi-viewport overflow & center-width inspector:", viewportResults.join(" | "));
+    console.log("PASS [2/9] Multi-viewport overflow & details beside or instead of the map:", viewportResults.join(" | "));
 
-    // 4. Narrow-screen single active detail surface + Escape + Pending approval + 30-leaf at 360px
+    // 4. Narrow-screen single active surface + Escape + Pending approval + 30-leaf at 360px
     await setViewport(cdp, 360, 780);
-    // Clicking Menu drawer at 360px must close the open inspector so only ONE detail surface is active.
-    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav drawer open");
-    const inspectorClosedWhenNavOpen = await cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`);
-    assert(inspectorClosedWhenNavOpen, "Inspector stayed open when mobile nav drawer opened (violates 1-surface rule)");
+    await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-drawer').length === 1`), "Navigation drawer open");
+    const surfaces = await cdp.evalJs(`({
+      modals: document.querySelectorAll('[aria-modal=true]').length,
+      pageReachable: Boolean(document.elementFromPoint(350, 400)?.closest('.ov-talk')),
+    })`);
+    assert(surfaces.modals === 1 && !surfaces.pageReachable, `More than one active surface with the drawer open: ${JSON.stringify(surfaces)}`);
+    // Escape closes the drawer and keeps the agent that was open.
+    await cdp.evalJs(`__ui.escape()`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.ov-drawer') && document.querySelector('.ov-idea-head h1')?.textContent.includes('Center-Width-Aware Inspector')`), "Escape closed the drawer only");
 
-    // Select pending approval idea from nav drawer -> closes nav drawer and opens inspector with Accept/Reject!
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Add Keyboard Focus Trap Guard'));
-      if (!btn) throw new Error('Pending idea button not found in mobile nav drawer');
-      btn.click();
-    })()`);
-    await waitFor(
-      () => cdp.evalJs(`document.querySelectorAll('.atlas-drawer').length === 0 && Boolean(document.querySelector('#ws-card-ws-pending .idea-panel'))`),
-      "Pending inspector opened & mobile nav closed",
-    );
-    const pendingCheck = await cdp.evalJs(`(() => {
-      const panel = document.querySelector('#ws-card-ws-pending .idea-panel');
-      const acceptBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Accept');
-      const rejectBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Reject');
-      const overflow = document.documentElement.scrollWidth - window.innerWidth;
-      return { hasAccept: Boolean(acceptBtn), hasReject: Boolean(rejectBtn), overflow };
-    })()`);
-    assert(pendingCheck.hasAccept && pendingCheck.hasReject, "Missing Accept/Reject controls at 360px");
+    // Go to the pending agent through the drawer -> closes the drawer and shows it with Accept/Reject!
+    await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+    await openAgent("Add Keyboard Focus Trap Guard");
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.ov-drawer')`), "Drawer closed after the pick");
+    const pendingCheck = await cdp.evalJs(`({
+      hasAccept: __ui.all('.ov-dock button', 'Accept').length === 1,
+      hasReject: __ui.all('.ov-dock button', 'Reject').length === 1,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    })`);
+    assert(pendingCheck.hasAccept && pendingCheck.hasReject, `Missing Accept/Reject controls at 360px: ${JSON.stringify(pendingCheck)}`);
     assert(pendingCheck.overflow <= 1, `Pending approval overflow at 360px: +${pendingCheck.overflow}px`);
 
     // Click Accept in fixture mode and verify in-memory capture
-    await cdp.evalJs(`(() => {
-      const panel = document.querySelector('#ws-card-ws-pending .idea-panel');
-      const acceptBtn = [...panel.querySelectorAll('button')].find(b => b.textContent.trim() === 'Accept');
-      acceptBtn.click();
-    })()`);
+    await cdp.evalJs(`__ui.click('.ov-dock button', 'Accept')`);
     await waitFor(
       () => cdp.evalJs(`window.__AM_FIXTURE__.capturedWrites().some(w => w.path.includes('idea-pend-new/resolve'))`),
       "Accept write captured in memory",
     );
 
-    // Verify 30-leaf wide map at 360px (open Leaf 5.6 via nav drawer -> zero overflow + Accept/Reject visible)
-    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav reopened");
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 5.6: Check case 30'));
-      if (!btn) throw new Error('Leaf 5.6 not found in mobile nav');
-      btn.click();
-    })()`);
-    await waitFor(
-      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-wide-30 .idea-panel'))`),
-      "30-leaf inspector open at 360px",
-    );
-    const wideCheck = await cdp.evalJs(`({
-      nodeCount: document.querySelectorAll('#ws-card-ws-wide-30 .idea-node').length,
-      overflow: document.documentElement.scrollWidth - window.innerWidth,
-      hasAccept: [...document.querySelectorAll('#ws-card-ws-wide-30 .idea-panel button')].some(b => b.textContent.trim() === 'Accept')
-    })`);
-    assert(wideCheck.nodeCount >= 30, `Expected >=30 nodes in wide map, saw ${wideCheck.nodeCount}`);
-    assert(wideCheck.overflow <= 1, `30-leaf overflow at 360px: +${wideCheck.overflow}px`);
-    assert(wideCheck.hasAccept, "Leaf 5.6 Accept button missing at 360px");
+    // Verify 30-leaf wide map at 360px (open Leaf 5.6 -> zero overflow + Accept/Reject visible)
+    await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+    await openAgent("Leaf 5.6: Check case 30");
+    const leafOverflow = await overflow();
+    assert(leafOverflow <= 1, `30-leaf agent overflow at 360px: +${leafOverflow}px`);
+    assert(await cdp.evalJs(`__ui.all('.ov-dock button', 'Accept').length === 1`), "Leaf 5.6 Accept button missing at 360px");
+    await cdp.evalJs(`__ui.click('button', 'Show map')`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-node').length >= 30`), "30-leaf map open at 360px");
+    const wideOverflow = await overflow();
+    assert(wideOverflow <= 1, `30-leaf map overflow at 360px: +${wideOverflow}px`);
 
-    // Verify Escape closes inspector
-    await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.idea-panel').length === 0`), "Escape closed inspector");
+    // Verify Escape leaves the map for the agent
+    await cdp.evalJs(`__ui.escape()`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-idea-head h1, .ov-proposal h1', 'Leaf 5.6').length === 1`), "Escape closed the map");
     console.log("PASS [3/9] Narrow-screen single-surface, pending approvals, 30-leaf map, and Escape checks");
 
-    // 5. Done-with-open-descendant + Timeline + All sessions + Classic fallback
+    // 5. Done-with-open-descendant + Timeline + All sessions + saved settings of the removed layouts
     await setViewport(cdp, 1440, 900);
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Done Parent With Open Child'));
-      btn.click();
-    })()`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('#ws-card-ws-done-desc .idea-node').length >= 3`), "Done-descendant map expanded");
+    await cdp.evalJs(`__ui.jump('Done Parent With Open Child')`);
+    // The narrow page left the map for the list, and that choice stays.
+    await cdp.evalJs(`__ui.click('button', 'Show map')`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-node').length === 3`), "Done-descendant map shown");
     const ddCheck = await cdp.evalJs(`(() => {
-      const names = [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].map(e => e.textContent);
+      const names = [...document.querySelectorAll('.ov-node-name')].map(e => e.textContent);
       return {
         hasDoneParent: names.some(n => n.includes('Done Parent')),
         hasOpenChild: names.some(n => n.includes('Open Child')),
@@ -459,60 +461,50 @@ async function main() {
     assert(ddCheck.hasDoneParent && ddCheck.hasOpenChild && !ddCheck.hasDoneLeaf, `Unexpected done-descendant visibility: ${JSON.stringify(ddCheck)}`);
 
     // Open Timeline inside Ordinary workstream
-    await cdp.evalJs(`(() => {
-      const card = document.querySelector('#ws-card-ws-ordinary');
-      const tlBtn = [...card.querySelectorAll('button')].find(b => b.textContent.trim() === 'Timeline');
-      tlBtn.click();
-    })()`);
-    await waitFor(
-      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .timeline'))`),
-      "Timeline rendered",
-    );
+    await cdp.evalJs(`__ui.jump('Atlas Shell Workspace')`);
+    await cdp.evalJs(`__ui.click('.ov-talk button', 'More')`);
+    await cdp.evalJs(`__ui.click('[role=menuitem]', 'Timeline')`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-sheet .timeline'))`), "Timeline rendered");
+    await cdp.evalJs(`__ui.escape()`);
 
-    // Check All sessions (List & Timeline) at 360px and Classic fallback
+    // Check All sessions and its Timeline at 360px
     await setViewport(cdp, 360, 780);
-    await cdp.evalJs(`document.querySelector('button[aria-label="Open navigation"]').click()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.atlas-drawer.drawer-nav'))`), "Mobile nav for All sessions");
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-drawer .atlas-nav-btn')].find(b => b.textContent.includes('All sessions')).click()`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.project').length >= 2`), "All sessions list rendered");
-    const allOverflow = await cdp.evalJs(`document.documentElement.scrollWidth - window.innerWidth`);
+    await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-drawer'))`), "Drawer for All sessions");
+    await cdp.evalJs(`__ui.click('.ov-rail button', 'All sessions')`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-sessions .ov-table').length >= 2`), "All sessions list rendered");
+    const allOverflow = await overflow();
     assert(allOverflow <= 1, `All sessions overflow at 360px: +${allOverflow}px`);
+    await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-drawer'))`), "Drawer for Timeline");
+    await cdp.evalJs(`__ui.click('.ov-rail button', 'Timeline')`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-timeline'))`), "Timeline section rendered");
+    const timelineOverflow = await overflow();
+    assert(timelineOverflow <= 1, `Timeline overflow at 360px: +${timelineOverflow}px`);
 
-    // Classic fallback toggle
+    // Settings that an earlier version saved must still open the page of today.
     await setViewport(cdp, 1280, 860);
-    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
-    await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic'`), "Classic full-width fallback active");
-    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
-    await waitFor(() => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`), "Atlas 3-column restored");
-    console.log("PASS [4/9] Done-with-open-descendant, Timeline, All sessions, and Classic fallback");
+    for (const [layout, shell] of [["previous", "atlas"], ["previous", "classic"], ["overview", "classic"]]) {
+      await cdp.evalJs(`localStorage.clear(); localStorage.setItem('am-layout', JSON.stringify(${JSON.stringify(layout)})); localStorage.setItem('am-shell-mode', JSON.stringify(${JSON.stringify(shell)}))`);
+      await cdp.send("Page.navigate", { url: `${origin}/?fixture=default&saved=${layout}-${shell}` });
+      await waitFor(() => cdp.evalJs(`location.search.includes('saved=${layout}-${shell}') && document.querySelectorAll('.ov .ov-node').length >= 3`), `Overview with saved ${layout}/${shell}`);
+      await cdp.evalJs(`__ui.click('.ov-talk button', 'More')`);
+      assert(await cdp.evalJs(`__ui.all('[role=menuitem]').length > 0 && !document.body.textContent.includes('Previous layout')`), "The menu still offers a removed layout");
+      assert(await cdp.evalJs(`localStorage.getItem('am-layout') === JSON.stringify(${JSON.stringify(layout)}) && localStorage.getItem('am-shell-mode') === JSON.stringify(${JSON.stringify(shell)})`), "A saved setting of a removed layout was changed");
+    }
+    console.log("PASS [4/9] Done-with-open-descendant, Timeline, All sessions, and saved settings of removed layouts");
 
     // 6. Selection, focus, and unsent draft preservation across simulated SSE snapshot refreshes
     await setViewport(cdp, 1440, 900);
+    await cdp.evalJs(`__ui.jump('Atlas Shell Workspace')`);
+    await openAgent("Center-Width-Aware Inspector");
+    await cdp.evalJs(`__ui.click('[role=tab]', 'Details')`);
+    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-inspector .idea-panel input'))`), "Details input mounted");
     await cdp.evalJs(`(() => {
-      const wsBtn = [...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Atlas Shell Workspace'));
-      if (wsBtn) wsBtn.click();
-    })()`);
-    await waitFor(
-      () => cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].some(b => b.textContent.includes('Center-Width-Aware Inspector'))`),
-      "Ordinary workstream ideas visible in rail",
-    );
-    await cdp.evalJs(`(() => {
-      const btn = [...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Center-Width-Aware Inspector'));
-      btn.click();
-    })()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-ordinary .idea-panel input'))`), "Inspector input mounted");
-    await cdp.evalJs(`(() => {
-      const setNative = (el, val) => {
-        const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, val);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      };
-      const routerDraft = document.querySelector('#atlas-router-draft');
-      setNative(routerDraft, 'unsent router draft 456');
-      const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
-      const descInput = [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this agent is for'));
+      __ui.type(document.querySelector('.ov-composer textarea'), 'unsent message draft 456');
+      const descInput = [...document.querySelectorAll('.ov-inspector input')].find(i => i.placeholder.includes('what this agent is for'));
       descInput.focus();
-      setNative(descInput, 'unsent inspector draft 123');
+      __ui.type(descInput, 'unsent inspector draft 123');
     })()`);
 
     // Trigger simulated live SSE snapshot refresh
@@ -523,88 +515,82 @@ async function main() {
     await new Promise((r) => setTimeout(r, 150));
 
     const preserved = await cdp.evalJs(`(() => {
-      const panel = document.querySelector('#ws-card-ws-ordinary .idea-panel');
+      const panel = document.querySelector('.ov-inspector .idea-panel');
       const descInput = panel ? [...panel.querySelectorAll('input')].find(i => i.placeholder.includes('what this agent is for')) : null;
-      const routerDraft = document.querySelector('#atlas-router-draft');
       return {
         panelOpen: Boolean(panel),
+        agent: document.querySelector('.ov-idea-head h1')?.textContent ?? null,
         descValue: descInput?.value ?? null,
         focusPreserved: document.activeElement === descInput,
-        routerValue: routerDraft?.value ?? null,
+        messageValue: document.querySelector('.ov-composer textarea')?.value ?? null,
       };
     })()`);
-    assert(preserved.panelOpen, "Inspector closed during snapshot refresh");
+    assert(preserved.panelOpen && preserved.agent?.includes("Center-Width-Aware Inspector"), `Details closed during snapshot refresh: ${preserved.agent}`);
     assert(preserved.descValue === "unsent inspector draft 123", `Inspector draft lost: ${preserved.descValue}`);
     assert(preserved.focusPreserved, "Keyboard focus lost during snapshot refresh");
-    assert(preserved.routerValue === "unsent router draft 456", `Router draft lost: ${preserved.routerValue}`);
+    assert(preserved.messageValue === "unsent message draft 456", `Message draft lost: ${preserved.messageValue}`);
     console.log("PASS [5/9] Selection, focus, and unsent drafts preserved across live refresh");
 
-    // 7. Rail picks of a hidden done idea, Hide done, inspector close, and a superseded narrow scroll
-    await setViewport(cdp, 1440, 900);
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-ws-btn')].find(b => b.textContent.includes('Done Parent With Open Child')).click()`);
-    await waitFor(
-      () => cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].some(b => b.textContent.includes('Archived Scratch Experiment'))`),
-      "Done leaf listed in rail",
-    );
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Archived Scratch Experiment')).click()`);
-    await waitFor(
-      () => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-done-desc .idea-panel')) && [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf'))`),
-      "Rail pick of a hidden done idea reveals it and opens its panel",
-    );
-    assert(await cdp.evalJs(`localStorage.getItem('am-ideas-show-done') === 'true'`), "Show done not turned on for a rail pick of a hidden done idea");
-    await cdp.evalJs(`document.querySelector('#ws-card-ws-done-desc button.link[aria-pressed="true"]').click()`);
-    await waitFor(
-      () => cdp.evalJs(`!document.querySelector('#ws-card-ws-done-desc .idea-panel') && ![...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf'))`),
-      "Hide done hides the selected done idea and closes its panel",
-    );
+    // 7. A jump to a hidden done agent, Hide done, leaving an agent, and the drawer right after a pick
+    await cdp.evalJs(`__ui.jump('Done Parent With Open Child')`);
+    await openAgent("Archived Scratch Experiment");
+    const doneLeafShown = `[...document.querySelectorAll('.ov-node-name')].some(e => e.textContent.includes('Done Leaf'))`;
+    await waitFor(() => cdp.evalJs(doneLeafShown), "Jump to a hidden done agent reveals it on the map");
+    assert(await cdp.evalJs(`localStorage.getItem('am-ideas-show-done') === 'true'`), "Show done not turned on for a jump to a hidden done agent");
+    await cdp.evalJs(`__ui.click('.ov-map-pane button[aria-pressed="true"]', 'Show done')`);
+    await waitFor(() => cdp.evalJs(`!${doneLeafShown}`), "Hide done hides the open done agent on the map");
+    // Its chat is a page of its own here, not a panel on the map, so it stays.
     await new Promise((r) => setTimeout(r, 500));
     const hideDone = await cdp.evalJs(`({
       stored: localStorage.getItem('am-ideas-show-done'),
-      doneLeafShown: [...document.querySelectorAll('#ws-card-ws-done-desc .idea-name')].some(e => e.textContent.includes('Done Leaf')),
-      pressed: document.querySelector('#ws-card-ws-done-desc button.link[aria-pressed]')?.getAttribute('aria-pressed'),
+      doneLeafShown: ${doneLeafShown},
+      agentOpen: Boolean(document.querySelector('.ov-idea-head, .ov-proposal')),
+      pressed: __ui.all('.ov-map-pane button[aria-pressed]', 'done')[0]?.getAttribute('aria-pressed'),
     })`);
+    assert(hideDone.agentOpen, "Hide done closed the chat of the open agent");
     assert(hideDone.stored === "false" && !hideDone.doneLeafShown && hideDone.pressed === "false", `Hide done turned itself back on: ${JSON.stringify(hideDone)}`);
 
-    const mapTransform = `document.querySelector('#ws-card-ws-wide-30 .react-flow__viewport')?.style.transform`;
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 1.2: Check case 2')).click()`);
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('#ws-card-ws-wide-30 .idea-panel'))`), "Wide-map inspector open from rail");
+    await cdp.evalJs(`__ui.jump('Leaf 1.2: Check case 2')`);
+    await waitFor(() => cdp.evalJs(`document.querySelector('.ov-idea-head h1, .ov-proposal h1')?.textContent.includes('Leaf 1.2')`), "Wide-map agent open");
+    await cdp.evalJs(`__ui.click('.ov-talk .ov-bar button', 'Main')`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.ov-idea-head, .ov-proposal')`), "Left the wide-map agent");
     await new Promise((r) => setTimeout(r, 800));
+    // Main is selected now. Move the map away from it, then open Activity, which selects nothing.
+    const mapTransform = `document.querySelector('.ov-map-pane .react-flow__viewport')?.style.transform`;
+    const restTransform = await cdp.evalJs(mapTransform);
+    const pane = await cdp.evalJs(`(() => { const r = document.querySelector('.ov-map-pane .react-flow').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...pane, deltaX: 0, deltaY: 260 });
+    await waitFor(async () => (await cdp.evalJs(mapTransform)) !== restTransform, "The map moved with the wheel");
+    await new Promise((r) => setTimeout(r, 500));
     const openTransform = await cdp.evalJs(mapTransform);
-    await cdp.evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-    await waitFor(() => cdp.evalJs(`!document.querySelector('#ws-card-ws-wide-30 .idea-panel')`), "Escape closed wide-map inspector");
+    await cdp.evalJs(`__ui.click('.ov-talk .ov-bar button', 'Activity')`);
+    await waitFor(() => cdp.evalJs(`!document.querySelector('.ov-node.selected')`), "Activity selects no agent");
     await new Promise((r) => setTimeout(r, 800));
     const closedTransform = await cdp.evalJs(mapTransform);
-    assert(openTransform && openTransform === closedTransform, `Closing the inspector moved the map camera: ${openTransform} -> ${closedTransform}`);
+    assert(openTransform && openTransform === closedTransform, `Clearing the selection moved the map camera: ${openTransform} -> ${closedTransform}`);
 
-    // Narrow: reopening a drawer right after a drawer pick clears the selection, so the pick's
-    // pending page scroll must not run.
+    // Narrow: opening the drawer right after a pick must not move the page under it.
     await setViewport(cdp, 820, 900);
     const staleScroll = await cdp.evalJs(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const frame = () => new Promise((r) => requestAnimationFrame(r));
-      const results = {};
-      for (const reopen of ['Open navigation', 'Open activity panel']) {
-        window.scrollTo(0, 0);
-        document.querySelector('button[aria-label="Open navigation"]').click();
-        await sleep(300);
-        [...document.querySelectorAll('.atlas-drawer .atlas-rail-idea-btn')].find(b => b.textContent.includes('Leaf 1.2: Check case 2')).click();
-        await frame();
-        const orig = window.scrollTo;
-        let calls = 0;
-        window.scrollTo = (...args) => { calls += 1; return orig.apply(window, args); };
-        document.querySelector('button[aria-label="' + reopen + '"]').click();
-        await sleep(800);
-        window.scrollTo = orig;
-        results[reopen] = { calls, panelOpen: Boolean(document.querySelector('.idea-panel')) };
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        await sleep(200);
-      }
-      return results;
+      window.scrollTo(0, 0);
+      __ui.click('button', 'Show the sidebar');
+      await sleep(300);
+      __ui.click('.ov-drawer .ov-row', 'Leaf 1.2: Check case 2');
+      await frame();
+      const orig = window.scrollTo;
+      let calls = 0;
+      window.scrollTo = (...args) => { calls += 1; return orig.apply(window, args); };
+      __ui.click('button', 'Show the sidebar');
+      await sleep(800);
+      window.scrollTo = orig;
+      const result = { calls, top: window.scrollY, modals: document.querySelectorAll('[aria-modal=true]').length };
+      __ui.escape();
+      return result;
     })()`);
-    for (const [reopen, r] of Object.entries(staleScroll)) {
-      assert(r.calls === 0 && !r.panelOpen, `Stale idea scroll ran after "${reopen}" at 820px: ${JSON.stringify(r)}`);
-    }
-    console.log("PASS [6/9] Rail pick reveals a hidden done idea, Hide done stays off, inspector close keeps the camera, drawer reopen cancels the pending scroll");
+    assert(staleScroll.calls === 0 && staleScroll.top === 0 && staleScroll.modals === 1, `The page moved under the drawer at 820px: ${JSON.stringify(staleScroll)}`);
+    console.log("PASS [6/9] Jump reveals a hidden done agent, Hide done stays off, clearing the selection keeps the camera, the drawer opens over a still page");
 
     // 8. ?message=N (the link in an inbox notice) opens a read-only message dialog
     await setViewport(cdp, 1440, 900);
@@ -638,79 +624,57 @@ async function main() {
     assert(consoleErrors.length === 0, `Console errors: ${JSON.stringify(consoleErrors)}`);
     console.log(`PASS [8/10] Zero live side effects (${requests.length} static fixture requests only, 0 /api calls, 0 errors)`);
 
-    // 8b. PR 1 status dots in fixture mode:
-    // - Rail dots have no numbers and every dot has a tooltip
-    // - Search & Triage rail item has no badge
-    // - Mark read on Search & Triage makes green -> grey
+    // 8b. Status marks in fixture mode:
+    // - Marks have no numbers and every mark says what it means
+    // - Search & Triage in the rail has no badge
+    // - Mark as read on Search & Triage turns a new reply into a seen one
     await setViewport(cdp, 1280, 860);
     await cdp.send("Page.navigate", { url: `${origin}/?fixture=ordinary` });
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.atlas-rail .dot').length > 0`), "Fixture rail status dots rendered");
-    const railDotCheck = await cdp.evalJs(`(() => {
-      const dots = [...document.querySelectorAll('.atlas-rail .dot')];
-      const dotTexts = dots.map((d) => (d.textContent || '').trim()).filter(Boolean);
-      const missingTooltip = dots.filter((d) => !(d.getAttribute('title') || '').trim()).length;
-      const navBtns = [...document.querySelectorAll('.atlas-nav-btn')];
-      const searchBtn = navBtns.find((b) => (b.textContent || '').includes('Search & Triage'));
-      const searchBadges = searchBtn ? searchBtn.querySelectorAll('.atlas-badge, .atlas-nav-count').length : -1;
-      const oldUnreadOrStar = [...document.querySelectorAll('.atlas-rail .atlas-badge')].filter((b) => {
-        const t = (b.textContent || '').trim();
-        return t.startsWith('●') || t.includes('★') || t === 'active';
-      }).length;
-      return { dotCount: dots.length, dotTexts, missingTooltip, searchBadges, oldUnreadOrStar };
+    const marks = `.ov-rail .ov-glyph, .ov-streams .ov-glyph, .ov-map-pane .ov-glyph`;
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('${marks}').length > 0`), "Fixture status marks rendered");
+    const markCheck = await cdp.evalJs(`(() => {
+      const all = [...document.querySelectorAll('${marks}')];
+      return {
+        count: all.length,
+        numbers: all.filter((m) => /\\d/.test(m.textContent || '')).length,
+        missingTooltip: all.filter((m) => !(m.querySelector('title')?.textContent || '').trim()).length,
+        searchBadges: document.querySelectorAll('.ov-rail-btn.is-search .ov-glyph, .ov-rail-btn.is-search .ov-count').length,
+        oldUnreadOrStar: [...document.querySelectorAll('.ov-rail *, .ov-streams *')].filter((e) => /[●★]/.test(e.textContent || '')).length,
+      };
     })()`);
-    assert(railDotCheck.dotCount > 0, `Expected rail dots in ordinary fixture: ${JSON.stringify(railDotCheck)}`);
-    assert(railDotCheck.dotTexts.length === 0, `Rail dots must not contain numbers: ${JSON.stringify(railDotCheck)}`);
-    assert(railDotCheck.missingTooltip === 0, `Every rail dot must have a tooltip: ${JSON.stringify(railDotCheck)}`);
-    assert(railDotCheck.searchBadges === 0, `Search & Triage rail item must have no badge: ${JSON.stringify(railDotCheck)}`);
-    assert(railDotCheck.oldUnreadOrStar === 0, `Old unread/star/active badges must be removed from rail: ${JSON.stringify(railDotCheck)}`);
+    assert(markCheck.count > 0, `Expected status marks in ordinary fixture: ${JSON.stringify(markCheck)}`);
+    assert(markCheck.numbers === 0, `Status marks must not contain numbers: ${JSON.stringify(markCheck)}`);
+    assert(markCheck.missingTooltip === 0, `Every status mark must have a tooltip: ${JSON.stringify(markCheck)}`);
+    assert(markCheck.searchBadges === 0, `Search & Triage must have no badge: ${JSON.stringify(markCheck)}`);
+    assert(markCheck.oldUnreadOrStar === 0, `Old unread/star badges must stay removed: ${JSON.stringify(markCheck)}`);
 
-    // Switch to Search & Triage and verify Mark read turns green -> grey
-    await cdp.evalJs(`[...document.querySelectorAll('.atlas-nav-btn')].find((b) => (b.textContent || '').includes('Search & Triage')).click()`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.triage-session-item .dot.s-done').length > 0`), "Green dot visible in Search & Triage");
-    await cdp.evalJs(`document.querySelector('.triage-session-item .triage-mark-btn').click()`);
+    await cdp.evalJs(`__ui.click('.ov-rail button', 'Search & Triage')`);
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-hits .ov-glyph.is-reply').length > 0`), "New reply visible in Search & Triage");
+    await cdp.evalJs(`document.querySelector('.ov-hits .ov-glyph.is-reply').closest('button').click()`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-reader button', 'Mark as read').length === 1`), "Mark as read offered");
+    await cdp.evalJs(`__ui.click('.ov-reader button', 'Mark as read')`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelectorAll('.triage-session-item .dot.s-done').length === 0 && document.querySelectorAll('.triage-session-item .dot.s-idle').length > 0`),
-      "Mark read turned green dot grey in Search & Triage",
+      () => cdp.evalJs(`document.querySelectorAll('.ov-hits .ov-glyph.is-reply').length === 0 && document.querySelectorAll('.ov-hits .ov-glyph.is-seen').length > 0`),
+      "Mark as read turned the new reply into a seen one",
     );
-    console.log("PASS [9/10] Status dots: rail dots without numbers, tooltips present, Search & Triage has no badge, Mark read turns green -> grey");
+    console.log("PASS [9/10] Status marks: no numbers, tooltips present, Search & Triage has no badge, Mark as read turns a new reply into a seen one");
 
-    // 10. Normal dist/web build: the Atlas shell is live (saved am-shell-mode="atlas" is honored),
-    //    and the toggle switches to the Classic full-width view and back.
+    // 10. Normal dist/web build: the live page opens, also with the settings of a removed layout.
     const normalRequests = [];
     cdp.on("Network.requestWillBeSent", (p) => {
       normalRequests.push(p.request.url);
     });
     await setViewport(cdp, 1280, 860);
     await cdp.send("Page.navigate", { url: `${normalSrv.origin}/` });
-    await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.page'))`), "Normal build initial mount");
-    await cdp.evalJs(`localStorage.setItem('am-shell-mode', JSON.stringify('atlas'))`);
+    await waitFor(() => cdp.evalJs(`document.querySelector('.conn')?.textContent === 'no token' && document.body.textContent.includes('Open the link that the server printed at startup')`), "Normal build without a token says how to get one");
+    await cdp.evalJs(`localStorage.setItem('am-shell-mode', JSON.stringify('classic')); localStorage.setItem('am-layout', JSON.stringify('previous'))`);
     await cdp.send("Page.navigate", { url: `${normalSrv.origin}/?token=${normalSrv.token}` });
     await waitFor(
-      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas' && document.querySelectorAll('.atlas-rail, .atlas-side').length > 0`),
-      "Normal build rendered the live Atlas shell",
+      () => cdp.evalJs(`document.querySelectorAll('.ov').length === 1 && document.body.textContent.includes('Synthetic Classic Workstream')`),
+      "Normal build rendered the synthetic workstream in the overview",
     );
-    const atlasCheck = await cdp.evalJs(`({
-      toggleBtns: document.querySelectorAll('.shell-toggle-btn').length,
-    })`);
-    assert(atlasCheck.toggleBtns >= 1, `Normal Atlas build must expose the Classic toggle: ${JSON.stringify(atlasCheck)}`);
-    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
-    await waitFor(
-      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'classic' && document.body.textContent.includes('Synthetic Classic Workstream')`),
-      "Normal build toggled to Classic and rendered synthetic workstream",
-    );
-    const normalCheck = await cdp.evalJs(`({
-      atlasRails: document.querySelectorAll('.atlas-rail, .atlas-side').length,
-      toggleBtns: document.querySelectorAll('.shell-toggle-btn').length,
-      connText: document.querySelector('.conn')?.textContent?.trim() || null,
-    })`);
-    assert(normalCheck.atlasRails === 0, `Classic view rendered Atlas rails: ${normalCheck.atlasRails}`);
-    assert(normalCheck.toggleBtns === 1, `Classic view must expose the Atlas toggle: ${normalCheck.toggleBtns}`);
-    assert(normalCheck.connText === "live", `Expected synthetic SSE live state, got: ${normalCheck.connText}`);
-    await cdp.evalJs(`document.querySelector('.shell-toggle-btn').click()`);
-    await waitFor(
-      () => cdp.evalJs(`document.querySelector('.page')?.getAttribute('data-shell-mode') === 'atlas'`),
-      "Normal build toggled back to Atlas",
-    );
+    // The banner stands there while the connection is lost.
+    assert(await cdp.evalJs(`!document.querySelector('.ov-banner')`), "Expected synthetic SSE live state");
     // Live mode: the dialog must wait for the token. React runs its fetch effect before the effect
     // that sets the token, so an ungated dialog sends its first request without one.
     await cdp.send("Page.navigate", { url: `${normalSrv.origin}/?token=${normalSrv.token}&message=7` });
@@ -733,7 +697,7 @@ async function main() {
     assert(normalLeaks.length === 0, `Normal-build regression leaked requests outside synthetic server: ${JSON.stringify(normalLeaks)}`);
     assert(pageErrors.length === 0, `Uncaught page errors after normal build check: ${JSON.stringify(pageErrors)}`);
     assert(consoleErrors.length === 0, `Console errors after normal build check: ${JSON.stringify(consoleErrors)}`);
-    console.log("PASS [9/9] Normal dist/web build serves the live Atlas shell (saved pref honored, Classic toggle both ways, synthetic SSE verified, message dialog waits for the token)");
+    console.log("PASS [10/10] Normal dist/web build opens the overview (settings of removed layouts ignored, synthetic SSE verified, message dialog waits for the token)");
   } finally {
     proc.kill("SIGTERM");
     await new Promise((r) => {
