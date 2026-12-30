@@ -37,6 +37,7 @@ export async function verifyHubMail(server,cdp,waitFor,assert){
   const run=code=>cdp.evalJs(`(()=>{const root=document.querySelector(".ov-sheet");const find=s=>root?.querySelector(s);const send=()=>find(".edge-continue-btn");${code}})()`);
   await waitFor(()=>cdp.evalJs(`document.querySelector(".ov-stream.is-open")?.textContent.includes("Mounted") ?? false`),"Mounted hub messages");
   await cdp.evalJs(`__ui.click(".ov-talk button","More")`);
+  assert(await cdp.evalJs(`__ui.all("[role=menuitem]","Messages between agents")[0].textContent.includes("3 unread")`),"The menu does not say how many messages are unread");
   await cdp.evalJs(`__ui.click("[role=menuitem]","Messages between agents")`);
   await waitFor(()=>run('return find(".edge-exchange-text")?.textContent==="First hold"'),"Oldest hold");
   await cdp.evalJs("__ui.escape()");
