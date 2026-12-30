@@ -1,9 +1,9 @@
 // Every session on this computer and the hosts it can see, under how much of each subscription is left.
 
 import { useMemo, useState, type ReactNode } from "react";
-import { REACHABILITY_LABEL } from "../RemoteHosts.tsx";
+import { REACHABILITY_LABEL } from "../remoteHostText.ts";
 import type { ProviderUsage, Snapshot } from "../../../shared/types.ts";
-import { authLines } from "../Alerts.tsx";
+import { authLines } from "../providerAlerts.ts";
 import { openAgent } from "../api.ts";
 import { GlyphMark } from "./controls.tsx";
 import { FrameView, SideToggle, type Frame } from "./Frame.tsx";

@@ -3,6 +3,7 @@
 import type { ProviderUsage, UsageWindow } from "../../shared/types.ts";
 import { isAgyAuthUnavailable } from "../../shared/providerAuth.ts";
 import { formatPaceNote } from "../../shared/usageScore.ts";
+import { headroomClass } from "./usageLevel.ts";
 
 const LABELS: Record<string, string> = { "gemini:five_hour": "5h", "gemini:weekly": "7d", five_hour: "5h", seven_day: "7d", primary: "5h", secondary: "7d" };
 
@@ -56,14 +57,6 @@ export function untilReset(at: number | null, now: number): string {
   if (min < 60) return `${min}m`;
   if (min < 2880) return `${Math.round(min / 60)}h`;
   return `${Math.round(min / 1440)}d`;
-}
-
-export function headroomClass(u: ProviderUsage): string {
-  if (u.authError) return "auth";
-  if (u.stale || u.headroom === null) return "unknown";
-  if (u.headroom > 30) return "ok";
-  if (u.headroom >= 10) return "warn";
-  return "low";
 }
 
 /** Antigravity reports other models too; the chip shows the gemini windows only. Shortest window first (5h before 7d). */

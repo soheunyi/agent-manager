@@ -30,7 +30,6 @@ import type {
   NotificationStatusView,
   PromptRequest,
   RegisterExperimentLogRequest,
-  RemoteInventorySnapshot,
   RouterFindRequest,
   RouterFindResponse,
   RouterSendRequest,
@@ -364,12 +363,6 @@ export function continueHeldPeerRow(row: HeldContinueTarget): Promise<PeerExchan
   return continuePeerExchange(row.id, row.pausedRevision, row.exchangeId);
 }
 
-/** Read-only M4a remote herdr host inventory and reachability snapshot. */
-export function readRemoteInventory(workstreamId?: string): Promise<RemoteInventorySnapshot> {
-  const qs = workstreamId ? `?workstreamId=${encodeURIComponent(workstreamId)}` : "";
-  return request("GET", `/api/remote-inventory${qs}`);
-}
-
 // M1b: Single-owner sticky-note To-dos and scoped 10-step undo.
 
 export function listWorkstreamTodos(workstreamId: string): Promise<WorkstreamTodosView> {
@@ -432,10 +425,6 @@ export function readTriage(): Promise<AttentionTriageSnapshot> {
 
 export function markTriageRead(body: MarkReadRequest): Promise<MarkReadResponse> {
   return request("POST", "/api/triage/mark-read", body);
-}
-
-export function rebuildTranscriptIndex(): Promise<{ rebuilt: boolean; triage: AttentionTriageSnapshot }> {
-  return request("POST", "/api/triage/rebuild");
 }
 
 // M4c: Dedicated read-only phone projection management (desktop 127.0.0.1 control API only).

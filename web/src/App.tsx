@@ -1,21 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentSource, AgentStatus, AgentView, AttentionTriageSnapshot, ParentSource, Snapshot, SourceHealth, WorkstreamView } from "../../shared/types.ts";
 import { resolveAgentDot } from "../../shared/statusDot.ts";
 import { StatusDot } from "./StatusDot.tsx";
 import { mostUrgentDescendant, subtreeAgents, type TreeNode } from "../../shared/tree.ts";
-import { requestToken, shareToken, takeToken } from "./token.ts";
 import { placeIndex, type Place } from "../../shared/places.ts";
-import { SNAPSHOT_DELTA_PARAM, TRIAGE_DELTA_PARAM } from "../../shared/wireFrame.ts";
 import {
   addWorkstreamThread,
   createWorkstream,
   deleteWorkstream,
-  openAgent,
   patchAgent,
   patchWorkstream,
   removeWorkstreamThread,
-  applyWireFrame,
-  setToken,
 } from "./api.ts";
 import { AppNote, Conversation } from "./Conversation.tsx";
 import { Timeline, WINDOWS } from "./Timeline.tsx";
@@ -31,7 +26,10 @@ import { allSessionsGroups, filterVisibleHelpers, hasReliableStatus } from "../.
 import { SHOW_SUBAGENTS_KEY } from "./subagentFold.ts";
 import { BlockedDispatchAlerts } from "./WorkerVisibility.tsx";
 import { useStored } from "./useStored.ts";
-import { getRuntimeFixture } from "./fixtureMode.ts";
+import { useNoticeLinks } from "./noticeLinks.ts";
+import { OpenButton } from "./OpenButton.tsx";
+import { Toast, useToast, type Flash } from "./Toast.tsx";
+import { useSnapshot } from "./useSnapshot.ts";
 import { AtlasActivityRail, AtlasLeftRail, type PrimaryTab } from "./AtlasShell.tsx";
 import { AllTodosView } from "./TodoMemo.tsx";
 import { SearchTriageView } from "./SearchTriage.tsx";
@@ -48,8 +46,6 @@ import {
   type NarrowSurface,
   type ShellMode,
 } from "./shellLayout.ts";
-
-type Conn = "connecting" | "live" | "lost" | "no-token" | "fixture" | "fixture-error";
 
 const SOURCE_LABEL: Record<AgentSource | "registry", string> = {
   herdr: "herdr",
@@ -92,109 +88,7 @@ type Layout = "overview" | "previous";
 const LAYOUT_KEY = "am-layout";
 const isLayout = (v: unknown): v is Layout => v === "overview" || v === "previous";
 
-export function useSnapshot(): {
-  snapshot: Snapshot | null;
-  conn: Conn;
-  streamEpoch: number;
-  fixtureError: string | null;
-  fixtureName: string | null;
-} {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [conn, setConn] = useState<Conn>("connecting");
-  const [streamEpoch, setStreamEpoch] = useState(0);
-  const [fixtureError, setFixtureError] = useState<string | null>(null);
-  const [fixtureName, setFixtureName] = useState<string | null>(null);
-  useEffect(() => {
-    const fixture = getRuntimeFixture();
-    if (fixture.active) {
-      setToken(null);
-      if (!fixture.store) {
-        setFixtureError(fixture.error ?? "Fixture mode failed closed.");
-        setConn("fixture-error");
-        return;
-      }
-      setFixtureError(null);
-      setFixtureName(fixture.store.datasetName);
-      setConn("fixture");
-      return fixture.store.subscribe((next) => {
-        setSnapshot(next);
-        setConn("fixture");
-      });
-    }
-    let alive = true;
-    let es: EventSource | null = null;
-    let stopSharing = () => {};
-    // The last snapshot of this page: a frame that leaves out an unchanged triage reuses its triage.
-    let last: Snapshot | null = null;
-    // Track stream outages and manual reconnects so views caching off-stream data (All sessions) revalidate on recovery.
-    let disconnected = false;
-    const markConnected = () => {
-      if (disconnected) {
-        disconnected = false;
-        setStreamEpoch((n) => n + 1);
-      }
-    };
-    const connect = (token: string) => {
-      // EventSource cannot set headers, so the token and delta opt-in go in the query string (local only).
-      const source = new EventSource(
-        `/api/events?token=${encodeURIComponent(token)}&${TRIAGE_DELTA_PARAM}=1&${SNAPSHOT_DELTA_PARAM}=1`,
-      );
-      es = source;
-      source.onopen = () => {
-        if (!alive || es !== source) return;
-        markConnected();
-        setConn("live");
-      };
-      source.onmessage = (e: MessageEvent<string>) => {
-        if (!alive || es !== source) return;
-        const next = applyWireFrame(e.data, last);
-        if (!next) {
-          // The frame names a triage revision this page does not hold. A new connection starts complete.
-          disconnected = true;
-          es = null;
-          source.close();
-          if (alive) connect(token);
-          return;
-        }
-        markConnected();
-        last = next;
-        setSnapshot(next);
-        setConn("live");
-      };
-      source.onerror = () => {
-        if (!alive || es !== source) return;
-        disconnected = true;
-        setConn("lost");
-      };
-    };
-    const start = (token: string) => {
-      setToken(token);
-      stopSharing = shareToken(token);
-      connect(token);
-    };
-    const token = takeToken();
-    if (token) start(token);
-    else {
-      // A new tab (for example one opened from a notice link) can borrow the token from an open tab.
-      void requestToken().then((borrowed) => {
-        if (!alive) return;
-        if (borrowed) start(borrowed);
-        else {
-          setToken(null);
-          setConn("no-token");
-        }
-      });
-    }
-    return () => {
-      alive = false;
-      const current = es;
-      es = null;
-      current?.close();
-      stopSharing();
-    };
-  }, []);
-  return { snapshot, conn, streamEpoch, fixtureError, fixtureName };
-}
+export { useSnapshot };
 
 /** Nodes with more children than this start collapsed (Codex threads can have dozens). */
 const AUTO_COLLAPSE_CHILDREN = 8;
@@ -237,48 +131,6 @@ function shortPath(p: string): { name: string; parent: string } {
 
 function whereLabel(a: AgentView): string {
   return a.herdr ? a.herdr.paneId : a.stopped?.paneId ?? SOURCE_LABEL[a.source];
-}
-
-const OPEN_HINT: Record<AgentSource, string> = {
-  herdr: "Focus this pane in herdr",
-  "claude-app": "Open this session in the Claude app",
-  "codex-app": "Open this thread in the ChatGPT app",
-  "agy-app": "Open this chat's folder in Antigravity (it has no link to one chat); the page then names the chat to click",
-  "claude-subagent": "Open the parent session",
-};
-
-type Flash = (text: string, bad?: boolean) => void;
-
-function OpenButton({ agent, flash }: { agent: AgentView; flash: Flash }) {
-  const [busy, setBusy] = useState(false);
-  if (!agent.id || (agent.source === "claude-subagent" && !agent.parentKey)) return <span className="open-slot" />;
-  return (
-    <button
-      type="button"
-      className="open"
-      title={
-        agent.stopped
-          ? agent.stopped.agentSession
-            ? "Resume this session in herdr"
-            : "Focus its old pane in herdr (no session ID to resume)"
-          : OPEN_HINT[agent.source]
-      }
-      disabled={busy}
-      onClick={async (e) => {
-        e.stopPropagation();
-        setBusy(true);
-        try {
-          flash(`Opened: ${(await openAgent(agent.id)).opened}`);
-        } catch (err) {
-          flash(err instanceof Error ? err.message : String(err), true);
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      Open
-    </button>
-  );
 }
 
 /** An agent's place as a chip (4.15). Places replace roles: they come from the idea map and the workstream. */
@@ -569,37 +421,10 @@ export function App() {
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
   const [atlasSection, setAtlasSection] = useState<"main" | "todos" | "search" | "phone">("main");
   const showPhoneAccess = atlasSection === "phone";
-  const [focusEvent, setFocusEvent] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    const raw = new URLSearchParams(window.location.search).get("focusEvent")?.trim() ?? "";
-    return /^[A-Za-z0-9_-]{3,64}$/.test(raw) ? raw : null;
-  });
-  // ?message=N comes from the link in an "Inbox message #N is waiting" notice.
-  const [openMessage, setOpenMessage] = useState<number | null>(() => {
-    if (typeof window === "undefined") return null;
-    const raw = new URLSearchParams(window.location.search).get("message")?.trim() ?? "";
-    return /^\d{1,12}$/.test(raw) ? Number(raw) : null;
-  });
-  const closeMessage = useCallback(() => {
-    setOpenMessage(null);
-    const u = new URL(window.location.href);
-    if (u.searchParams.has("message")) {
-      u.searchParams.delete("message");
-      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
-    }
-  }, []);
+  const { focusEvent, dismissFocusEvent, openMessage, closeMessage } = useNoticeLinks();
   // Wait for the token: React runs the dialog's fetch effect before useSnapshot's effect sets it.
   const tokenReady = conn === "live" || conn === "lost" || conn === "fixture";
   const messageDialog = openMessage !== null && tokenReady && <InboxMessage id={openMessage} onClose={closeMessage} />;
-  const dismissFocusEvent = () => {
-    setFocusEvent(null);
-    if (typeof window === "undefined") return;
-    const u = new URL(window.location.href);
-    if (u.searchParams.has("focusEvent")) {
-      u.searchParams.delete("focusEvent");
-      window.history.replaceState(null, "", u.pathname + u.search + u.hash);
-    }
-  };
   const [query, setQuery] = useState("");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   const [hours, setHours] = useStored<number>(`${VIEW_KEY}-hours`, 24, (v): v is number =>
@@ -613,14 +438,7 @@ export function App() {
   }, []);
   const [editing, setEditing] = useState<string | null>(null);
   const [collapsed, toggle] = useCollapsed();
-  const [toast, setToast] = useState<{ text: string; bad: boolean } | null>(null);
-  useEffect(() => {
-    if (!toast) return;
-    // Long messages (for example the Antigravity chat to click) stay longer.
-    const t = setTimeout(() => setToast(null), toast.text.length > 80 ? 10_000 : 5000);
-    return () => clearTimeout(t);
-  }, [toast]);
-  const flash: Flash = (text, bad = false) => setToast({ text, bad });
+  const { toast, flash } = useToast();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 15_000);
@@ -1101,7 +919,7 @@ export function App() {
           {snapshot && <PhoneAccess snapshot={snapshot} now={now} flash={flash} />}
         </OverviewShell>
         {messageDialog}
-        {toast && <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">{toast.text}</div>}
+        <Toast toast={toast} />
       </>
     );
   }
@@ -1135,11 +953,7 @@ export function App() {
         </header>
         {centerContent}
         {messageDialog}
-        {toast && (
-          <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
-            {toast.text}
-          </div>
-        )}
+        <Toast toast={toast} />
       </div>
     );
   }
@@ -1345,11 +1159,7 @@ export function App() {
       )}
 
       {messageDialog}
-      {toast && (
-        <div className={`toast ${toast.bad ? "bad" : ""}`} role="status">
-          {toast.text}
-        </div>
-      )}
+      <Toast toast={toast} />
     </div>
   );
 }

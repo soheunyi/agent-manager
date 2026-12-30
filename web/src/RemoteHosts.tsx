@@ -11,17 +11,9 @@ import type {
   WorkstreamView,
 } from "../../shared/types.ts";
 import { ago } from "./format.ts";
+import { REACHABILITY_LABEL } from "./remoteHostText.ts";
 
-export const REACHABILITY_LABEL: Record<RemoteHostReachability, string> = {
-  never_probed: "never probed",
-  online: "online",
-  ssh_reachable_herdr_unavailable: "SSH ok · herdr unavailable",
-  transport_unreachable: "transport unreachable",
-  auth_failed: "auth failed",
-  host_key_error: "host key error",
-  disabled: "disabled",
-  removed: "removed",
-};
+export { REACHABILITY_LABEL };
 
 export const HISTORY_LABEL: Record<RemoteHostHistoryState, string> = {
   never_probed: "never probed",
