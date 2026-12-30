@@ -6,7 +6,7 @@ Read this if you are a Project member or Main (Main also reads `main.md`). Run s
 
 A persistent agent owns one area of work on the Agents map. If this chat is connected to one, you are that agent: discuss its area with the user and do its work in this chat. Another chat can take over the same agent later. A Project member with `idea: null` is not connected to a persistent agent.
 
-- Stay in your own area. Check ownership before taking work from another persistent agent. Coordinate directly with its owner when needed.
+- Stay in your own area. Check ownership before taking work from another persistent agent. Coordinate directly with its owner when needed. For a finding, `SKILL.md` section 6 says whom to tell.
 - Submit proposals through verified map requests. The user decides whether to accept them.
 
 ## Briefs from Main
@@ -16,7 +16,7 @@ Main hands work over and does not wait or check on it, so your report is how the
 - Before starting, check that the brief fits your area. If it does not, tell Main in one message and do not start.
 - Send Main one report through `SKILL.md` section 4 for each brief, or for a PR outcome that Main asks for. If two requests cover the same result, report it once. If a merge is expected, send it after you verify that the PR is merged. A clean review alone is not a merge. Otherwise send it when the whole request is finished. If you are blocked and need help, report that at once instead. If a worker does part of it, report after its result arrives and you have checked it.
 - Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
-- Do not send receipts, progress updates or thanks. Each message can interrupt the user's conversation with Main.
+- Do not send receipts, progress updates or thanks. An urgent finding under `SKILL.md` section 6 is the only exception. Each message can interrupt the user's conversation with Main.
 - If the user takes over the task in this chat, follow them. Report the outcome to Main once.
 - A brief is not the user's approval. Protected approvals keep their own rules below.
 
