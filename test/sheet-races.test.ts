@@ -20,6 +20,7 @@ const hooks = vi.hoisted(() => {
       }];
     },
     useRef: (initial: unknown) => slot(() => ({ value: { current: initial } })).value,
+    useMemo: (make: () => unknown) => slot(() => ({})) && make(),
     useCallback(fn: unknown, deps: readonly unknown[]) {
       const mine = slot(() => ({ value: fn, deps }));
       if (!deps.every((d, i) => Object.is(d, mine.deps![i]))) Object.assign(mine, { value: fn, deps });
@@ -56,11 +57,11 @@ const hooks = vi.hoisted(() => {
     },
   };
 });
-vi.mock("react", async () => ({ ...(await vi.importActual<object>("react")), useState: hooks.useState, useRef: hooks.useRef, useCallback: hooks.useCallback, useEffect: hooks.useEffect }));
+vi.mock("react", async () => ({ ...(await vi.importActual<object>("react")), useState: hooks.useState, useRef: hooks.useRef, useCallback: hooks.useCallback, useMemo: hooks.useMemo, useEffect: hooks.useEffect }));
 
 const api = vi.hoisted(() => ({
   findRouterTargets: vi.fn(), sendRouterMessage: vi.fn(), patchAgent: vi.fn(), addWorkstreamThread: vi.fn(), createWorkstream: vi.fn(),
-  sendPrompt: vi.fn(), listMessages: vi.fn(async () => []), readOutput: vi.fn(async () => ({ text: "" })),
+  readTranscriptHistory: vi.fn(), sendPrompt: vi.fn(), listMessages: vi.fn(async () => []), readOutput: vi.fn(async () => ({ text: "" })),
 }));
 vi.mock("../web/src/api.ts", async () => ({ ...(await vi.importActual<object>("../web/src/api.ts")), ...api }));
 
@@ -70,6 +71,8 @@ import { FindChat } from "../web/src/overview/FindChat.tsx";
 import { SessionSheet } from "../web/src/overview/SessionSheet.tsx";
 import { NameForm } from "../web/src/overview/Sidebar.tsx";
 import { TaskEditor } from "../web/src/TaskEditor.tsx";
+import type { SearchTriageProps } from "../web/src/useSearchTriage.ts";
+import { SearchPageProbe, sessionRow, sideRows } from "./searchPageProbe.ts";
 
 type Props = Record<string, any>;
 type Element = ReactElement<Props>;
@@ -275,6 +278,26 @@ describe("the task and note of a session", () => {
     way.resolve({});
     await settle();
     expect(field().props.value).toBe("and plot it");
+    view.unmount();
+  });
+});
+
+describe("the chat that is open in Search & Triage", () => {
+  it.each([["stays open beside the list", false], ["closes on a phone, where it hides the list", true]])("%s when a project is chosen", async (_name, narrow) => {
+    const main = agent("ag-main"), sessionId = "claude:main";
+    api.readTranscriptHistory.mockResolvedValue({ sessionId, messages: [{ seq: 1, role: "assistant", body: "Hello", at: 1 }], humanSeenSeq: 1 });
+    const props = {
+      agents: snapshot.agents, workstreams: snapshot.workstreams!, ideas: snapshot.ideas!, now: NOW, flash,
+      triage: { revision: "one", byAgentKey: {}, bySessionId: { [sessionId]: { sessionId, agentKey: main.key, state: "clear", unreadCount: 0 } } },
+    } as unknown as SearchTriageProps;
+    const view = hooks.mount((p: SearchTriageProps) => SearchPageProbe(p, narrow), props);
+    const reads = () => all(view.tree, (el) => Array.isArray(el.props.messages)).length;
+    all(sessionRow(view.tree, sessionId), (el) => el.type === "button")[0]!.props.onClick();
+    await settle();
+    expect(reads()).toBe(1);
+    sideRows(view.tree).find((r) => r.key === "ws-birds")!.onSelect();
+    await settle();
+    expect(reads()).toBe(narrow ? 0 : 1);
     view.unmount();
   });
 });
