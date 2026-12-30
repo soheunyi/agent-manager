@@ -60,5 +60,13 @@ export async function verifyHubMail(server,cdp,waitFor,assert){
   await waitFor(()=>run('return find(".edge-exchange-text")?.textContent==="Legacy hold"'),"Switch hub edge");
   assert(await run('return send().disabled && find(".edge-held-note").textContent.includes("before migration")') &&
     posts.length===1,"Imported hold must stay disabled");
+  // With one pair there is no list, so its messages take the whole width.
+  await cdp.evalJs("__ui.escape()");
+  await waitFor(()=>cdp.evalJs('!document.querySelector(".ov-sheet")'),"Closed the history");
+  edges.length=1;
+  await cdp.evalJs(`__ui.click(".ov-talk button","More")`);
+  await cdp.evalJs(`__ui.click("[role=menuitem]","Messages between agents")`);
+  await waitFor(()=>run('return find(".single-edge .edge-exchange-text")!==null&&!find(".edge-activity-tab")'),"History of one pair");
+  assert(await run('const body=find(".single-edge");return [...body.children].at(-1).offsetWidth>=body.clientWidth-1'),"The messages of one pair do not fill the sheet");
   console.log("PASS hub mail focus, destination, cancellation, exact approval, edge switching and legacy hold");
 }
