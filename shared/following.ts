@@ -390,8 +390,8 @@ export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllS
 }
 
 /**
- * Blocked server-dispatched workers in herdr panes that `Alerts.alertLines` would skip because
- * they are not placed as a workstream `worker` or `coordinator` (for example, unlinked workers).
+ * Blocked server-dispatched workers in herdr panes that are not placed as a workstream `worker` or `coordinator`
+ * (for example, unlinked workers).
  */
 export function extraBlockedDispatchAlerts(agents: readonly AgentView[], places: PlaceIndex): AgentView[] {
   return agents.filter((a) => {

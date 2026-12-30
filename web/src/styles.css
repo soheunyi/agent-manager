@@ -1136,7 +1136,7 @@ ul {
   border-radius: 8px;
   background: var(--map-card-bg);
 }
-:is(.canvas-tools, .note-tools) button:not(.note-swatch) {
+.note-tools button:not(.note-swatch) {
   padding: 4px 8px;
   border: none;
   border-radius: 5px;
@@ -1147,10 +1147,10 @@ ul {
   white-space: nowrap;
   cursor: pointer;
 }
-:is(.canvas-tools, .note-tools) button:not(.note-swatch):hover {
+.note-tools button:not(.note-swatch):hover {
   background: var(--hover);
 }
-:is(.canvas-tools, .note-tools) button:focus-visible,
+.note-tools button:focus-visible,
 .connection-remove:focus-visible {
   outline: 2px solid var(--map-selected);
   outline-offset: 1px;
@@ -2044,8 +2044,6 @@ ul {
     max-width: 100%;
   }
 }
-
-/* ===== M2a: Transcript Search & Three-State Attention Triage ===== */
 
 /* ===== M3: Read-only push notifications status & delivery log ===== */
 .notif-section {

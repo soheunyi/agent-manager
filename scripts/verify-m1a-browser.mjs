@@ -482,6 +482,43 @@ async function main() {
     const timelineOverflow = await overflow();
     assert(timelineOverflow <= 1, `Timeline overflow at 360px: +${timelineOverflow}px`);
 
+    // On a phone Escape leaves the agents map, also right after a switch from the map of notes. From the notes, and from
+    // the reader in front of them, it does not lead away.
+    await setViewport(cdp, 390, 844);
+    await cdp.evalJs(`localStorage.clear()`);
+    await cdp.send("Page.navigate", { url: `${origin}/?fixture=research` });
+    await waitFor(() => cdp.evalJs(`typeof __ui === 'object' && __ui.all('button', 'Show the sidebar').length > 0`), "Research project opened");
+    const openMap = async (mode) => {
+      await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
+      await waitFor(() => cdp.evalJs(`__ui.all('.ov-drawer button').some((e) => e.textContent.trim() === 'Map')`), "Map in the sidebar");
+      await cdp.evalJs(`__ui.all('.ov-drawer button').find((e) => e.textContent.trim() === 'Map').click()`);
+      await waitFor(() => cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] button').length === 2`), "Map open on a phone");
+      await switchTo(mode);
+    };
+    const switchTo = async (mode) => {
+      await cdp.evalJs(`__ui.click('.ov-group[aria-label="Map"] button', '${mode}')`);
+      await waitFor(() => cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] [aria-pressed=true]', '${mode}').length === 1`), `${mode} shown`);
+    };
+    const settled = () => cdp.evalJs(`new Promise((r) => setTimeout(r, 300))`);
+    await openMap("Notes");
+    await cdp.evalJs(`__ui.click('button', 'Records and sources')`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.rs-reader').length === 1`), "Reader open");
+    await cdp.evalJs(`document.querySelector('.rs-reader-body').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.rs-reader').length === 0`), "Escape closed the reader");
+    await settled();
+    assert(await cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] [aria-pressed=true]', 'Notes').length === 1`), "Closing the reader with Escape left the notes too");
+    await switchTo("Agents");
+    await cdp.evalJs(`__ui.escape()`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] button').length === 0`), "Escape left the agents map after a switch");
+    await openMap("Agents");
+    await cdp.evalJs(`__ui.escape()`);
+    await waitFor(() => cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] button').length === 0`), "Escape left the agents map");
+    await openMap("Agents");
+    await switchTo("Notes");
+    await cdp.evalJs(`__ui.escape()`);
+    await settled();
+    assert(await cdp.evalJs(`__ui.all('.ov-group[aria-label="Map"] [aria-pressed=true]', 'Notes').length === 1`), "Escape led away from the notes");
+
     // Settings that an earlier version saved must still open the page of today.
     await setViewport(cdp, 1280, 860);
     for (const [layout, shell] of [["previous", "atlas"], ["previous", "classic"], ["overview", "classic"]]) {
