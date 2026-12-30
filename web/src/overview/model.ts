@@ -113,7 +113,7 @@ function ideaOf(a: AgentView, world: World): IdeaView | null {
 }
 
 export type Need =
-  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean; /** Its project, where the page shows another one. */ project?: string }
+  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean; /** The project of a worker, where the page shows another one. */ project?: string }
   | { kind: "idea"; id: string; at: number | null; idea: IdeaView }
   | { kind: "held"; id: string; at: number; held: PeerHeldSummaryView }
   | { kind: "link"; id: string; at: number | null; link: IdeaLinkView; names: [string, string] };

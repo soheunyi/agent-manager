@@ -811,6 +811,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-first h1 { font-size: 24px; line-height: 31px; font-weight: 500; letter-spacing: -0.2px; }
 .ov-first > p { padding: 8px 0 12px; color: var(--ov-ink-2); font-size: 14px; line-height: 20px; }
 .ov-first .ov-name-form { padding: 0; }
+.ov-first .ov-dock { margin-top: 16px; }
 .ov-first .ov-name-form .ov-btn:not(.is-primary) { display: none; }
 
 /* A choice that shows its value. The native list opens over it, so it works the same with keys and on a phone. */

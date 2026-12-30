@@ -1,6 +1,7 @@
 // What waits for the user, docked above the message box.
 
 import { useState, type ReactNode } from "react";
+import { openAgent } from "../api.ts";
 import { PushButton } from "./controls.tsx";
 import type { Need } from "./model.ts";
 
@@ -13,6 +14,18 @@ export interface NeedActions {
   answerLink: (need: Extract<Need, { kind: "link" }>, accept: boolean) => Promise<boolean>;
   selectIdea: (ideaId: string) => void;
 }
+
+/** For a list that holds stopped agents only: there is nothing to answer here, only a pane to go to. */
+export const openOnly = (flash: (text: string, bad?: boolean) => void): NeedActions => ({
+  open: (id) => {
+    openAgent(id).then((r) => flash(`Opened: ${r.opened}`), (err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
+  },
+  resolve: async () => false,
+  proceed: async () => false,
+  review: () => {},
+  answerLink: async () => false,
+  selectIdea: () => {},
+});
 
 const PROPOSAL: Record<string, string> = { new: "New agent", done: "Mark as done", dropped: "Drop" };
 const OWN_PROPOSAL: Record<string, string> = { new: "Add this agent", done: "Mark this agent as done", dropped: "Drop this agent" };
@@ -30,7 +43,7 @@ function NeedItem({ need, act, inIdea }: { need: Need; act: NeedActions; inIdea:
   let buttons: ReactNode;
   if (need.kind === "agent") {
     const { agent, idea } = need;
-    kind = need.asks ? "Chat asks you something" : agent.dispatch ? "Worker stopped for permission" : "Chat stopped for permission";
+    kind = need.asks ? "Chat asks you something" : agent.dispatch || need.project ? "Worker stopped for permission" : "Chat stopped for permission";
     title = agent.dispatch?.task ?? agent.task?.text ?? agent.title;
     detail = [need.project, idea?.name].filter(Boolean).join(", ") || null;
     buttons = <PushButton onClick={() => act.open(agent.id)}>{agent.herdr ? "Go to pane" : "Open chat"}</PushButton>;

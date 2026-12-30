@@ -53,6 +53,8 @@ export async function verifyHubMail(server,cdp,waitFor,assert){
   const post=posts[0];
   assert(post.path==="/api/peer-exchanges/second/continue" && post.method==="POST" &&
     post.body.exchangeId==="chain" && post.body.expectedPausedRevision===4,"Wrong approval target");
+  // The messages are read again after that. Switching before then would check something else.
+  await waitFor(()=>cdp.evalJs('document.body.textContent.includes("Queued one message for")'),"Messages read again");
   await run('find(".edge-activity-tab:last-child").click()');
   await waitFor(()=>run('return find(".edge-exchange-text")?.textContent==="Legacy hold"'),"Switch hub edge");
   assert(await run('return send().disabled && find(".edge-held-note").textContent.includes("before migration")') &&

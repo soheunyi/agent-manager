@@ -17,6 +17,7 @@ import { LAST_LOOK_KEY, readLooks, recordLook } from "./lastLook.ts";
 import type { Mention } from "../research/mention.ts";
 import type { Change } from "./MessageBox.tsx";
 import { ideaGlyph, ideaRows, localNeeds, strayNeeds, type World } from "./model.ts";
+import { NeedDock, openOnly } from "./NeedDock.tsx";
 import { SearchPage } from "./SearchPage.tsx";
 import { SessionsPage } from "./SessionsPage.tsx";
 import { NameForm, Rail, type Section } from "./Sidebar.tsx";
@@ -118,6 +119,9 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
     });
   }, [snapshot, world, order, current?.id, created, section]);
 
+  /** What waits for the user in no project of the list. */
+  const elsewhere = hub ? localNeeds(world) : strayNeeds(world);
+
   const go = (id: string) => {
     // What came in until this moment has been seen.
     if (current && section === "workstreams") recordLook(current.id, Date.now());
@@ -140,7 +144,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       section={section}
       home={home}
       alert={providerAlert(snapshot)}
-      waiting={rows.reduce((n, r) => n + r.needs, (hub ? localNeeds(world) : strayNeeds(world)).length)}
+      waiting={rows.reduce((n, r) => n + r.needs, elsewhere.length)}
       onSection={(s) => {
         onSection(s);
         frame.closeDrawer();
@@ -198,6 +202,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
           <h1>Start a project</h1>
           <p>A project holds one research question: its persistent agents, the workers that help them and what they find.</p>
           {create && <NameForm label="Project name" action="Create" onSave={create} onClose={() => {}} />}
+          <NeedDock needs={elsewhere} notices={[]} act={openOnly(flash)} inIdea={false} room={3} />
         </div>,
       );
     }

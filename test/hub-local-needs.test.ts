@@ -61,6 +61,15 @@ describe("stopped workers of this computer, with a mounted hub", () => {
     expect(html).toContain("Bird-call detection in noisy field recordings");
     expect(html).toContain("Lost work");
     expect(html).toContain("Go to pane");
+    expect(html).not.toContain("Chat stopped for permission");
+  });
+
+  it("shows them also on a hub that has no project yet", () => {
+    const html = page([placed, stray], "workstreams", { hubMailWorkstreams: [] });
+    expect(html).toContain("Start a project");
+    expect(html).toContain("Lost work");
+    expect(html).toContain("Go to pane");
+    expect(page([], "workstreams", { hubMailWorkstreams: [] })).not.toContain("ov-dock");
   });
 
   it("counts them on every other page", () => {
