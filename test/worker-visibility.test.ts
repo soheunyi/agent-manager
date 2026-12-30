@@ -19,24 +19,33 @@ import {
 import { placeIndex } from "../shared/places.ts";
 import { buildForest } from "../shared/tree.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
-import { alertLines, Alerts } from "../web/src/Alerts.tsx";
-import { Following, WorkstreamCard, type WorkstreamActions } from "../web/src/Following.tsx";
-import { IdeaMap } from "../web/src/IdeaMap.tsx";
-import { partitionSubagents } from "../web/src/subagentFold.ts";
+import { chatOf, IdeaInspector } from "../web/src/IdeaMap.tsx";
+import { chatOptions } from "../web/src/overview/ideaChat.ts";
+import { activeRows, needsOf, strayNeeds, type World } from "../web/src/overview/model.ts";
+import { NeedDock, type NeedActions } from "../web/src/overview/NeedDock.tsx";
+import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
+import { sessionGroups } from "../web/src/overview/sessions.ts";
+import { SessionSheet } from "../web/src/overview/SessionSheet.tsx";
+import { streamRow } from "../web/src/overview/streams.ts";
 import { eligibleThreadCandidates } from "../web/src/threadCandidates.ts";
-import { BlockedDispatchAlerts, WorkstreamWorkerList } from "../web/src/WorkerVisibility.tsx";
 import { herdrView, view } from "./helpers.ts";
 
 const T0 = 1_800_000_000_000;
 
-const NOOP_ACTIONS: WorkstreamActions = {
-  create: async () => true,
-  rename: () => {},
-  setMain: () => {},
-  addThread: () => {},
-  removeThread: () => {},
-  remove: () => {},
-};
+const worldOf = (agents: AgentView[], workstreams: WorkstreamView[], ideas: IdeaView[]): World =>
+  ({ agents, workstreams, ideas, places: placeIndex(agents, workstreams, ideas), held: [], now: T0 });
+
+/** The rows of All sessions. `helpers` is the view "Subagents". */
+const sessionRows = (world: World, helpers: boolean) =>
+  sessionGroups({ generatedAt: T0, agents: world.agents, health: [] }, world, helpers).flatMap((g) => g.rows).filter((r) => r.helper === helpers);
+
+const page = (world: World, section: "workstreams" | "sessions"): string => renderToStaticMarkup(createElement(OverviewShell, {
+  snapshot: { generatedAt: T0, agents: world.agents, workstreams: world.workstreams, ideas: world.ideas, health: [] },
+  places: world.places, now: T0, lost: false, section, onSection: () => {}, flash: () => {}, renderOpen: () => null, children: null,
+}));
+
+const sheetOf = (agent: AgentView, world: World): string =>
+  renderToStaticMarkup(createElement(SessionSheet, { agent, world, projects: world.workstreams, flash: () => {}, onClose: () => {} }));
 
 function makeIdea(id: string, workstreamId: string, name = id): IdeaView {
   return {
@@ -225,7 +234,7 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
     expect(isHiddenHelper(f.agyChild)).toBe(false);
   });
 
-  it("hides a.dispatch and native subagents by default in both Following and All sessions, and reveals them when toggled", () => {
+  it("hides a.dispatch and native subagents by default in the shared helper filter and All sessions groups, and reveals them when toggled", () => {
     const f = makeFixture();
 
     const defaultVisible = filterVisibleHelpers(f.agents, false).map((a) => a.id);
@@ -274,7 +283,7 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
     expect(revealedIds).toEqual(expect.arrayContaining(f.agents.map((a) => a.id)));
   });
 
-  it("renders Following and expanded WorkstreamCard with helpers hidden by default and reveals them when showSubagents is true", () => {
+  it("lists native subagents in All sessions only when asked, and never offers a helper as a chat", () => {
     const f = makeFixture();
     const unlinkedChild: AgentView = view({
       key: "claude-subagent:sess-normal:sub",
@@ -288,81 +297,47 @@ describe("worker visibility: defaults and Show subagents reveal", () => {
       lastActivityAt: T0 - 500,
     });
     const all = [...f.agents, unlinkedChild];
-    const baseProps = {
-      agents: all,
-      now: T0,
-      query: "",
-      missing: 0,
-      unavailable: [],
-      workstreams: [f.ws],
-      actions: NOOP_ACTIONS,
-      ideas: [f.idea1],
-      rootFindings: {},
-      flash: () => {},
-      renderOpen: (a: AgentView) => createElement("button", { type: "button" }, `Open ${a.title}`),
-      renderTimeline: () => null,
-      renderWorker: (node: { agent: AgentView; children: unknown[] }) =>
-        createElement("li", { key: node.agent.key }, node.agent.title),
-    };
+    const world = worldOf(all, [f.ws], [f.idea1]);
 
-    const emptyPage = renderToStaticMarkup(createElement(Following, { ...baseProps, agents: [], workstreams: [] }));
-    expect(emptyPage).toContain(">New project</button>");
+    expect(page(worldOf([], [], []), "workstreams")).toContain("Start a project");
+    expect(page(world, "workstreams")).toContain('aria-label="New project"');
     const unassigned = view({ id: "available", key: "codex-app:new", source: "codex-app", title: "My new chat" });
     const created = { ...f.ws, id: "empty", name: "New project", mainId: null, coordinatorId: null, threadIds: [] };
-    const pageWithNewChat = renderToStaticMarkup(createElement(Following, {
-      ...baseProps, agents: [...all, unassigned], workstreams: [f.ws, created],
+    const details = renderToStaticMarkup(createElement(IdeaInspector, {
+      nodeId: created.id, ws: created, ideas: [], members: [], allAgents: [...all, unassigned], workstreams: [f.ws, created],
+      rootFinding: null, now: T0, flash: () => {}, renderOpen: () => null,
     }));
-    const picker = pageWithNewChat.match(/<select[^>]*aria-label="Attach Main chat to New project"[^>]*>(.*?)<\/select>/s)?.[1];
+    const picker = details.match(/<select[^>]*aria-label="Change Main"[^>]*>(.*?)<\/select>/s)?.[1];
     expect(picker).toContain("My new chat");
     expect(picker).not.toContain(f.main.title);
 
-    const htmlDefault = renderToStaticMarkup(createElement(Following, { ...baseProps, showSubagents: false }));
-    expect(htmlDefault).toContain("Show subagents");
+    const htmlDefault = page(world, "sessions");
+    expect(htmlDefault).toContain("Subagents");
     expect(htmlDefault).toContain("Normal user herdr pane");
     expect(htmlDefault).not.toContain("Normal thread subagent");
-    expect(htmlDefault).not.toContain("Dispatched worker 1");
     expect(htmlDefault).not.toContain("Codex spawn helper");
-    expect(htmlDefault).not.toContain("Unlinked dispatched worker");
+    expect(htmlDefault).not.toContain("Claude subagent helper");
+    const byDefault = sessionRows(world, false).map((r) => r.agent?.id);
+    expect(byDefault).toEqual(expect.arrayContaining([f.main.id, f.orch.id, f.normalLiveHerdr.id]));
+    // A worker has a task of its own, so it stands in its project by that task.
+    expect(sessionRows(world, false).find((r) => r.agent?.id === f.dispatchedWorking1.id)).toMatchObject({ title: "Implement UI", place: "Visibility" });
 
-    const htmlRevealed = renderToStaticMarkup(createElement(Following, { ...baseProps, showSubagents: true }));
-    expect(htmlRevealed).toContain("Normal thread subagent");
-    // Even when revealed, helpers are never suggested in "Threads in no workstream" / WorkstreamPicker.
-    expect(htmlRevealed).not.toContain("Unlinked dispatched worker");
+    const titles = sessionRows(world, true).map((r) => r.title);
+    expect(titles).toContain("Normal thread subagent");
+    expect(titles).toContain("Codex spawn helper");
+    expect(titles).toContain("Claude subagent helper");
+    expect(titles).toContain("Orphan Claude subagent");
 
-    // Expanded WorkstreamCard hides dispatched workers & native subagents by default, reveals when toggled.
-    const cardDefault = renderToStaticMarkup(
-      createElement(WorkstreamCard, {
-        ...baseProps,
-        ws: f.ws,
-        roots: buildForest(filterVisibleHelpers(all, false)),
-        expanded: true,
-        onToggle: () => {},
-        expandedParents: new Set<string>(),
-        showAllSubagents: false,
-        onToggleParent: () => {},
-      }),
-    );
-    expect(cardDefault).toContain("Main Codex thread");
-    expect(cardDefault).toContain("Coordinator");
-    expect(cardDefault).not.toContain("Dispatched worker 1");
-    expect(cardDefault).not.toContain("Codex spawn helper");
-    expect(cardDefault).not.toContain("Claude subagent helper");
+    // Nobody can choose a helper or a worker as the chat of an agent.
+    const offered = chatOptions(f.idea1.id, null, f.ws, world).map((o) => o.agent.id);
+    expect(offered).toContain(f.normalLiveHerdr.id);
+    for (const helper of [f.dispatchedWorking1, f.unlinkedDispatched, f.codexChild, f.claudeSub, unlinkedChild]) expect(offered).not.toContain(helper.id);
 
-    const cardRevealed = renderToStaticMarkup(
-      createElement(WorkstreamCard, {
-        ...baseProps,
-        ws: f.ws,
-        roots: buildForest(filterVisibleHelpers(all, true)),
-        expanded: true,
-        onToggle: () => {},
-        expandedParents: new Set<string>(),
-        showAllSubagents: true,
-        onToggleParent: () => {},
-      }),
-    );
-    expect(cardRevealed).toContain("Dispatched worker 1");
-    expect(cardRevealed).toContain("Codex spawn helper");
-    expect(cardRevealed).toContain("Claude subagent helper");
+    // The project's own page shows who works there, without the helpers that an app starts for itself.
+    const active = activeRows(f.ws, world).map((r) => r.agent.id);
+    expect(active).toEqual(expect.arrayContaining([f.dispatchedWorking1.id, f.dispatchedWorking2.id]));
+    expect(active).not.toContain(f.codexChild.id);
+    expect(active).not.toContain(f.claudeSub.id);
   });
 });
 
@@ -413,26 +388,16 @@ describe("worker visibility: picker exclusion and server addThread contract", ()
     expect(suggestedIds).not.toContain("CS_UI");
     expect(suggestedIds).not.toContain(f.unlinkedDispatched.id);
 
-    // IdeaMap does not treat a dispatched worker assigned to an idea as the idea's thread.
-    const mapHtml = renderToStaticMarkup(
-      createElement(IdeaMap, {
-        ws: f.ws,
-        ideas: [makeIdea("IDEA_ONLY_WORKER", f.ws.id, "Worker-only idea")],
-        rootFinding: null,
-        members: [],
-        allAgents: [
-          f.main,
-          f.orch,
-          { ...f.dispatchedWorking1, ideaId: "IDEA_ONLY_WORKER", role: "unassigned" },
-        ],
-        workstreams: [f.ws],
-        now: T0,
-        flash: () => {},
-        renderOpen: (a) => createElement("button", { type: "button" }, a.title),
-      }),
-    );
-    expect(mapHtml).toContain("no thread yet");
-    expect(mapHtml).not.toContain("Dispatched worker 1");
+    // A dispatched worker assigned to an agent is not taken for the agent's connected chat.
+    const only = makeIdea("IDEA_ONLY_WORKER", f.ws.id, "Worker-only idea");
+    const members = [f.main, f.orch, { ...f.dispatchedWorking1, ideaId: only.id, role: "unassigned" as const }];
+    expect(chatOf(only.id, f.ws, members)).toBeNull();
+    const details = renderToStaticMarkup(createElement(IdeaInspector, {
+      nodeId: only.id, ws: f.ws, ideas: [only], rootFinding: null, members: [], allAgents: members, workstreams: [f.ws],
+      now: T0, flash: () => {}, renderOpen: (a) => createElement("button", { type: "button" }, a.title),
+    }));
+    expect(details).toContain("Set connected chat…");
+    expect(details).not.toContain("Dispatched worker 1");
   });
 
   it("enforces the shared Registry dispatch_workers contract and rejects addThread with 409", () => {
@@ -499,51 +464,22 @@ describe("worker visibility: compact status line, counts, and read-only worker l
     expect(workstreamWorkerStatus(emptyWs.id, agentsWithInbox, emptyPlaces).text).toBe("No workers");
   });
 
-  it("renders ONE compact worker status line per workstream and a strictly read-only worker list", () => {
+  it("counts the workers once per project, and lists them without anything to change", () => {
     const f = makeFixture();
-    const html = renderToStaticMarkup(
-      createElement(Following, {
-        agents: f.agents,
-        now: T0,
-        query: "",
-        missing: 0,
-        unavailable: [],
-        workstreams: [f.ws],
-        actions: NOOP_ACTIONS,
-        ideas: [f.idea1],
-        rootFindings: {},
-        flash: () => {},
-        showSubagents: false,
-        dispatchQueued: { [f.ws.id]: 1 },
-        renderOpen: (a) => createElement("button", { type: "button" }, a.title),
-        renderTimeline: () => null,
-        renderWorker: (node) => createElement("li", { key: node.agent.key }, node.agent.title),
-      }),
-    );
+    const world = worldOf(f.agents, [f.ws], [f.idea1]);
+    // Main holds 4 messages in its inbox. They are never counted as work.
+    expect(streamRow(f.ws, world, null, null)).toMatchObject({ mark: "work", note: "2 working" });
+    const html = page(world, "workstreams");
+    expect(html.match(/2 working/g)).toHaveLength(1);
 
-    // Exactly one compact worker status line button on the workstream card.
-    const matches = html.match(/class="worker-status-line/g) ?? [];
-    expect(matches).toHaveLength(1);
-    expect(html).toContain("2 working, 1 queued");
-    // Desktop inbox count on Main stays as "4 messages waiting", never conflated into dispatch backlog.
-    expect(html).toContain("4 messages waiting");
-
-    // Read-only worker list rendering contains worker details without interactive inputs or action buttons.
-    const places = placeIndex(f.agents, [f.ws], [f.idea1]);
-    const status = workstreamWorkerStatus(f.ws.id, f.agents, places, 1);
-    const listHtml = renderToStaticMarkup(
-      createElement(WorkstreamWorkerList, {
-        workers: status.workers,
-        ideas: [f.idea1],
-        now: T0,
-      }),
-    );
-    expect(listHtml).toContain("Workers (2)");
-    expect(listHtml).toContain("Read-only");
-    expect(listHtml).toContain("Dispatched worker 1");
-    expect(listHtml).toContain("builder");
-    expect(listHtml).toContain("w8:p1");
-    expect(listHtml).not.toMatch(/<(input|select|textarea|button)\b/);
+    const list = html.match(/<div class="ov-running".*?<\/div>/s)?.[0];
+    expect(list).toContain('aria-label="Working now"');
+    expect(list).toContain("Dispatched worker 1");
+    expect(list).toContain("for Visibility");
+    expect(list).toContain("Dispatched worker 2");
+    expect(list).not.toMatch(/<(input|select|textarea)\b/);
+    // Its role and pane are in its sheet.
+    expect(sheetOf(f.dispatchedWorking1, world)).toContain("Codex · herdr · pane w8:p1 · builder");
   });
 });
 
@@ -564,32 +500,29 @@ describe("worker visibility: blocked dispatched worker page banner", () => {
       a.id === blockedPlaced.id ? blockedPlaced : a.id === blockedUnlinked.id ? blockedUnlinked : a,
     );
 
-    // Workers remain hidden from Following/All sessions by default.
+    // Workers are helpers, which the pickers leave out.
     expect(filterVisibleHelpers(agents, false).map((a) => a.id)).not.toContain(blockedPlaced.id);
     expect(filterVisibleHelpers(agents, false).map((a) => a.id)).not.toContain(blockedUnlinked.id);
 
     const places = placeIndex(agents, [f.ws], [f.idea1]);
-    // Placed blocked worker surfaces via Alerts with Go to pane pointing at its pane.
-    const alerts = alertLines(agents, [f.ws], places);
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]!.agent?.id).toBe(blockedPlaced.id);
-    expect(alerts[0]!.text).toContain("w8:p3");
-    expect(alerts[0]!.text).toContain("builder");
+    const world = worldOf(agents, [f.ws], [f.idea1]);
+    const dock = (needs: ReturnType<typeof needsOf>) =>
+      renderToStaticMarkup(createElement(NeedDock, { needs, notices: [], act: {} as NeedActions, inIdea: false, room: 3 }));
+    // The placed worker waits in its project, with a way to its pane.
+    const placed = needsOf(f.ws, world);
+    expect(placed.map((n) => n.id)).toEqual([`agent:${blockedPlaced.key}`]);
+    expect(dock(placed)).toContain("Worker stopped for permission");
+    expect(dock(placed)).toContain("Implement UI");
+    expect(dock(placed)).toContain("Go to pane");
+    expect(sheetOf(blockedPlaced, world)).toContain("pane w8:p3 · builder");
 
-    const alertsHtml = renderToStaticMarkup(
-      createElement(Alerts, { agents, workstreams: [f.ws], places, flash: () => {} }),
-    );
-    expect(alertsHtml).toContain("Go to pane");
-    expect(alertsHtml).toContain("w8:p3");
-
-    // Unlinked blocked dispatched worker also surfaces via BlockedDispatchAlerts with Go to pane.
+    // The unlinked one belongs to no project, so every project shows it.
     const extra = extraBlockedDispatchAlerts(agents, places);
     expect(extra.map((a) => a.id)).toEqual([blockedUnlinked.id]);
-    const extraHtml = renderToStaticMarkup(
-      createElement(BlockedDispatchAlerts, { agents, places, flash: () => {} }),
-    );
-    expect(extraHtml).toContain("Go to pane");
-    expect(extraHtml).toContain("w8:p9");
+    const stray = strayNeeds(world);
+    expect(stray.map((n) => n.id)).toEqual([`agent:${blockedUnlinked.key}`]);
+    expect(dock(stray)).toContain("Go to pane");
+    expect(sheetOf(blockedUnlinked, world)).toContain("pane w8:p9");
 
     // Existing focus-pane target resolution opens the exact herdr pane for both workers.
     const byKey = new Map(agents.map((a) => [a.key, a]));
@@ -599,7 +532,7 @@ describe("worker visibility: blocked dispatched worker page banner", () => {
 });
 
 describe("worker visibility: normal thread regressions", () => {
-  it("preserves workerSummary, partitionSubagents, dropSuperseded, isCurrent, and normal picker candidates", () => {
+  it("preserves workerSummary, the rows of a chat's helpers, dropSuperseded, isCurrent, and normal picker candidates", () => {
     const agents = [
       view({ key: "ui", role: "user-interface" }),
       { ...herdrView("w1:p1", "codex"), parentKey: "ui", status: "working" as const },
@@ -612,12 +545,11 @@ describe("worker visibility: normal thread regressions", () => {
 
     const parent = view({ key: "p", id: "p", status: "idle" });
     const declaredChild = view({ key: "w", id: "w", status: "idle", parentKey: "p", parentSource: "declared" });
-    const workingSub = view({ key: "s1", id: "s1", status: "working", parentKey: "p", parentSource: "codex-spawn" });
+    const workingSub = view({ key: "s1", id: "s1", source: "herdr", status: "working", parentKey: "p", parentSource: "codex-spawn" });
     const doneSub = view({ key: "s2", id: "s2", status: "done", parentKey: "p", parentSource: "claude-subagent" });
-    const [foldRoot] = buildForest([parent, declaredChild, workingSub, doneSub]);
-    const part = partitionSubagents(foldRoot!);
-    expect(part.visible.map((n) => n.agent.key)).toEqual(["s1", "w"]);
-    expect(part.folded.map((n) => n.agent.key)).toEqual(["s2"]);
+    const world = worldOf([parent, declaredChild, workingSub, doneSub], [], []);
+    expect(sessionRows(world, false).map((r) => r.key).sort()).toEqual(["p", "w"]);
+    expect(sessionRows(world, true).map((r) => [r.key, r.state === "work"])).toEqual([["s1", true], ["s2", false]]);
 
     expect(isCurrent(view({ key: "recent-app", lastActivityAt: T0 - NOT_LINKED_RECENT_MS + 100 }), T0)).toBe(true);
     expect(isCurrent(view({ key: "old-app", lastActivityAt: T0 - NOT_LINKED_RECENT_MS - 100 }), T0)).toBe(false);

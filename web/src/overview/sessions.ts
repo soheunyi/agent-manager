@@ -1,6 +1,6 @@
 // What All sessions and the Timeline show, worked out from the snapshot. Pure, so it is unit-tested.
 
-import { allSessionsGroups, matchesQuery } from "../../../shared/following.ts";
+import { allSessionsGroups, isNativeSubagent, matchesQuery } from "../../../shared/following.ts";
 import { splitMachineKey } from "../../../shared/machineIdentity.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../../shared/timeline.ts";
 import type { AgentView, FindingView, IdeaView, ProviderUsage, Snapshot, UsageWindow, WorkstreamView } from "../../../shared/types.ts";
@@ -57,7 +57,7 @@ function hostOf(a: AgentView, local: string): string {
   }
 }
 
-const isHelper = (a: AgentView): boolean => !a.dispatch && ["claude-subagent", "codex-spawn", "agy-parent"].includes(a.parentSource ?? "");
+const isHelper = (a: AgentView): boolean => !a.dispatch && (isNativeSubagent(a) || a.parentSource === "agy-parent");
 
 /** Every word must be somewhere in what the row shows, or in what the app knows about the chat. */
 export function matchesRow(row: SessionRow, query: string): boolean {
