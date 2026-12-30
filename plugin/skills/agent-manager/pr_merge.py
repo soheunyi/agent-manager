@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pr_review as policy
 from pr_approval import REASONS, approval_question, approval_reasons
-from pr_integration import MainMoved, integrate
+from pr_integration import MainMoved, failure_detail, integrate
 from pr_runtime import request
 
 REPO = policy.REPO
@@ -314,10 +314,16 @@ def run(actor):
                     print(f"Merge deferred #{n}: main moved",file=sys.stderr)
                     continue
                 except Exception as err:
+                    # Keep the latest diagnostic on the existing PR/head/base row.
+                    # A diagnostic failure must still take the failed path.
+                    try:
+                        detail = failure_detail(err)
+                    except Exception:
+                        detail = "integration error"
                     with policy.ledger() as db:
                         policy._require_writer(db,actor)
                         if db.execute("UPDATE server_merges SET state='failed',detail=? WHERE pr=? AND nonce=?",
-                                      (type(err).__name__,n,ticket[-1])).rowcount:
+                                      (detail,n,ticket[-1])).rowcount:
                             tell(actor,ticket[2],n,sha,"통합 검사가 실패했습니다. 변경 사항을 확인하고 수정하거나 같은 커밋에 merge-request로 재검사를 요청하세요.")
                     continue
                 with policy.ledger() as db:
