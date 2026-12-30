@@ -7,7 +7,7 @@ import { slimTriageForWire } from "../server/snapshotWire.ts";
 import { resolveSessionDot } from "../shared/statusDot.ts";
 import { mergeFetchedTriage, retainLiveSessions, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
-import { SearchTriageView } from "../web/src/SearchTriage.tsx";
+import { SearchPageProbe } from "./searchPageProbe.ts";
 import { createLatestOnly, nextFetchDelay } from "../web/src/latestOnly.ts";
 
 const NOW = 1_800_000_000_000;
@@ -484,7 +484,7 @@ describe("createLatestOnly (overlapping lazy fetches)", () => {
   });
 });
 
-describe("SearchTriageView", () => {
+describe("Search & Triage page", () => {
   const agents: AgentView[] = [
     {
       id: "id-a",
@@ -501,17 +501,18 @@ describe("SearchTriageView", () => {
       parentSource: null,
     },
   ];
-  const workstreams: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: "id-a", threadIds: ["id-a"] }];
+  const workstreams: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: null, threadIds: ["id-a"] }];
 
   it("renders the idea-chat list from the slim live triage", () => {
     const linked = s("codex:a", "unread", { agentKey: "codex-app:a" });
     const live = slimTriageForWire(tri("r1", [linked, s("codex:orphan", "clear")], { "codex-app:a": linked }));
     const html = renderToStaticMarkup(
-      createElement(SearchTriageView, { workstreams, ideas: [], agents, triage: live, now: NOW, flash: () => {} }),
+      createElement(SearchPageProbe, { workstreams, ideas: [], agents, triage: live, now: NOW, flash: () => {} }),
     );
-    expect(html).toContain("Main and persistent agents (1)");
+    expect(html).toContain('<span>Main and agents</span><span class="ov-row-count">1</span>');
     expect(html).toContain("Idea chat A");
-    expect(html).not.toContain("codex:orphan");
+    // The name of a chat without an agent.
+    expect(html).not.toContain("A chat that is no longer listed");
   });
 });
 

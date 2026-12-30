@@ -5,7 +5,7 @@ import type { HubMapView, MapEdit } from "../../../shared/hubMap.ts";
 import type { IdeaView, Snapshot } from "../../../shared/types.ts";
 import { continueHeldPeerRow, loadHubMap } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
-import { Inspector } from "../HubMap.tsx";
+import { Inspector } from "../HubInspector.tsx";
 import { confirmReject, IdeaMap, type OverviewCard } from "../IdeaMap.tsx";
 import { LogItem } from "./Activity.tsx";
 import { decisionRows, logDays, lookRow, type LogRow } from "./activityLog.ts";

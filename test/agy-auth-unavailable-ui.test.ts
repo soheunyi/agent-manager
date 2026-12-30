@@ -3,9 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { placeIndex } from "../shared/places.ts";
 import { AGY_AUTH_CHECK, AGY_AUTH_UNAVAILABLE } from "../shared/providerAuth.ts";
-import type { ProviderUsage } from "../shared/types.ts";
-import { Alerts } from "../web/src/Alerts.tsx";
-import { Usage } from "../web/src/Usage.tsx";
+import type { ProviderUsage, Snapshot } from "../shared/types.ts";
+import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
 
 function renderAuthState(authError: string) {
   const usage: ProviderUsage[] = [{
@@ -18,28 +17,31 @@ function renderAuthState(authError: string) {
     note: null,
     authError,
   }];
+  const snapshot: Snapshot = { generatedAt: 0, agents: [], ideas: [], health: [], usage, workstreams: [{ id: "ws", name: "Project", mainId: null, threadIds: [] }] };
+  const page = (section: "workstreams" | "sessions") => renderToStaticMarkup(createElement(OverviewShell, {
+    snapshot, places: placeIndex([], snapshot.workstreams!, []), now: 0, lost: false, section,
+    onSection: () => {}, flash: () => {}, renderOpen: () => null, children: null,
+  }));
   return {
-    alert: renderToStaticMarkup(createElement(Alerts, {
-      agents: [], workstreams: [], places: placeIndex([], [], []), flash: () => {}, usage,
-    })),
-    chip: renderToStaticMarkup(createElement(Usage, { usage, now: 0 })),
+    alert: page("workstreams").match(/<section class="ov-dock".*?<\/section>/s)?.[0],
+    limits: page("sessions").match(/<section class="ov-usage".*?<\/section>/s)?.[0],
   };
 }
 
 it.each(["", " (source: agy /usage command)"])("reports unavailable Antigravity sign-in with suffix %j", (suffix) => {
-  const { alert, chip } = renderAuthState(AGY_AUTH_UNAVAILABLE + suffix);
+  const { alert, limits } = renderAuthState(AGY_AUTH_UNAVAILABLE + suffix);
 
   expect(alert).toContain(AGY_AUTH_CHECK);
   expect(alert).not.toContain("needs you to sign in again");
-  expect(chip).toContain("<span>sign-in unavailable</span>");
-  expect(chip).not.toContain("<span>sign in</span>");
+  expect(limits).toContain(AGY_AUTH_CHECK);
+  expect(limits).not.toContain("needs you to sign in again");
 });
 
-it("requests sign-in in the alert and chip when Antigravity rejects authentication", () => {
-  const { alert, chip } = renderAuthState("agy: usage request rejected authentication (source: agy /usage command)");
+it("requests sign-in beside Main and in the limits when Antigravity rejects authentication", () => {
+  const { alert, limits } = renderAuthState("agy: usage request rejected authentication (source: agy /usage command)");
 
   expect(alert).toContain("needs you to sign in again");
   expect(alert).not.toContain(AGY_AUTH_CHECK);
-  expect(chip).toContain("<span>sign in</span>");
-  expect(chip).not.toContain("<span>sign-in unavailable</span>");
+  expect(limits).toContain("needs you to sign in again");
+  expect(limits).not.toContain(AGY_AUTH_CHECK);
 });

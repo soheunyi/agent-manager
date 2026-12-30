@@ -1,85 +1,8 @@
-import { useEffect, useState } from "react";
 import type { HubMapView, MapEdit } from "../../shared/hubMap.ts";
 import { IDEA_STATUSES, type IdeaStatus } from "../../shared/types.ts";
-import { loadHubMap } from "./api.ts";
-import { IdeaMap } from "./IdeaMap.tsx";
 import { eligibleCollabTargets } from "./ideaLinksLayout.ts";
 
-type Props = { ws: string; now: number; flash: (message: string, bad?: boolean) => void };
-
-// Read one selected map on demand. SSE counts never carry the private plan.
-export function HubMap({ ws, now, flash }: Props) {
-  const [map, setMap] = useState<HubMapView>();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [reload, setReload] = useState(0);
-  useEffect(() => {
-    let current = true;
-    setError("");
-    setMap(undefined);
-    void loadHubMap(ws).then(
-      (m) => {
-        if (current) setMap(m);
-      },
-      (e) => {
-        if (current) setError(e.message);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [ws, reload]);
-  async function save(edit: MapEdit) {
-    if (!map || busy) return false;
-    setBusy(true);
-    try {
-      const updated = await loadHubMap(ws, { revision: map.revision, edit });
-      setMap(updated);
-      setError("");
-      flash("Saved to the hub");
-      return true;
-    } catch (e) {
-      const message = e instanceof Error ? e.message : "Could not save";
-      setError(message);
-      flash(message, true);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="hub-map">
-      <div className="hub-mail-head">
-        <strong>{map?.ws.name ?? "Loading hub map"}</strong>
-        {error && <span role="alert">{error}</span>}
-        <button
-          className="link"
-          disabled={busy}
-          onClick={() => {
-            if (!map || window.confirm("Reload the hub map and discard unsaved edits?")) setReload((r) => r + 1);
-          }}
-        >
-          Reload map
-        </button>
-      </div>
-      {map && (
-        <IdeaMap
-          ws={map.ws}
-          now={now}
-          ideas={map.ideas}
-          ideaLinks={map.links}
-          allAgents={[]}
-          members={[]}
-          rootFinding={null}
-          renderOpen={() => null}
-          flash={flash}
-          hubInspector={(node) => <Inspector key={node} map={map} node={node} busy={busy} save={save} />}
-        />
-      )}
-    </div>
-  );
-}
-
+// What the home hub knows about one agent, or about Main, and what can be changed there.
 export function Inspector({
   map,
   node,

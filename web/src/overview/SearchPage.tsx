@@ -6,7 +6,7 @@ import { parseTyped, typedText } from "../../../shared/typedMessage.ts";
 import type { AgentView, SessionAttentionView, TranscriptMessageView, TranscriptSearchHit } from "../../../shared/types.ts";
 import { openAgent } from "../api.ts";
 import { Icon } from "../icons.tsx";
-import { useSearchTriage } from "../SearchTriage.tsx";
+import { useSearchTriage } from "../useSearchTriage.ts";
 import { TypedContext } from "./ChatPane.tsx";
 import { GlyphMark, IconButton, PushButton, ToolButton, ToolGroup } from "./controls.tsx";
 import { FindChat } from "./FindChat.tsx";
@@ -65,7 +65,8 @@ export function SearchPage({ frame, rail, banner, snapshot, world, flash, onPlac
   const chooseWs = (id: string) => {
     setWsFilter(id);
     if (request) search.startSearch(request.query, scope, id);
-    else setSelection(null);
+    // On a phone the open chat hides the list that was just chosen.
+    else if (frame.narrow) setSelection(null);
     frame.closeDrawer();
   };
 

@@ -1,5 +1,4 @@
-// Time-aware subscription usage scoring shared by dispatch routing (server/dispatch.ts)
-// and the usage hover card (web/src/Usage.tsx).
+// Time-aware subscription usage scoring for dispatch routing (server/dispatch.ts).
 //
 // Core model:
 // - On multi-window plans (e.g. Claude, Antigravity), the long window (7d) is the real total budget

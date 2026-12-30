@@ -5,22 +5,27 @@ import type { AgentView, WorkstreamView } from "../../../shared/types.ts";
 import { addWorkstreamThread, createWorkstream } from "../api.ts";
 import { AppNote, Conversation } from "../Conversation.tsx";
 import { TaskEditor } from "../TaskEditor.tsx";
+import { activityMetadata } from "../format.ts";
 import { Sheet } from "./Frame.tsx";
 import type { World } from "./model.ts";
 import { NameForm } from "./Sidebar.tsx";
 import type { Flash } from "./WorkstreamPage.tsx";
 
-export function SessionSheet({ agent, world, projects, flash, onClose }: {
+export function SessionSheet({ agent, world, machine, projects, flash, onClose }: {
   agent: AgentView;
   world: World;
+  /** The name of this computer, where it is known. */
+  machine?: string;
   /** Where the chat can go. Null while the home hub holds the projects. */
   projects: readonly WorkstreamView[] | null;
   flash: Flash;
   onClose: () => void;
 }) {
+  const pane = agent.herdr?.paneId ?? agent.stopped?.paneId;
   return (
     <Sheet title={agent.title || "Untitled chat"} onClose={onClose}>
       <div className="ov-session">
+        <p className="ov-quiet">{[activityMetadata(agent, machine), pane && `pane ${pane}`, agent.ideaLabel].filter(Boolean).join(" · ")}</p>
         {agent.herdr ? <Conversation agent={agent} /> : agent.stopped && <AppNote agent={agent} />}
         {projects && world.places.of(agent).kind === "unlinked" && !agent.dispatch && <AddToProject agent={agent} projects={projects} flash={flash} />}
         <TaskEditor agent={agent} onClose={onClose} flash={flash} />
