@@ -61,9 +61,11 @@ import { readClaudeAppSessions } from "./sources/claudeApp.ts";
 import { sendCodexDirect } from "./codexDirect.ts";
 import { wakeForUser } from "./ideaWake.ts";
 import { keepUnsentNotices } from "./claudeReconnect.ts";
+import { claudeSession } from "./claudeIdea.ts";
+import { ClaudeRelay } from "./claudeRelay.ts";
 import { atWork, UnreadWatch } from "./unreadWake.ts";
 import { CodexWakeStore } from "./codexWake.ts";
-import { claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, setMessageViewOrigin } from "./desktopNotice.ts";
+import { claudeAbsent, claudeDesktopLive, claudeInboxIdle, codexWakes, confirmClaudeNotice, queueCodexNotice, sendClaudeNotice, sendClaudeRelayNotice, setMessageViewOrigin } from "./desktopNotice.ts";
 import { AgyWakeBroker, canWakeAgy, createAgyWakeSender, handleAgyWakeRoute } from "./agyWake.ts";
 import { handleMessageRoute, toMessageView } from "./messageRoutes.ts";
 import { handleOpenFileRoute, openInApp } from "./openFile.ts";
@@ -166,6 +168,12 @@ const registry = new Registry(process.env.AM_REGISTRY ?? REGISTRY_FILE, {
 codexWakes.keepIn(new CodexWakeStore(registry.getDatabase()));
 keepUnsentNotices(registry);
 const unreadWatch = new UnreadWatch(registry.getDatabase());
+const claudeRelay = new ClaudeRelay(registry.getDatabase(), {
+  session: host => claudeSession(host)?.id ?? null,
+  absent: (host, cli) => claudeAbsent(host, cli),
+  live: (host, cli, idle) => claudeDesktopLive(host, cli, idle),
+  ask: (host, cli) => sendClaudeRelayNotice(host, cli),
+});
 try {
   registry.transcripts.ensureMigrated();
 } catch (err) {
@@ -486,7 +494,9 @@ async function refresh(): Promise<void> {
   void codexWakes.retryPickedUp().catch(err => console.warn("Could not cancel Codex wake", err));
   void noticeReturnedClaudeChats(actionContext(), claudeInboxIdle,
     id => agyWakeBroker.hasWaiter() && canWakeAgy(checkAgyConversationIdle(id))).catch(err => console.error("Reconnect notice failed:", err));
-  void unreadWatch.check(actionContext(), chat => atWork(chat, next.triage?.byAgentKey[chat.key]?.turnInProgress))
+  const chatAtWork = (chat: AgentView) => atWork(chat, next.triage?.byAgentKey[chat.key]?.turnInProgress);
+  void claudeRelay.check(actionContext(), chatAtWork).catch(err => console.error("Claude relay failed:", err));
+  void unreadWatch.check(actionContext(), chatAtWork, id => claudeRelay.asked(actionContext(), id))
     .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
@@ -985,8 +995,11 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         sendJson(res, 200, { agent: null, messages: [], text: "" });
         return;
       }
-      const rows = registry.inbox(me.id);
       const isPeek = url.searchParams.get("peek") === "1";
+      // Only the prompt hook of the asked chat gets the wake request. Ask before the mail is marked as read.
+      const wake = session && !ref && !isPeek && url.searchParams.get("context") === "1" && me.source === "claude-app"
+        ? await claudeRelay.take(actionContext(), me.id, session).catch(() => "") : "";
+      const rows = registry.inbox(me.id);
       if (!isPeek && rows.length) {
         const ids = rows.map(r => r.id);
         registry.markRead(ids);
@@ -1005,7 +1018,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         }
       }
       if (rows.length) scheduleRefresh();
-      sendJson(res, 200, { agent: me.key, messages, text, ...(contextHeader ? { contextHeader } : {}) });
+      sendJson(res, 200, { agent: me.key, messages, text: [text, wake].filter(Boolean).join("\n\n"), ...(contextHeader ? { contextHeader } : {}) });
       return;
     }
     if (method === "GET" && p === "/api/act/whoami") {
