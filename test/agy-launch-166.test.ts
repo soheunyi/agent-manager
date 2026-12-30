@@ -466,4 +466,144 @@ describe("verifyOpenConversation evidence checks", () => {
       if (lockFd !== null) closeSync(lockFd);
     }
   });
+
+  it("verifies non-ASCII workspace and home paths via real lsof when parent locale env is unset", async () => {
+    const id = "55555555-6666-4777-8888-999999999999";
+    const root = makeTempDir("agy-locale-");
+    const home = join(root, "home-한글");
+    const ws = join(root, "ws-한글");
+    const otherWs = join(root, "ws-다른폴더");
+    const convDir = join(home, ".gemini", "antigravity-cli", "conversations");
+    const presDir = join(home, ".gemini", "antigravity-cli", "presence");
+    mkdirSync(convDir, { recursive: true });
+    mkdirSync(presDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(otherWs, { recursive: true });
+    const dbPath = join(convDir, `${id}.db`);
+    const lockPath = join(presDir, `${id}.lock`);
+    writeFileSync(dbPath, "");
+    writeFileSync(lockPath, "");
+
+    const savedLocale: Record<string, string | undefined> = {};
+    for (const key of Object.keys(process.env)) {
+      if (key === "LANG" || key === "LC_ALL" || key.startsWith("LC_")) {
+        savedLocale[key] = process.env[key];
+        delete process.env[key];
+      }
+    }
+
+    const holder = spawn(
+      process.execPath,
+      [
+        "-e",
+        [
+          "const fs = require('node:fs');",
+          "const dbFd = fs.openSync(process.argv[1], 'r+');",
+          "const lockFd = fs.openSync(process.argv[2], 'r+');",
+          "process.stdout.write('OPEN\\n');",
+          "process.stdin.resume();",
+          "process.stdin.once('data', () => { fs.closeSync(dbFd); process.stdout.write('DB_CLOSED\\n'); });",
+          "setInterval(() => {}, 10000);",
+        ].join(" "),
+        dbPath,
+        lockPath,
+      ],
+      { cwd: ws, stdio: ["pipe", "pipe", "ignore"] },
+    );
+
+    const waitLine = (expected: string) =>
+      new Promise<void>((resolveWait, rejectWait) => {
+        let buf = "";
+        const timer = setTimeout(() => rejectWait(new Error(`timed out waiting for ${expected}`)), 5000);
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          if (buf.includes(expected)) {
+            clearTimeout(timer);
+            holder.stdout!.off("data", onData);
+            resolveWait();
+          }
+        };
+        holder.stdout!.on("data", onData);
+        holder.once("exit", () => {
+          clearTimeout(timer);
+          rejectWait(new Error(`holder exited early while waiting for ${expected}`));
+        });
+      });
+
+    try {
+      await waitLine("OPEN");
+      const pid = holder.pid!;
+
+      // With parent LANG/LC_* unset, both 1.5.8 ("antigravity") and 1.6.6 ("agy") bind via open DB.
+      expect(await verifyOpenConversation(pid, id, { processName: "antigravity", paneCwd: ws }, { homeDir: home })).toBe(true);
+      expect(await verifyOpenConversation(pid, id, { processName: "agy", paneCwd: ws }, { homeDir: home })).toBe(true);
+      expect(await verifyOpenConversation(pid, id, { processName: "agy", paneCwd: otherWs }, { homeDir: home })).toBe(false);
+
+      // Explicit C locale in parent process env is also overridden cleanly by defaultRunLsof.
+      process.env.LC_ALL = "C";
+      expect(await verifyOpenConversation(pid, id, { processName: "antigravity", paneCwd: ws }, { homeDir: home })).toBe(true);
+      expect(await verifyOpenConversation(pid, id, { processName: "agy", paneCwd: ws }, { homeDir: home })).toBe(true);
+      delete process.env.LC_ALL;
+
+      // End-to-end withAgyLaunch binding in the non-ASCII workspace.
+      for (const procName of ["antigravity", "agy"] as const) {
+        const pane = `non-ascii-${procName}`;
+        const row = { pane_id: pane, agent: "agy", name: "review", foreground_cwd: ws } as HerdrAgent;
+        trackAgyLaunch(pane, "review", id);
+        const pinned = await withAgyLaunch(
+          row,
+          async () => ({
+            pane_id: pane,
+            foreground_processes: [{ pid, name: procName, argv: ["agy", "--conversation", id], cwd: ws }],
+          }),
+          (p, cid, ctx) => verifyOpenConversation(p, cid, ctx, { homeDir: home }),
+        );
+        expect(pinned.agent_session).toEqual({ value: id, source: "local:agy-launch" });
+      }
+
+      // Close DB while keeping presence lock open -> 1.6.6 still verifies; 1.5.8 and wrong cwd reject.
+      const closedPromise = waitLine("DB_CLOSED");
+      holder.stdin!.write("close\n");
+      await closedPromise;
+
+      expect(await verifyOpenConversation(pid, id, { processName: "agy", paneCwd: ws }, { homeDir: home })).toBe(true);
+      expect(await verifyOpenConversation(pid, id, { processName: "antigravity", paneCwd: ws }, { homeDir: home })).toBe(false);
+      expect(await verifyOpenConversation(pid, id, { processName: "agy", paneCwd: otherWs }, { homeDir: home })).toBe(false);
+    } finally {
+      if (!("LC_ALL" in savedLocale)) delete process.env.LC_ALL;
+      for (const [key, val] of Object.entries(savedLocale)) {
+        if (val === undefined) delete process.env[key];
+        else process.env[key] = val;
+      }
+      if (holder.exitCode === null) {
+        const exited = new Promise<void>((res) => holder.once("close", () => res()));
+        holder.kill("SIGKILL");
+        await exited;
+      }
+    }
+  });
+
+  it("decodes C-locale escaped lsof names without colliding with literal backslashes", async () => {
+    const id = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+    const root = makeTempDir("agy-escape-");
+    const home = join(root, "home");
+    const ws = join(root, "ws-한글");
+    const convDir = join(home, ".gemini", "antigravity-cli", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    const dbPath = join(convDir, `${id}.db`);
+    writeFileSync(dbPath, "");
+    const realDb = realpathSync(dbPath);
+    const realRoot = realpathSync(root);
+
+    // Escaped UTF-8 bytes for "한글" (\xed\x95\x9c\xea\xb8\x80) decode to ws-한글.
+    const escapedCwdLsof = async () =>
+      `p888\nfcwd\nn${realRoot}/ws-\\xed\\x95\\x9c\\xea\\xb8\\x80\nf91\nn${realDb}\n`;
+    expect(await verifyOpenConversation(888, id, { processName: "agy", paneCwd: ws }, { homeDir: home, runLsof: escapedCwdLsof })).toBe(true);
+
+    // Doubled backslashes represent a literal "\\xed..." directory name and must NOT match ws-한글.
+    const literalBackslashLsof = async () =>
+      `p888\nfcwd\nn${realRoot}/ws-\\\\xed\\\\x95\\\\x9c\\\\xea\\\\xb8\\\\x80\nf91\nn${realDb}\n`;
+    expect(await verifyOpenConversation(888, id, { processName: "agy", paneCwd: ws }, { homeDir: home, runLsof: literalBackslashLsof })).toBe(false);
+  });
 });

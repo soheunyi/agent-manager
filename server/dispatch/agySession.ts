@@ -127,11 +127,43 @@ async function defaultRunLsof(args: string[], timeoutMs: number): Promise<string
     const { stdout } = await promisify(execFile)(LSOF_BIN, args, {
       timeout: timeoutMs,
       maxBuffer: LSOF_MAX_BUFFER,
+      // Force UTF-8 so macOS lsof does not C-escape non-ASCII workspace/home paths
+      // when the server inherits no LANG/LC_* locale (e.g. desktop-launched shells).
+      env: { ...process.env, LC_ALL: "en_US.UTF-8", LANG: "en_US.UTF-8" },
     });
     return stdout;
   } catch {
     return null;
   }
+}
+
+function decodeLsofName(raw: string): string {
+  if (!raw.includes("\\")) return raw;
+  const chunks: Buffer[] = [];
+  let segStart = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] !== "\\" || i + 1 >= raw.length) continue;
+    const next = raw[i + 1];
+    let byte: number | null = null;
+    let advance = 1;
+    if (next === "\\") byte = 0x5c;
+    else if (next === "n") byte = 0x0a;
+    else if (next === "r") byte = 0x0d;
+    else if (next === "t") byte = 0x09;
+    else if (next === "b") byte = 0x08;
+    else if (next === "f") byte = 0x0c;
+    else if (next === "x" && i + 3 < raw.length && /^[0-9a-fA-F]{2}$/.test(raw.slice(i + 2, i + 4))) {
+      byte = Number.parseInt(raw.slice(i + 2, i + 4), 16);
+      advance = 3;
+    }
+    if (byte === null) continue;
+    if (i > segStart) chunks.push(Buffer.from(raw.slice(segStart, i), "utf8"));
+    chunks.push(Buffer.from([byte]));
+    i += advance;
+    segStart = i + 1;
+  }
+  if (segStart < raw.length) chunks.push(Buffer.from(raw.slice(segStart), "utf8"));
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parsePidOpenSnapshot(stdout: string, expectedPid: number) {
@@ -150,8 +182,9 @@ function parsePidOpenSnapshot(stdout: string, expectedPid: number) {
     } else if (tag === "f") {
       currentFd = value;
     } else if (tag === "n" && currentPid === expectedPid && currentFd !== null) {
-      if (currentFd === "cwd") cwd = value;
-      else if (/^\d+$/.test(currentFd)) openFiles.add(value);
+      const decoded = decodeLsofName(value);
+      if (currentFd === "cwd") cwd = decoded;
+      else if (/^\d+$/.test(currentFd)) openFiles.add(decoded);
     }
   }
   return { cwd, openFiles };
@@ -167,7 +200,7 @@ function parsePathHolderPids(stdout: string, targetPath: string): Set<number> {
     if (tag === "p") {
       const parsed = Number(value);
       currentPid = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-    } else if (tag === "n" && currentPid !== null && value === targetPath) {
+    } else if (tag === "n" && currentPid !== null && decodeLsofName(value) === targetPath) {
       pids.add(currentPid);
     }
   }
