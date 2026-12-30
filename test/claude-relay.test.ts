@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentView, WorkstreamView } from "../shared/types.ts";
-import { sendMessage, type ActionContext } from "../server/actions.ts";
+import { noticeReturnedClaudeChats, sendMessage, type ActionContext } from "../server/actions.ts";
 import { ClaudeRelay, RELAY_AFTER_MS, RELAY_VALID_MS, WAKE_LINE, type ClaudeDesktop } from "../server/claudeRelay.ts";
 import { ClaudeWriteUncertain, keepUnsentNotices } from "../server/claudeReconnect.ts";
 import { claudeAbsent, claudeDesktopLive, sendClaudeRelayNotice } from "../server/desktopNotice.ts";
@@ -176,6 +176,18 @@ describe("the request", () => {
     expect(registry.inbox(id("main"))[0]!.text).toContain("asked once to wake it, but the messages are still unread");
   });
 
+  it("is not named in the alert after the chat returned and got the ordinary notice", async () => {
+    await due();
+    await check();
+    procs.closed = "idle";
+    notice.mockResolvedValue("ok");
+    await noticeReturnedClaudeChats(ctx, async () => true);
+    expect(notice).toHaveBeenCalledTimes(2);
+    now += UNREAD_ALERT_MS;
+    await new UnreadWatch(registry.getDatabase()).check(ctx, () => false, a => relay.asked(ctx, a));
+    expect(registry.inbox(id("main"))[0]!.text).toContain("The notice was handed over");
+  });
+
   it("is not repeated after an uncertain write, and goes to another chat after a write that never started", async () => {
     ask.mockRejectedValueOnce(new Error("no socket"));
     await due();
@@ -258,6 +270,24 @@ describe("the pickup", () => {
     await check();
     expect(asked()).toEqual(["newer", "newer"]);
     expect(await take()).toContain('"older"');
+  });
+
+  it("does not use a request for mail that was read to wake the chat for later mail", async () => {
+    await due();
+    await check();
+    read();
+    await send();
+    expect(await take()).toBe("");
+    await check();
+    expect(asked()).toEqual(["newer"]); // the later mail has its own waiting time
+    now += RELAY_AFTER_MS;
+    await check();
+    expect(asked()).toEqual(["newer", "newer"]);
+    expect(await take()).toContain('"closed"');
+    expect(relay.asked(ctx, id("closed"))).toBe(true);
+    now += RELAY_VALID_MS;
+    await check();
+    expect(ask).toHaveBeenCalledTimes(2);
   });
 
   it("ends the request when another session of the asked chat runs the hook", async () => {

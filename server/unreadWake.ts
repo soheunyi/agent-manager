@@ -45,7 +45,7 @@ function reason(ctx: ActionContext, { chat, unread }: Waiting, relayed: boolean)
   const unsent = unwrittenNotices(ctx.registry).get(chat.id);
   const neverSent = unread.some(m => unsent?.has(m.id));
   if (chat.source === "claude-app") {
-    if (relayed) return "Claude has no running process for this chat. Another Claude chat of this Project was asked once to wake it, but the messages are still unread. The user can open that chat once.";
+    if (relayed && neverSent) return "Claude has no running process for this chat. Another Claude chat of this Project was asked once to wake it, but the messages are still unread. The user can open that chat once.";
     return neverSent
       ? "Claude has no running process for this chat, and Agent Manager cannot start one in the background. The user can open that chat once."
       : "The notice was handed over, but the chat did not read its inbox. The user can check that chat.";

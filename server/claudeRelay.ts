@@ -112,7 +112,8 @@ export class ClaudeRelay {
       && !!ctx.workstreams?.some(ws => ws.mainId && memberOf(ws, relayId) && memberOf(ws, targetId))
       && await this.desktop.live(relay.app.id, session, false)
       && await this.closed(target)
-      && this.unsent(ctx, target).length > 0 && !noticeInProgress(ctx.registry, targetId);
+      // The message that caused the request, not a later one: that one waits for its own request.
+      && this.unsent(ctx, target).some(m => m.id === row.message_id) && !noticeInProgress(ctx.registry, targetId);
     const claimed = this.db.prepare("update claude_relays set state = ? where agent_id = ? and relay_agent_id = ? and asked_at = ? and state = 'asked'")
       .run(valid ? "given" : "ended", targetId, relayId, row.asked_at!).changes === 1;
     return valid && claimed ? instruction(target.app.id) : "";

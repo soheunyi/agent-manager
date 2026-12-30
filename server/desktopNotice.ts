@@ -91,7 +91,7 @@ export async function claudeDesktopLive(hostId: string, cliId: string, idle: boo
   const peers = await claudePeers(hostId, cliId, directory).catch(() => []);
   const peer = peers[0];
   return peers.length === 1 && peer?.hostSessionId === hostId && peer.entrypoint === "claude-desktop" && peer.kind === "interactive"
-    && (!idle || await claudeInboxIdle(hostId, cliId, now, directory));
+    && (!idle || settled(peer, now));
 }
 
 /**
@@ -130,7 +130,11 @@ export async function claudeInboxIdle(
 ): Promise<boolean> {
   const peers = await claudePeers(hostId, cliId, directory).catch(() => []);
   const peer = peers[0];
-  return peers.length === 1 && peer?.status === "idle" && typeof peer.updatedAt === "number" && now - peer.updatedAt >= CLAUDE_SETTLED_MS;
+  return peers.length === 1 && !!peer && settled(peer, now);
+}
+
+function settled(peer: ClaudePeer, now: number): boolean {
+  return peer.status === "idle" && typeof peer.updatedAt === "number" && now - peer.updatedAt >= CLAUDE_SETTLED_MS;
 }
 
 async function claudePeers(hostId: string, cliId: string | null, directory: string): Promise<ClaudePeer[]> {
