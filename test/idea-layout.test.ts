@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, revealNode, measureNodeBox, OVERVIEW_GAPS, stackLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
+import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, revealNode, measureNodeBox, stackLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 
 describe("compact idea tree", () => {
   it("places each generation to the right and stacks siblings without overlapping", () => {
@@ -14,7 +14,7 @@ describe("compact idea tree", () => {
       const parent = nodes.find(n => n.id === child.parentId)!;
       const childLeft = positions.get(child.id)!.x - child.width / 2;
       const parentRight = positions.get(parent.id)!.x + parent.width / 2;
-      expect(childLeft - parentRight).toBeGreaterThanOrEqual(OVERVIEW_GAPS.column);
+      expect(childLeft - parentRight).toBeGreaterThanOrEqual(44);
     }
     expect(positions.get("a")!.x - 180 / 2).toEqual(positions.get("b")!.x - 235 / 2);
     expect(Math.abs(positions.get("a")!.y - positions.get("b")!.y)).toBeGreaterThan((70 + 52) / 2);
