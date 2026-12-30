@@ -1,16 +1,10 @@
 import { useState } from "react";
 import type { AgentView, ProviderUsage, WorkstreamView } from "../../shared/types.ts";
 import type { PlaceIndex } from "../../shared/places.ts";
-import { AGY_AUTH_CHECK, isAgyAuthUnavailable } from "../../shared/providerAuth.ts";
 import { openAgent } from "./api.ts";
+import { authLines, type AlertLine } from "./providerAlerts.ts";
 
 type Flash = (text: string, bad?: boolean) => void;
-
-interface AlertLine {
-  key: string;
-  text: string;
-  agent: AgentView | null;
-}
 
 export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], places: PlaceIndex): AlertLine[] {
   const out: AlertLine[] = [];
@@ -26,27 +20,6 @@ export function alertLines(agents: AgentView[], workstreams: WorkstreamView[], p
     });
   }
   return out;
-}
-
-const SIGN_IN: Record<string, string> = {
-  claude: "run `claude`, then /login",
-  codex: "run `codex login`",
-  agy: "run `agy` and follow the sign-in prompt",
-};
-
-/** One line per provider whose sign-in failed. */
-export function authLines(usage: ProviderUsage[] | undefined): AlertLine[] {
-  return (usage ?? [])
-    .filter((u) => u.authError)
-    .map((u) => {
-      const name = u.provider.charAt(0).toUpperCase() + u.provider.slice(1);
-      return {
-        key: `auth-${u.provider}`,
-        text: isAgyAuthUnavailable(u.authError) ? AGY_AUTH_CHECK :
-          `${name} needs you to sign in again: ${u.authError}. To sign in, ${SIGN_IN[u.provider] ?? "sign in"}.`,
-        agent: null,
-      };
-    });
 }
 
 function GoButton({ agent, flash }: { agent: AgentView; flash: Flash }) {

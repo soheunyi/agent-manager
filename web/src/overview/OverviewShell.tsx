@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { flushSync } from "react-dom";
 import type { PlaceIndex } from "../../../shared/places.ts";
 import type { AgentView, IdeaView, Snapshot } from "../../../shared/types.ts";
-import { authLines } from "../Alerts.tsx";
+import { authLines } from "../providerAlerts.ts";
 import { createWorkstream, loadHubMap } from "../api.ts";
-import { headroomClass } from "../Usage.tsx";
+import { headroomClass } from "../usageLevel.ts";
 import { useStored } from "../useStored.ts";
 import { RAIL_WIDTH } from "./columns.ts";
 import { FrameView, SideToggle, useFrame } from "./Frame.tsx";
