@@ -8,7 +8,7 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { PhoneCredentialView } from "../shared/types.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 export const PHONE_TOKEN_PREFIX = "amp_";
 export const MAX_PHONE_CREDENTIAL_LABEL = 80;

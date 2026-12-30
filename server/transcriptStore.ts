@@ -34,7 +34,7 @@ import type {
   TranscriptSessionMetaView,
   WorkstreamView,
 } from "../shared/types.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 const MAX_SEARCH_LIMIT = 100;
 const MAX_HISTORY_LIMIT = 200;

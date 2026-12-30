@@ -19,7 +19,7 @@ import {
   type TodoView,
   type WorkstreamTodosView,
 } from "../shared/types.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 export const MAX_TODO_BODY = 500;
 

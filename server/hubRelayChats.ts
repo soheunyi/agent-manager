@@ -3,8 +3,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { currentDirectoryAgent, directoryPin } from "./machineDirectory.ts";
 import { enrollmentKey } from "./machineRegistry.ts";
 import { parseAgent } from "../shared/hubProtocol.ts";
+import { relayChatPane, type RelayChat } from "./relayChatTypes.ts";
+export { relayChatPane, type RelayChat } from "./relayChatTypes.ts";
 
-export const relayChatPane = /^(?:codex-app|claude-app):[a-zA-Z0-9_-]{1,120}$/;
 // Shared by the read-only preview and the operator CLI's final acceptance check.
 export function receivingChatBlockers(db: DatabaseSync, machine: string, pane?: string): string[] {
   const report = db.prepare("SELECT received,agents FROM devices WHERE machine=?").get(machine);
@@ -24,8 +25,6 @@ export function receivingChatBlockers(db: DatabaseSync, machine: string, pane?: 
   }
   return blockers;
 }
-
-export type RelayChat = { idea: string; worktree: string; machine: string; pane: string; binding: string };
 
 // New idea mail follows the enrollment that accepted the Codex checkpoint.
 // Initial bindings and transfers without checkpoints retain their old routing.

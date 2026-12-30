@@ -5,7 +5,8 @@
 import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { IDEA_LINK_STATUSES, type IdeaLinkStatus, type IdeaLinkView } from "../shared/types.ts";
-import { RegistryError, type IdeaRow } from "./registry.ts";
+import type { IdeaRow } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 export const MAX_LINK_RATIONALE = 500;
 

@@ -3,7 +3,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import type { AtlasLink } from "../shared/projectAtlas.ts";
-import { RegistryError } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 
 const hasTables = (db: DatabaseSync): boolean =>
   db.prepare("select 1 from sqlite_master where type = 'table' and name = 'atlas_note_links'").get() !== undefined;

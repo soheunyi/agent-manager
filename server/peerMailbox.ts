@@ -32,7 +32,8 @@ import {
   type WorkstreamPeerEdgesResponse,
 } from "../shared/types.ts";
 import type { IdeaLinkRow } from "./ideaLinks.ts";
-import { RegistryError, type IdeaRow, type MessageRow } from "./registry.ts";
+import type { IdeaRow, MessageRow } from "./registry.ts";
+import { RegistryError } from "./registryError.ts";
 import type { HubPeerRelay } from "./hubPeerRelay.ts";
 import { livePaneOf } from "./snapshot.ts";
 
