@@ -43,5 +43,17 @@ export async function verifyHubMap(server,cdp,waitFor,assert,setViewport,saveSho
     assert(await run('return !find("[role=alert]") && !document.querySelector("[role=dialog]") && document.documentElement.scrollWidth<=innerWidth+1'),"Map is obscured or clipped");
     await saveShot(cdp,"hub-map-"+width);
   }
+  // A stopped worker of this computer's own project has no other place while a hub is mounted.
+  await setViewport(cdp,1360,850);
+  const agent={id:"w",key:"herdr:w",source:"herdr",kind:"codex",title:"Worker",status:"blocked",ideaId:"local",ideaLabel:null,
+    parentKey:null,lastActivityAt:null,cwd:null,note:"",task:{text:"Check the export",at:1},
+    herdr:{paneId:"w1:p1",workspaceId:"w1",tabId:"w1:t1",name:"w",focused:false,agentSession:"w"}};
+  server.showHub({hubMailWorkstreams:[ws],hubCatalogRevision:"catalog",agents:[agent],
+    workstreams:[{id:"local",name:"Laptop project",threadIds:[],mainId:null,coordinatorId:null}]},()=>false);
+  const dock='[...document.querySelectorAll(".ov-dock li")].find(e=>e.checkVisibility()&&e.textContent.includes("Check the export"))';
+  await waitFor(()=>cdp.evalJs(`${dock}?.textContent.includes("Laptop project")??false`),"Local stopped worker beside an open hub agent");
+  assert(await cdp.evalJs(`[...${dock}.querySelectorAll("button")].some(b=>b.textContent==="Go to pane")`),"No way to the stopped worker");
+  await cdp.evalJs(`__ui.click(".ov-rail button","All sessions")`);
+  await waitFor(()=>cdp.evalJs(`document.querySelector(".ov-rail").innerHTML.includes("1 waiting for you.")`),"Waiting mark on another page");
   console.log("PASS mounted desktop map inspection, scoped finding, wide and narrow views");
 }

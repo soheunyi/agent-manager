@@ -113,7 +113,7 @@ function ideaOf(a: AgentView, world: World): IdeaView | null {
 }
 
 export type Need =
-  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean }
+  | { kind: "agent"; id: string; at: number | null; agent: AgentView; idea: IdeaView | null; asks?: boolean; /** Its project, where the page shows another one. */ project?: string }
   | { kind: "idea"; id: string; at: number | null; idea: IdeaView }
   | { kind: "held"; id: string; at: number; held: PeerHeldSummaryView }
   | { kind: "link"; id: string; at: number | null; link: IdeaLinkView; names: [string, string] };
@@ -145,6 +145,16 @@ export function strayNeeds(world: World): Need[] {
   return world.agents
     .filter((a) => a.dispatch && a.herdr && !a.stopped && a.status === "blocked" && !placed.has(a.key))
     .map((agent) => ({ kind: "agent", id: `agent:${agent.key}`, at: agent.lastActivityAt, agent, idea: null }));
+}
+
+/** Stopped workers of this computer. With a mounted hub the pages show the projects there, and these would be seen nowhere. */
+export function localNeeds(world: World): Need[] {
+  return world.agents.flatMap((agent): Need[] => {
+    if (!agent.herdr || agent.stopped || agent.status !== "blocked") return [];
+    const place = world.places.of(agent);
+    if (place.kind !== "worker" && !agent.dispatch) return [];
+    return [{ kind: "agent", id: `agent:${agent.key}`, at: agent.lastActivityAt, agent, idea: ideaOf(agent, world), ...("ws" in place && place.ws ? { project: place.ws.name } : {}) }];
+  });
 }
 
 export interface ActiveRow {

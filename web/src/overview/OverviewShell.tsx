@@ -16,7 +16,7 @@ import { Jump, isJumpKey, type JumpGroup } from "./Jump.tsx";
 import { LAST_LOOK_KEY, readLooks, recordLook } from "./lastLook.ts";
 import type { Mention } from "../research/mention.ts";
 import type { Change } from "./MessageBox.tsx";
-import { ideaGlyph, ideaRows, type World } from "./model.ts";
+import { ideaGlyph, ideaRows, localNeeds, strayNeeds, type World } from "./model.ts";
 import { SearchPage } from "./SearchPage.tsx";
 import { SessionsPage } from "./SessionsPage.tsx";
 import { NameForm, Rail, type Section } from "./Sidebar.tsx";
@@ -140,7 +140,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       section={section}
       home={home}
       alert={providerAlert(snapshot)}
-      waiting={rows.reduce((n, r) => n + r.needs, 0)}
+      waiting={rows.reduce((n, r) => n + r.needs, (hub ? localNeeds(world) : strayNeeds(world)).length)}
       onSection={(s) => {
         onSection(s);
         frame.closeDrawer();

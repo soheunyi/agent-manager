@@ -490,6 +490,7 @@ async function main() {
       await waitFor(() => cdp.evalJs(`location.search.includes('saved=${layout}-${shell}') && document.querySelectorAll('.ov .ov-node').length >= 3`), `Overview with saved ${layout}/${shell}`);
       await cdp.evalJs(`__ui.click('.ov-talk button', 'More')`);
       assert(await cdp.evalJs(`__ui.all('[role=menuitem]').length > 0 && !document.body.textContent.includes('Previous layout')`), "The menu still offers a removed layout");
+      assert(await cdp.evalJs(`localStorage.getItem('am-layout') === JSON.stringify(${JSON.stringify(layout)}) && localStorage.getItem('am-shell-mode') === JSON.stringify(${JSON.stringify(shell)})`), "A saved setting of a removed layout was changed");
     }
     console.log("PASS [4/9] Done-with-open-descendant, Timeline, All sessions, and saved settings of removed layouts");
 

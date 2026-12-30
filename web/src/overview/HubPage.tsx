@@ -14,7 +14,7 @@ import { Divider } from "./Divider.tsx";
 import { Findings } from "./Findings.tsx";
 import { FrameView, Sheet, SideToggle } from "./Frame.tsx";
 import { homeLabel, homeStep } from "./home.ts";
-import { decisions, ideaGlyph, ideaLine, since, strayNeeds, type Need } from "./model.ts";
+import { decisions, ideaGlyph, ideaLine, localNeeds, since, type Need } from "./model.ts";
 import { Proposal } from "./Proposal.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { StreamTabs } from "./StreamTabs.tsx";
@@ -102,7 +102,7 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
   const idea = ideas.find((i) => i.id === place?.id) ?? null;
   const tab = place?.tab ?? "findings";
   const held = world.held.filter((h) => h.workstreamId === stream.id);
-  const needs = [...decisions(stream.id, ideas, held), ...strayNeeds(world)];
+  const needs = [...decisions(stream.id, ideas, held), ...localNeeds(world)];
   const findings = map?.findings ?? [];
   const cards = new Map<string, OverviewCard>(
     ideas.map((i) => [i.id, { glyph: ideaGlyph(i, world), line: ideaLine(i, [], map?.ws.mainId ?? null, now)
@@ -223,7 +223,8 @@ export function HubPage({ stream, snapshot, onIdeas, ...page }: PageProps & {
       </div>
     </div>
   );
-  const ofIdea = (n: Need) => (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.kind !== "link" && n.idea?.id === idea!.id);
+  // A stopped worker of this computer belongs to no agent here, and no tab points to it, so it shows everywhere.
+  const ofIdea = (n: Need) => n.kind === "agent" || (n.kind === "held" ? [n.held.fromIdeaId, n.held.toIdeaId].includes(idea!.id) : n.kind !== "link" && n.idea?.id === idea!.id);
   const talk = (view !== "map" || frame.split) && (
     <main className={`ov-talk ${view === "map" && column ? "is-sized" : ""} ${tight ? "is-tight" : ""}`} style={view === "map" ? { width: column?.width } : undefined}>
       {page.banner}

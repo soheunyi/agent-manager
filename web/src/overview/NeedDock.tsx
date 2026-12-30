@@ -32,7 +32,7 @@ function NeedItem({ need, act, inIdea }: { need: Need; act: NeedActions; inIdea:
     const { agent, idea } = need;
     kind = need.asks ? "Chat asks you something" : agent.dispatch ? "Worker stopped for permission" : "Chat stopped for permission";
     title = agent.dispatch?.task ?? agent.task?.text ?? agent.title;
-    detail = idea?.name ?? null;
+    detail = [need.project, idea?.name].filter(Boolean).join(", ") || null;
     buttons = <PushButton onClick={() => act.open(agent.id)}>{agent.herdr ? "Go to pane" : "Open chat"}</PushButton>;
   } else if (need.kind === "idea") {
     const { idea } = need;

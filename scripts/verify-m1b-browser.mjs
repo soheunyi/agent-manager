@@ -222,13 +222,17 @@ async function main() {
     await setViewport(cdp, 1440, 900);
     await cdp.send("Page.navigate", { url: `${origin}/?fixture=default` });
     await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-node').length >= 3`), "Overview rendered");
+    const closeSheet = async () => {
+      await cdp.evalJs(`document.querySelector('.ov-sheet') && __ui.escape()`);
+      await waitFor(() => cdp.evalJs(`!document.querySelector('.ov-sheet')`), "Closed the sheet");
+    };
     /** Opens the to-dos of a project from the menu of its page. */
     const openTodos = async (project) => {
-      await cdp.evalJs(`document.querySelector('.ov-sheet') && __ui.escape()`);
+      await closeSheet();
       await cdp.evalJs(`__ui.jump(${JSON.stringify(project)})`);
       await cdp.evalJs(`__ui.click('.ov-talk button', 'More')`);
       await cdp.evalJs(`__ui.click('[role=menuitem]', 'To-dos')`);
-      await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-sheet .todo-memo').length === 1`), `To-dos of ${project}`);
+      await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-sheet .todo-memo').length === 1 && document.querySelector('.ov-sheet').textContent.includes(${JSON.stringify(`To-dos of ${project}`)})`), `To-dos of ${project}`);
     };
 
     // 1. Open sticky-note memo on ws-ordinary and verify 3-level indented hierarchy
@@ -319,7 +323,7 @@ async function main() {
       widest[w] = 0;
       for (const project of projects) {
         if (w === 360) {
-          await cdp.evalJs(`document.querySelector('.ov-sheet') && __ui.escape()`);
+          await closeSheet();
           await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
         }
         await openTodos(project);
