@@ -2716,6 +2716,8 @@ ul {
     grid-template-columns: 240px minmax(0, 1fr);
   }
 }
+/* One pair of agents has no list beside its messages. */
+.edge-activity-body.single-edge { grid-template-columns: minmax(0, 1fr); }
 .edge-activity-list {
   display: flex;
   flex-direction: column;
