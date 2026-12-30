@@ -8,6 +8,7 @@ import { TaskEditor } from "../TaskEditor.tsx";
 import { activityMetadata } from "../format.ts";
 import { Sheet } from "./Frame.tsx";
 import type { World } from "./model.ts";
+import { isHelper } from "./sessions.ts";
 import { NameForm } from "./Sidebar.tsx";
 import type { Flash } from "./WorkstreamPage.tsx";
 
@@ -27,7 +28,7 @@ export function SessionSheet({ agent, world, machine, projects, flash, onClose }
       <div className="ov-session">
         <p className="ov-quiet">{[activityMetadata(agent, machine?.trim() || "This computer"), pane && `pane ${pane}`, agent.ideaLabel].filter(Boolean).join(" · ")}</p>
         {agent.herdr ? <Conversation agent={agent} /> : agent.stopped && <AppNote agent={agent} />}
-        {projects && world.places.of(agent).kind === "unlinked" && !agent.dispatch && <AddToProject agent={agent} projects={projects} flash={flash} />}
+        {projects && world.places.of(agent).kind === "unlinked" && !agent.dispatch && !isHelper(agent) && <AddToProject agent={agent} projects={projects} flash={flash} />}
         <TaskEditor agent={agent} onClose={onClose} flash={flash} />
       </div>
     </Sheet>
