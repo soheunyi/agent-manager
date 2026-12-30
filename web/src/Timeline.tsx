@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { AgentView, IdeaView, Role, WorkstreamView } from "../../shared/types.ts";
 import { subtreeAgents, type TreeNode } from "../../shared/tree.ts";
 import { placeIndex } from "../../shared/places.ts";
-import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../shared/timeline.ts";
-import { readTimeline } from "./api.ts";
+import { BUSY, busyMs, segments, type Segment } from "../../shared/timeline.ts";
+import { useTimeline } from "./useTimeline.ts";
 
-/** Window choices in hours. */
-export const WINDOWS = [1, 6, 24, 168] as const;
-const REFRESH_MS = 30_000;
+export { WINDOWS } from "./useTimeline.ts";
 
 const ROLE_SHORT: Record<Role, string> = {
   "user-interface": "UI",
@@ -47,29 +45,6 @@ function rowsOf(node: TreeNode, depth: number, segsOf: (a: AgentView) => Segment
   const segs = segsOf(node.agent);
   const own = segs.length > 0 ? [{ agent: node.agent, depth, segs }] : [];
   return [...own, ...node.children.flatMap((c) => rowsOf(c, depth + 1, segsOf))];
-}
-
-export function useTimeline(hours: number): { data: TimelineResponse | null; error: string | null } {
-  const [data, setData] = useState<TimelineResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    const load = () =>
-      readTimeline(hours)
-        .then((d) => {
-          if (!live) return;
-          setData(d);
-          setError(null);
-        })
-        .catch((err: unknown) => live && setError(err instanceof Error ? err.message : String(err)));
-    void load();
-    const t = setInterval(load, REFRESH_MS);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [hours]);
-  return { data, error };
 }
 
 /** Groups rows by named workstream, like the tree; agents in no workstream go to "Not linked". */

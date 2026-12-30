@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useStored } from "../useStored.ts";
-import { useTimeline, WINDOWS } from "../Timeline.tsx";
+import { useTimeline, WINDOWS } from "../useTimeline.ts";
 import { GlyphMark, PickMenu } from "./controls.tsx";
 import { FrameView, SideToggle } from "./Frame.tsx";
 import { clock, duration } from "./model.ts";
