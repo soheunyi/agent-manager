@@ -76,7 +76,7 @@ import { createAgyCliReader, enrichAgyCliViews } from "./sources/agyCli.ts";
 import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagents.ts";
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
-import { changeServerMain, renameServerProject } from "./changeMain.ts";
+import { changeLocalMain, changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting, describeWorkerStatus } from "./workerRouting.ts";
 import { applyHerdrHealth, classifyHerdrPresence, hasActiveHerdrRegistryState, type HerdrPresence } from "./herdrStatus.ts";
 import { claudeRefusal } from "./claudePeer.ts";
@@ -1152,11 +1152,17 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
       return;
     }
     if (ws && method === "PATCH") {
-      const patch: { name?: unknown; mainAgentId?: string | null } = {};
-      if ("name" in body) patch.name = body.name;
-      if ("mainAgentId" in body) patch.mainAgentId = body.mainAgentId as string | null;
       if ("coordinatorId" in body || "orchestratorId" in body)
         throw new RegistryError(400, "Coordinator registration has been retired");
+      if ("mainAgentId" in body && body.mainAgentId !== null) {
+        const w = changeLocalMain(registry, ws[1]!, body, snapshot.agents);
+        await refresh();
+        sendJson(res, 200, { id: w.id, name: w.name, mainId: w.main_agent_id });
+        return;
+      }
+      const patch: { name?: unknown; mainAgentId?: string | null } = {};
+      if ("name" in body) patch.name = body.name;
+      if ("mainAgentId" in body) patch.mainAgentId = null;
       const w = registry.updateWorkstream(ws[1]!, patch);
       await refresh();
       sendJson(res, 200, { id: w.id, name: w.name, mainId: w.main_agent_id });

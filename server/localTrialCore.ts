@@ -161,11 +161,9 @@ export function createLocalTrial(
   return {
     ws, service,
     poll(s: Snapshot, lifecycle: WorkerLifecycle, now: number) {
+      const prevHerdrOk = herdrOk;
       const registryOk = s.health.some(h => h.source === "registry" && h.ok);
       herdrOk = s.health.some(h => h.source === "herdr" && h.ok);
-      if (!herdrOk) {
-        for (const { workstream: id } of streams) service.suspendWorkers(id);
-      }
       if (!registryOk) return;
       for (const { workstream: id } of streams) {
         try {
@@ -185,6 +183,8 @@ export function createLocalTrial(
           }
           if (!service.workersRecovered(id)) {
             service.recover(s, lifecycle, id);
+            nextWorker.set(id, 0);
+          } else if (!prevHerdrOk) {
             nextWorker.set(id, 0);
           }
           if (now >= (nextWorker.get(id) ?? 0)) {

@@ -26,6 +26,8 @@ export interface PoolAuthority {
   codex?: "fresh" | "off";
   resume?: ResumeSecondary;
   enabled(ws: string): boolean;
+  /** Gates starting new queued launches without aborting an already-verified in-flight launch on a transient poll glitch. */
+  canDrain?(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
   permitsCancel?(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
@@ -265,7 +267,7 @@ export class IdeaScheduler {
           this.dirty.delete(ws);
           const skipped = new DispatchSkips();
           this.skippedByDrain.set(next, skipped);
-          while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
+          while (this.policy.enabled(ws) && (this.policy.canDrain?.(ws) ?? true) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
             const started = await this.local.dispatchNext(ws, () => this.verifiedPool(ws), skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
               if (err instanceof DispatchError && err.code === "local_deferred") return null;
               throw err;

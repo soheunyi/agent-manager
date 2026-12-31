@@ -60,7 +60,9 @@ export function localIdeaService(io: Dependencies) {
   const projectValid = (id: string) => !closed && projectReadySet.has(id) && enabled(id);
   const projectActive = (id = ws) => projectValid(id) && phase === "active";
   const valid = (id: string) => !closed && recovered.has(id) && enabled(id);
-  const admit = (id = ws) => valid(id) && phase === "active" && herdrHealthy();
+  // Startup recovery completed and active phase: keeps an in-flight launch from stranding on one failed background poll.
+  const workersStarted = (id = ws) => valid(id) && phase === "active";
+  const admit = (id = ws) => workersStarted(id) && herdrHealthy();
   function syncLinks(id: string, thread?: string) {
     if (!projectActive(id)) return;
     try { syncLinkedIdeas(registry.getDatabase(), profile, id, thread); }
@@ -72,7 +74,8 @@ export function localIdeaService(io: Dependencies) {
       registry.dispatchedWorkers(ws).some(r=>r.agent_id===agent) && io.reviewed!(agent,label)),
     resume: io.resume, codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
-    permits: owner => admit(owner.workstream) && owners.permits(owner),
+    canDrain: workstream => admit(workstream),
+    permits: owner => workersStarted(owner.workstream) && owners.permits(owner),
     permitsCancel: owner => projectActive(owner.workstream) && owners.permits(owner),
   }, io.quota);
   const host = ideaDelivery({
@@ -249,9 +252,6 @@ export function localIdeaService(io: Dependencies) {
         projectReadySet.add(id);
         syncLinks(id);
       }
-    },
-    suspendWorkers(id = ws) {
-      recovered.delete(id);
     },
     recover(s: Snapshot, lifecycle: WorkerLifecycle, ws=io.workstream) {
       if (recovered.has(ws) || closed || !enabled(ws) || !s.workstreams?.some(w => w.id === ws))

@@ -351,20 +351,117 @@ describe("Herdr presence classification and routing metadata", () => {
       managed: true, reason: "recovering",
     });
 
-    // MainPicker: non-worker project (workerStatus.managed: false) joins thread before PATCHing Main.
+    // MainPicker: non-worker project (workerStatus.managed: false) sends ONE atomic PATCH (never addWorkstreamThread)
+    // and never offers another project's Main or threads for either Set Main or Change Main.
     const addSpy = vi.spyOn(webApi, "addWorkstreamThread").mockResolvedValue({});
     const patchSpy = vi.spyOn(webApi, "patchWorkstream").mockResolvedValue({});
-    const chat = view({ id: "c1", key: "codex-app:c1", source: "codex-app", kind: "codex", app: { id: "c1", model: null } });
-    const nonWorkerWs: WorkstreamView = {
-      ...ws,
+    const freeChat = view({ id: "c1", key: "codex-app:c1", source: "codex-app", kind: "codex", app: { id: "c1", model: null } });
+    const mainA = view({ id: "ma", key: "codex-app:ma", source: "codex-app", kind: "codex", app: { id: "ma", model: null } });
+    const mainB = view({ id: "mb", key: "codex-app:mb", source: "codex-app", kind: "codex", app: { id: "mb", model: null } });
+    const memberB = view({ id: "tb", key: "codex-app:tb", source: "codex-app", kind: "codex", app: { id: "tb", model: null } });
+    const projectB: WorkstreamView = {
+      id: "wsB", name: "Project B", mainId: "mb", threadIds: ["mb", "tb"],
+      workerRouting: describeRouting({ id: "wsB", name: "Project B", mainId: "mb", threadIds: ["mb", "tb"] }, snap(true), svc, false),
+      workerStatus: describeWorkerStatus({ id: "wsB", name: "Project B", mainId: "mb", threadIds: ["mb", "tb"] }, snap(true), svc, false),
+    };
+    const nonWorkerEmpty: WorkstreamView = {
+      ...ws, mainId: null, threadIds: [],
       workerRouting: describeRouting(ws, snap(false)),
       workerStatus: describeWorkerStatus(ws, snap(false)),
     };
-    const picker = MainPicker({ ws: nonWorkerWs, agents: [chat], workstreams: [nonWorkerWs], run: vi.fn() });
-    expect(renderToStaticMarkup(picker)).toContain('value="c1"');
-    picker.props.onChange({ target: { value: "c1" } });
-    expect(addSpy).toHaveBeenCalledExactlyOnceWith("ws1", "c1");
-    expect(patchSpy).not.toHaveBeenCalled(); // called in .then(change)
+    const setMainPicker = MainPicker({
+      ws: nonWorkerEmpty,
+      agents: [freeChat, mainB, memberB],
+      workstreams: [nonWorkerEmpty, projectB],
+      run: vi.fn(),
+    });
+    const setHtml = renderToStaticMarkup(setMainPicker);
+    expect(setHtml).toContain('value="c1"');
+    expect(setHtml).not.toContain('value="mb"');
+    expect(setHtml).not.toContain('value="tb"');
+    setMainPicker.props.onChange({ target: { value: "c1" } });
+    expect(patchSpy).toHaveBeenCalledExactlyOnceWith("ws1", { mainAgentId: "c1" });
+    expect(addSpy).not.toHaveBeenCalled();
+
+    patchSpy.mockClear();
+    const nonWorkerWithMain: WorkstreamView = { ...nonWorkerEmpty, mainId: "ma", threadIds: ["ma"] };
+    const changeMainPicker = MainPicker({
+      ws: nonWorkerWithMain,
+      agents: [mainA, freeChat, mainB, memberB],
+      workstreams: [nonWorkerWithMain, projectB],
+      run: vi.fn(),
+    });
+    const changeHtml = renderToStaticMarkup(changeMainPicker);
+    expect(changeHtml).toContain('value="c1"');
+    expect(changeHtml).not.toContain('value="mb"');
+    expect(changeHtml).not.toContain('value="tb"');
+    changeMainPicker.props.onChange({ target: { value: "c1" } });
+    expect(patchSpy).toHaveBeenCalledExactlyOnceWith("ws1", { mainAgentId: "c1" });
+    expect(addSpy).not.toHaveBeenCalled();
+  });
+
+  it("enforces server-side project boundaries and rollback in changeLocalMain without breaking explicit addThread", async () => {
+    const h = makeHome("ho-main-");
+    for (const t of ["free-1", "free-2", "main-b", "member-b", "idea-b"]) h.addCodexThread(t);
+    const views = ["free-1", "free-2", "main-b", "member-b", "idea-b"].map(t =>
+      view({ key: "codex-app:" + t, source: "codex-app", kind: "codex", app: { id: t, model: null } }),
+    );
+    const rows = h.registry.reconcile(views, 1, true);
+    const agents = views.map(v => ({ ...v, id: rows.get(v.key)!.id }));
+    const idOf = (t: string) => rows.get("codex-app:" + t)!.id;
+
+    // Empty non-worker Project A (no Main yet) and Project B (with Main, member, and Idea chat).
+    const wsA = h.registry.createWorkstream("Project A", null).id;
+    const wsB = h.registry.createWorkstream("Project B", idOf("main-b")).id;
+    h.registry.addThread(wsB, idOf("member-b"));
+    const ideaB = h.registry.addIdea(wsB, "B Idea", "", "user", false).id;
+    h.registry.setAgentIdea(idOf("idea-b"), ideaB, "user");
+
+    const { changeLocalMain } = await import("../server/changeMain.ts");
+
+    // 1. Stale/direct attempts to steal Project B's Main, member, Idea chat, or a Hub remote chat fail with 409;
+    //    Project A stays empty and Project B's Main and membership remain untouched.
+    const remote = view({ id: "remote-1", key: "machine:hub:codex-app:r", source: "codex-app", kind: "codex", app: { id: "r", model: null } });
+    for (const stolen of [idOf("main-b"), idOf("member-b"), idOf("idea-b"), remote.id]) {
+      expect(() => changeLocalMain(h.registry, wsA, { mainAgentId: stolen }, [...agents, remote])).toThrow();
+    }
+    expect(h.registry.getWorkstream(wsA)?.main_agent_id).toBeNull();
+    expect(h.registry.getWorkstream(wsB)?.main_agent_id).toBe(idOf("main-b"));
+    expect(h.registry.workstreamOf(idOf("main-b"))).toBe(wsB);
+    expect(h.registry.workstreamOf(idOf("member-b"))).toBe(wsB);
+    expect(h.registry.agentIdeas().get(idOf("idea-b"))).toBe(ideaB);
+
+    // 2. Setting the first Main of Project A with an unassigned local chat succeeds atomically.
+    const firstMain = changeLocalMain(h.registry, wsA, { mainAgentId: idOf("free-1") }, agents);
+    expect(firstMain.main_agent_id).toBe(idOf("free-1"));
+    expect(h.registry.workstreamOf(idOf("free-1"))).toBe(wsA);
+
+    // 3. Replacing Main of Project A still refuses Project B's Main/member and preserves both projects.
+    for (const stolen of [idOf("main-b"), idOf("member-b")]) {
+      expect(() => changeLocalMain(h.registry, wsA, { mainAgentId: stolen }, agents)).toThrow();
+    }
+    expect(h.registry.getWorkstream(wsA)?.main_agent_id).toBe(idOf("free-1"));
+    expect(h.registry.getWorkstream(wsB)?.main_agent_id).toBe(idOf("main-b"));
+
+    // 4. Mid-transaction failure rolls back BOTH addThread and updateWorkstream, preserving original links.
+    expect(() => changeLocalMain(h.registry, wsA, { mainAgentId: idOf("free-2"), name: "   " }, agents)).toThrow();
+    expect(h.registry.workstreamOf(idOf("free-2"))).toBeNull();
+    expect(h.registry.getWorkstream(wsA)?.main_agent_id).toBe(idOf("free-1"));
+
+    // 5. Explicit user move via Registry.addThread remains intact.
+    h.registry.addThread(wsA, idOf("member-b"));
+    expect(h.registry.workstreamOf(idOf("member-b"))).toBe(wsA);
+    expect(h.registry.getWorkstream(wsB)?.main_agent_id).toBe(idOf("main-b"));
+  });
+
+  it("keeps role guides consistent with Herdr-optional map requests and worker-only enrollment", async () => {
+    const { readFileSync } = await import("node:fs");
+    const mainGuide = readFileSync(join(process.cwd(), "plugin/skills/agent-manager/main.md"), "utf8");
+    const ideaGuide = readFileSync(join(process.cwd(), "plugin/skills/agent-manager/idea.md"), "utf8");
+    expect(mainGuide).not.toContain("`workerRouting.state` in `whoami` must be `active` or `no-eligible-idea`");
+    expect(mainGuide).toContain("without Herdr, without workers enabled, or while Herdr is disconnected");
+    expect(ideaGuide).toContain("even without Herdr, without workers enabled, or while Herdr is disconnected");
+    expect(ideaGuide).toContain("Worker enrollment (`state=active enrolled=yes`) is required only for worker execution");
   });
 });
 
@@ -876,10 +973,47 @@ describe("Configured project Herdr disconnect, vanished-pane reconnect, draining
     expect(toctouSvc.store.openAttempts(ws).map(a => a.attemptId).sort()).toEqual([qAttempt.attempt.attemptId, runId].sort());
     await closeToctou();
 
+    // P3-2 regression: one transient failed Herdr poll during an already-started launch must NOT strand
+    // the job into unknown when Herdr itself answers confirm() and send(), and restore() runs only once at startup.
+    const restoreSpy = vi.spyOn(trial.service.scheduler, "restore");
+    // Disconnect then reconnect again: restore() must NOT be called a second time after startup recovery.
+    trial.poll(snapDown, lifecycle, 250);
+    trial.poll(snapReconnectEmpty, lifecycle, 260);
+    await trial.service.settle();
+    expect(restoreSpy).not.toHaveBeenCalled();
+
+    // Simulate a launch already past beginStart() whose poll flips herdrOk=false before authorize/send.
+    const p32Task = trial.service.store.submitLocalTask(ownerTarget, "k-p32", {
+      request: { idea, label: "p32", brief: "transient poll", kind: "claude" },
+      completion: "individual",
+    }).task;
+    const p32Queued = trial.service.store.queueAttempt({ taskId: p32Task.taskId, attemptKey: "initial" });
+    if (p32Queued.kind !== "queued") throw Error();
+    const p32Id = p32Queued.attempt.attemptId;
+    vi.spyOn(trial.service.scheduler, "verify").mockResolvedValue({
+      machine: activeMode.instance, provider: "claude", accountKey: null, pane: "w2",
+    });
+    const sentPrompts: string[] = [];
+    await trial.service.scheduler.local.start(ws, p32Id, {
+      agent: "fresh-worker-p32", session: "worker-sess-2", pane: "w2", provider: "claude", text: "run p32",
+      assign: async () => {
+        const a = trial.service.store.getAttempt(p32Id)!;
+        h.registry.getDatabase().prepare("INSERT INTO local_dispatch_binding VALUES(?,?,?)")
+          .run("fresh-worker-p32", p32Id, a.worker!.assignment!.generation);
+        // One background Herdr poll fails right after beginStart/assign while Herdr answers the launch itself.
+        trial.poll(snapDown, lifecycle, 270);
+      },
+      send: async text => { sentPrompts.push(text); },
+    });
+    expect(sentPrompts).toHaveLength(1);
+    expect(trial.service.store.getAttempt(p32Id)?.state).toBe("running");
+    // Verify herdrOk is now false so admit() refuses NEW dispatches while the in-flight launch succeeded.
+    expect(trial.service.admit(ws)).toBe(false);
+
     // Draining phase during Herdr disconnect still refuses project/map writes and Main changes.
     await closeTrial();
     reservation.db.close();
-    // Abandon queued attempt so drain can proceed, keep unknown attempt open.
+    // Abandon queued attempt so drain can proceed, keep unknown/running attempts open.
     const s2 = new ExecutionStore(trialStore(activeMode.instance));
     s2.abandonAttempt({ attemptId: qAttempt.attempt.attemptId, reason: "test" });
     s2.close();
@@ -1019,15 +1153,44 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
     });
     expect(prRefused.status).toBe(403);
 
-    // 5. Main change works cleanly without Herdr (matching MainPicker non-worker sequence).
-    expect((await fetch(base() + `/api/workstreams/${ws}/threads`, {
-      method: "POST", headers, body: JSON.stringify({ agentId: mainB }),
-    })).status).toBe(200);
-    const patchRes = await fetch(base() + `/api/workstreams/${ws}`, {
+    // 5. Single atomic PATCH sets first Main on an empty non-worker project and replaces Main
+    //    without stealing another project's Main or threads.
+    h.addCodexThread("main-c");
+    const extraRows = h.registry.reconcile([
+      view({ key: "codex-app:main-c", source: "codex-app", kind: "codex" }),
+    ], 2, true);
+    const mainC = extraRows.get("codex-app:main-c")!.id;
+    const otherWs = h.registry.createWorkstream("Other Project", mainC).id;
+    const emptyWs = h.registry.createWorkstream("Fresh Project", null).id;
+    // Wait for refresh so snapshot.agents includes mainC.
+    await vi.waitFor(async () => {
+      const s = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+      expect(s.agents.some(a => a.id === mainC)).toBe(true);
+    }, { timeout: 7000 });
+
+    // Refuses stealing Other Project's Main for either an empty project or an existing project.
+    expect((await fetch(base() + `/api/workstreams/${emptyWs}`, {
+      method: "PATCH", headers, body: JSON.stringify({ mainAgentId: mainC }),
+    })).status).toBe(409);
+    expect((await fetch(base() + `/api/workstreams/${ws}`, {
+      method: "PATCH", headers, body: JSON.stringify({ mainAgentId: mainC }),
+    })).status).toBe(409);
+    expect(h.registry.getWorkstream(otherWs)?.main_agent_id).toBe(mainC);
+    expect(h.registry.getWorkstream(emptyWs)?.main_agent_id).toBeNull();
+    expect(h.registry.getWorkstream(ws)?.main_agent_id).toBe(mainA);
+
+    // Single atomic PATCH assigns unassigned mainB as first Main of Fresh Project, then replaces Main on Notes.
+    const firstMainRes = await fetch(base() + `/api/workstreams/${emptyWs}`, {
       method: "PATCH", headers, body: JSON.stringify({ mainAgentId: mainB }),
     });
-    expect(patchRes.status).toBe(200);
-    expect(await patchRes.json()).toMatchObject({ id: ws, mainId: mainB });
+    expect(firstMainRes.status).toBe(200);
+    expect(await firstMainRes.json()).toMatchObject({ id: emptyWs, mainId: mainB });
+    // Now mainB belongs to Fresh Project, so Notes cannot steal mainB via stale PATCH either!
+    expect((await fetch(base() + `/api/workstreams/${ws}`, {
+      method: "PATCH", headers, body: JSON.stringify({ mainAgentId: mainB }),
+    })).status).toBe(409);
+    expect(h.registry.getWorkstream(emptyWs)?.main_agent_id).toBe(mainB);
+    expect(h.registry.getWorkstream(ws)?.main_agent_id).toBe(mainA);
 
     // 6. Restart server without Herdr: same Idea chat replays finding idempotently (no duplicate).
     proc.child.kill("SIGKILL");
