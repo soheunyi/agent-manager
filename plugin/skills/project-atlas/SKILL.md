@@ -18,7 +18,10 @@ This skill replaces the `agent-manager` skill. Older messages can still name tha
 
 Use only commands in this skill and the guide for your role (§5). Keep the token out of output and files. Report command errors to the user and retry at most once, subject to the delivery rules below. Subagents report to their parent and must not use this skill.
 
-Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to a persistent agent automatically enables worker requests once verified in its active local Project. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
+Handing work to a chat and requesting a worker are two different things:
+
+- **A brief, question or finding** goes to the connected chat of a persistent agent in your Project, through the inbox (§4). It needs that connection and nothing else. It works without Herdr and without workers. `state`, `eligibleIdeas` and `enrolled` in the context header say nothing about it. Main sends a brief with the checked command in `main.md`.
+- **A worker request** comes only from that connected chat. First check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to a persistent agent automatically enables worker requests once verified in its active local Project. No separate enrollment is needed. Without an eligible owner no worker can run: say so, and do not look for another way to start one.
 
 Pull requests of this app's own repository (`soheunyi/project-atlas`, earlier `soheunyi/agent-manager`) follow one procedure: “Change this repository through a pull request” in its `AGENT_README.md` on `main`. The persistent agent that owns the change opens the PR. Independent Claude or Codex review is optional by default (skipped for ordinary PRs unless the user asks or Main selects it for risk). Main alone merges it on GitHub after verifying the GitHub Actions full check (and any selected review), and asks the user first if the change is sensitive. PRs of other projects follow the rules of that project.
 
@@ -60,7 +63,7 @@ curl -sS -X POST "$AM/api/act/task" -H "$AM_AUTH" -H "Content-Type: application/
 
 ## 4. Send a message to another agent
 
-Follow role restrictions. Use the recipient’s Herdr pane ID, snapshot key or manager ID for `<to>`.
+Follow role restrictions. Use the recipient’s Herdr pane ID, snapshot key or manager ID for `<to>`. Main sends a brief with the command under “Send the brief” in `main.md` instead, because it checks the connected chat first.
 
 ```sh
 curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" \
@@ -69,6 +72,7 @@ curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/
 
 - `submitted` means Herdr typed the message into the pane.
 - `queued` means the desktop inbox holds it, even if a notice is unconfirmed. Never resend.
+- No answer means the result is unknown. The message can be saved already. Do not send it again. Tell the user.
 - `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
 The earlier PR automation (`pr_review.py`, `review-pause.md`) is retired. The server assigns no reviewer and merges nothing. Do not use these files for a new PR. They stay only for recovery.

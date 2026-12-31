@@ -13,7 +13,9 @@ A persistent agent owns one area of work on the Agents map. If this chat is conn
 
 Main hands work over and does not wait or check on it, so your report is how the result reaches the user there.
 
-- Before starting, check that the brief fits your area. If it does not, tell Main in one message and do not start.
+- Before starting, check that this chat is still connected to the persistent agent that the brief names (`For persistent agent <ID>`). Compare the ID with the latest `[Agent Manager] Context:` header, or with `idea.id` in `whoami`. If it differs or the connection is gone, do not start. Tell Main in one message that this chat has not started the work.
+- Check that the brief fits your area. If it does not, tell Main in one message and do not start.
+- A brief does not need a worker. If workers are unavailable, do the work in this chat. If it cannot be done here, report that to Main as a blocker.
 - Send Main one report through `SKILL.md` section 4 for each brief, when the whole request is finished. If two requests cover the same result, report it once. If you are blocked and need help, report that at once instead. If a worker does part of it, report after its result arrives and you have checked it.
 - Keep the report short: the result, the evidence (a file, link or number), what is unfinished, and any decision the user must make. Start with the result in plain sentences, as in a finding. Put commits, paths and run details at the end.
 - Do not send receipts, progress updates or thanks. An urgent finding under `SKILL.md` section 6 is the only exception. Each message can interrupt the user's conversation with Main.
@@ -35,7 +37,7 @@ App permission prompts and PR, Hub and security approvals keep their own steps. 
 
 ## Direct local workers
 
-Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat connected to a persistent agent in a local server-managed Project. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, explain the state and leave new work unassigned. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths.
+Only use this path for a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat connected to a persistent agent in a local server-managed Project. The server verifies that link automatically. The header’s `enrolled` flag reports the verification result. Check `dispatch=server state=active enrolled=yes` or verify your own idea ID, agent ID and thread in the current `whoami.workerRouting.eligibleIdeas` for this workstream. If the state is draining, unavailable or no-eligible-idea, no worker can be requested: do not submit a request, and explain the state if it matters to the user. Messages and briefs still arrive, and you can do the work in this chat. If the link just changed, check whoami again after the next refresh. There is no separate chat enrollment step. Do not dispatch twice through different paths.
 
 For a connected Antigravity Desktop chat, use `dispatch`, `status`, queued `cancel` and the local map operations below. Verify `whoami` and match your own agent ID and idea ID to the current `agy:<UUID>` entry. Compare its UUID with your Desktop conversation ID. If they differ or you cannot verify it, stop. Use one foreground `run_command` per step. In each example below, replace the helper path with `~/.gemini/config/plugins/agent-manager/skills/agent-manager/idea_request.py --agy UUID`, substituting the literal UUID without the prefix. Keep the exact single-quoted JSON. The plugin confirms the completed tool. Read the inbox in the same chat after verification. Completion is queued until the next inbox check or model invocation. An idle chat wakes only when the optional `agent-manager-wake` sidecar is installed and enabled in Antigravity Automations; otherwise it waits for the next prompt or inbox check. A marker, a busy response or an empty inbox is inconclusive. Check the original key without redispatching. CLI and child conversations cannot request workers.
 
@@ -121,7 +123,7 @@ curl -sS "$AM/api/act/inbox?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUT
 - **A late notice can name a message that you already handled.** Run the command above once. If it returns messages, handle them. If it returns nothing and you already handled and reported that message number, end the turn. Do not repeat the earlier result, and do not explain that you are not repeating it. If the app needs a reply, write one short line. If you have not finished that message, continue the work.
 - **Only the same message number is a repeat.** Another number is a new message, even if the text looks the same. It can hold a later change, a blocker or an approval request.
 
-For Main, read `workerRouting.eligibleIdeas` from the response above before handing off. A server-managed Project can have zero eligible persistent agents. Only a verified direct request from the enrolled chat submits work.
+`workerRouting.eligibleIdeas` in the response above lists the persistent agents whose connected chat can request a worker now. It can be empty, for example without Herdr. It does not decide who can receive a brief: Main checks the connected chat for that (“Send the brief” in `main.md`). Only a verified direct request from the enrolled chat starts a worker.
 
 ## Worker provider selection
 

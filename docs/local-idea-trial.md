@@ -4,7 +4,7 @@
 
 In an active local workstream, linking a supported Desktop chat to an open or active Idea grants worker access automatically. Existing links are checked at startup. The service checks new links during healthy refreshes and before handling a request from a newly linked chat. No separate chat enrollment or restart is needed. Replacing or removing a link immediately invalidates the old generation. Even linking the original chat again creates a new generation.
 
-The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. Main matches the responsible Idea to its current agent ID in `eligibleIdeas`. The header’s `enrolled=yes` means the linked chat is verified for this workstream. A missing entry may reflect a pending or closed Idea, unavailable native identity, or an unavailable workstream. Check the current route before dispatch. Main, workers, child sessions and CLI sessions cannot act as a Desktop Idea owner.
+The authenticated `GET /api/act/whoami` response and each workstream in `/api/snapshot` expose `workerRouting`. `eligibleIdeas` lists the Ideas whose linked chat can request a worker now. It does not decide who can receive a brief from Main: that needs only the current link (“Send the brief” in `plugin/skills/agent-manager/main.md`). The header’s `enrolled=yes` means the linked chat is verified for this workstream. A missing entry may reflect a pending or closed Idea, unavailable native identity, or an unavailable workstream. Check the current route before dispatch. Main, workers, child sessions and CLI sessions cannot act as a Desktop Idea owner.
 
 ## Turn on workers with one command
 
