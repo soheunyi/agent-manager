@@ -2,7 +2,7 @@
 
 **Keep your notes, project history and AI agents together on your Mac.** Project Atlas is a local web page and server that puts your notes and past decisions beside your chats in Claude, Codex and Antigravity.
 
-![The Project Atlas page for a sample project called Recipe site. On the left is a map of notes about how people find recipes. Lines join the notes, and some have a link to a source or a record. On the right, the person asks Main why search results are not saved in the browser. Main answers with a link to the record of that decision. Below, Needs you lists a suggested persistent agent (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons.](docs/demo/project-notes.png)
+![The Project Atlas page for a sample project called Recipe site. A dark bar on the far left holds the menu icons. The Notes map is open beside it: five notes about how people find recipes, joined by arrows, each of the four below the opening question with a link to a source or a record. On the right is the conversation with Main. The person asks why search results are not saved in the browser, and Main answers with a link to the record of that decision. Below, Needs you lists a suggested new agent, Search by ingredient, with Accept and Reject buttons, and one worker is running. The message box at the bottom is addressed to Main.](docs/demo/readme-notes.png)
 
 *A sample project: your notes on the left, the conversation with Main on the right.*
 
@@ -27,7 +27,7 @@ Each project has **Main** (the orchestrator) and, when you want them, **persiste
 
 **Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
 
-> Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name; in them, a project is a `workstream` and a persistent agent is an `idea`. On `main` at `fa70a0a`, the page still labels persistent agents **Idea** on screen (**New Idea** and **Make idea**); builds with the UI wording update (#351) use **New agent** and **Make agent**.
+> Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name; in them, a project is a `workstream` and a persistent agent is an `idea`.
 
 > AI agents: read [AGENT_README.md](AGENT_README.md) instead of this file.
 
@@ -91,7 +91,7 @@ Try it:
    node scripts/workers-on.ts "Project name"
    ```
 
-4. Add a persistent agent with **+** on the Agents map (**New Idea** at `fa70a0a`; **New agent** in builds with #351). Connecting a Desktop chat to it is optional; when you connect one and workers are turned on for the project, the server verifies that connected chat before it can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
+4. Add a persistent agent with **+** (**New agent**) on the Agents map. Connecting a Desktop chat to it is optional; when you connect one and workers are turned on for the project, the server verifies that connected chat before it can request workers. If upgrading, read [offline migration](docs/server-dispatch.md) before restarting.
 5. To see your notes and past decisions beside Main, press **Connect project folder** and choose the folder of your project. This step is optional.
 
 To remove everything that the installer added, run `npm run skill:uninstall`.
@@ -175,17 +175,17 @@ Agents are also told to ask first when a change would do something you did not r
 
 ## The page
 
-![The same project with the Agents map open. Main links to three persistent agents: Faster search, Mobile layout and Print view. A fourth, Search by ingredient, has a dashed outline because it waits for a decision. On the right, Main reports why search is slow. Below, Needs you lists Search by ingredient (labelled New Idea on screen at fa70a0a) with Accept and Reject buttons, and one worker is running.](docs/demo/workstream-example.png)
+![The same project with the Agents map open. Lines join Main to four cards: Faster search, Search by ingredient, Mobile layout and Print view. Search by ingredient has a dashed outline and an orange dot because Main proposed it and it waits for a decision. Mobile layout has a blue dot because a worker is running. On the right, the conversation with Main stays open, and Main reports why search is slow. Below, Needs you lists Search by ingredient as a new agent, with Accept and Reject buttons.](docs/demo/readme-agents.png)
 
 *The same project with the Agents map open. One suggested persistent agent waits for an answer.*
 
 - **Projects**: one tab per project along the top. The open one shows a map beside a conversation. Drag the line between them to give either one more room. **⌘K** jumps to any project or agent.
-- **Agents map**: the tree of persistent agents, with **Main** at the root and agents around it. Press **+** on the map (**New Idea** at `fa70a0a`; **New agent** in builds with #351) to add one. Click an agent to open it, or **Main** to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped agents are hidden until you press the button that shows them, for example **Show 3 done**.
+- **Agents map**: the tree of persistent agents, with **Main** at the root and agents around it. Press **+** (**New agent**) on the map to add one. Click an agent to open it, or **Main** to go back. An orange dot means it needs you, a blue one means someone is working. Done and dropped agents are hidden until you press the button that shows them, for example **Show 3 done**.
 - **Notes**: your own notes on a map, once you connect a project folder. **Notes | Agents** switches between the two maps, and the conversation stays where it was. Records and sources open over the map. **Add to message** puts a note in your draft. **Mention in chat** (right-click a note, or open its **⋯** menu) attaches it as an **@title** chip above the message box without changing your draft; click the chip to preview the exact words sent. **Link** ties a note to Main or a persistent agent. None of these sends anything: a note goes out only with a message that you send, and its files, records and links are never sent. Without a folder you see only the Agents map.
 - **Conversation**: read the connected chat of Main or of the open agent, and write to it in the box below. Each agent also has its **Findings** and **Details**, and you can switch its connected chat while keeping its role. The app cannot read Antigravity chats, so there you see only what you sent.
 - **Needs you**: what waits for your answer, above the message box: suggested persistent agents and status changes with **Accept** and **Reject**, chats with a question, and workers stopped for permission.
 - **Activity**: who is working now, then the messages, findings and decisions of the project.
-- **Arrange the Agents map**: drag agents where you want them; sub-agents come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make idea** (**Make agent** in builds with #351) turns a loose note on the Agents map into a persistent agent, **Tidy up** restores the tree, and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
+- **Arrange the Agents map**: drag agents where you want them; sub-agents come along (hold Alt to move one alone), and turn around when a branch crosses to the other side of its parent. Double-click empty space, or press **Note**, to write a loose note. Drag a dot on a card's edge to another card to connect them, or to empty space to write a connected note. **Make agent** turns a loose note on the Agents map into a persistent agent, **Tidy up** restores the tree, and **Undo** reverses your last change. Shift-drag selects several cards. Notes and drawn connections are only for you: they are not sent to agents and change no parent, status or permission.
 - **Search & Triage**: search what was said in every chat that can be read, and find chats that need input or finished unread.
 - **All sessions**: every chat and worker, grouped by project, with its persistent agent role, app, computer and last activity. Click one to open it. How much each provider's plan has left is at the top; the server prefers providers with more left.
 - **Timeline**: when each agent worked or waited for you, over the last hour to 7 days. Open it from the list beside **All sessions**; the **⋯** menu of a project has its last 24 hours.
