@@ -10,7 +10,6 @@ import { localTrial } from "../server/localTrial.ts";
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { isReviewProject, sameProject } from "../server/reviewProject.ts";
-import { serverReviewHost } from "../server/serverReviewHost.ts";
 import { trialOperator } from "../server/trialOperator.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 import { view } from "./helpers.ts";
@@ -115,30 +114,6 @@ it("gives another workstream with one of the names no part of the pinned workstr
   expect(running.live.service.owners.byIdea(h.other.owner.idea)).toBeNull();
   expect(running.live.service.admit(h.other.id)).toBe(false);
   await running.close();
-});
-
-it("reviews only for the pinned workstream, and only while no other one has either name", async () => {
-  const registry = new Registry(":memory:");
-  cleanup.push(() => registry.close());
-  const id = registry.createWorkstream(OLD).id;
-  const list = () => (registry.getDatabase().prepare("SELECT id,name FROM workstreams").all() as { id: string; name: string }[])
-    .map(w => ({ ...w, mainId: null, threadIds: [] }));
-  const binding = { instance: "local", workstream: id, generation: 1 };
-  const host = serverReviewHost(binding, { current: () => binding, dispatch: vi.fn(), send: vi.fn(),
-    context: () => ({ registry, agents: [], parentOf: new Map(), now: Date.now, prompt: vi.fn(), workstreams: list() }) });
-  const health = async () => await host.health(new AbortController().signal) as { workstream: unknown };
-  expect((await health()).workstream).toMatchObject({ id, name: OLD });
-  registry.updateWorkstream(id, { name: NEW });
-  expect((await health()).workstream).toMatchObject({ id, name: NEW });
-  for (const name of [OLD, NEW]) {
-    const copy = registry.createWorkstream(name).id;
-    await expect(health()).rejects.toThrow();
-    registry.updateWorkstream(id, { name: "Other" }); // The copy is then the only match, but it is not the pinned one.
-    await expect(health()).rejects.toThrow();
-    registry.updateWorkstream(id, { name: NEW });
-    registry.deleteWorkstream(copy);
-    expect((await health()).workstream).toMatchObject({ id });
-  }
 });
 
 it("treats only the two exact names as one project", () => {

@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { localIdeaService } from "../server/localIdeaService.ts";
-import { localReviewService } from "../server/localReviewService.ts";
 import { trialQuota } from "../server/localTrial.ts";
 import { initializeIdeaPins, pinIdeaOwner } from "../server/ideaOwnership.ts";
 import { initializeMapReceipts } from "../server/ideaMapRequests.ts";
@@ -82,10 +81,7 @@ function setup(primary=false) {
     await svc.settle();
     return result.status;
   }
-  const review=()=>localReviewService({workstream:ws,generation:1,instance:"fixture"},{
-    runtime:w.runtime,service:svc,live,screen:w.herdr.readWorkerScreenAnsi,main:()=>false,account,context:w.actionCtx
-  });
-  return {w,ws,agent,dir,prepare,reports,split,submit,review,get service(){return svc;},
+  return {w,ws,agent,dir,prepare,reports,split,submit,get service(){return svc;},
     async disable(){await svc.close();await w.refresh();svc=make(false);recover();}};
 }
 
@@ -116,23 +112,9 @@ it.each([true,false])("starts one verified background task and collects after op
   if(!primary) await vi.waitFor(()=>expect(h.w.occupants.size).toBe(0));
 });
 
-it("does not expose the quota to reviewers or accept client account selectors",async()=>{
+it("does not accept client account selectors",async()=>{
   const h=setup();
   expect(await h.submit("forged",{kind:"codex",accountKey:"second"})).toBe(403);
-  const key="a".repeat(16);
-  const job={idea:h.w.idea.id,label:"review-pr-1-"+key,tier:"light",reviewAuthor:"agy",reviewImplementer:h.agent,
-    brief:"PR #1, head "+"a".repeat(40)+", base "+"b".repeat(40)+". Review depth full.\n begin "+key+
-    "; save finish "+key+" --body-file FILE"};
-  const review=h.review();
-  expect(await review.host.dispatch(job,new AbortController().signal)).toEqual({status:"deferred"});
-  // Simulate the Python writer returning its second-reviewer exclusions.
-  vi.spyOn(review.runtime,"command").mockImplementation(async(_input,current,host)=>{
-    expect(current()).toBe(true);
-    return await host.dispatch({...job,excluded:[h.agent,"first-reviewer"]},new AbortController().signal);
-  });
-  const binding=h.service.owners.byThread("first")!;
-  expect(await review.command(binding,{op:"dispute",key:"second",pr:1,head:"a".repeat(40)},()=>true))
-    .toEqual({status:"deferred"});
   expect(h.reports).not.toHaveBeenCalled();
   expect(h.w.startAgent).not.toHaveBeenCalled();
 });

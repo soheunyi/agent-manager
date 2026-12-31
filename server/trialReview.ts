@@ -7,7 +7,12 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { LocalMode } from "./registryWriter.ts";
-import type { ReviewBinding } from "./reviewRuntime.ts";
+
+export interface ReviewBinding {
+  instance: string;
+  workstream: string;
+  generation: number;
+}
 
 // Only single-PR tickets prove completion. Group members can lose their ticket
 // on supersession, and the dispatch row keeps only 300 characters of the brief.

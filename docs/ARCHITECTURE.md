@@ -35,7 +35,7 @@ Both files describe `main` at `fa70a0a` (2026-12-28), except for pull requests, 
 | Persistent agent requests (`idea*`) | `server/ideaCaller.ts`, `server/ideaRequests.ts`, `server/claudeIdea.ts`, `server/agyIdea.ts`, `server/ideaMapRequests.ts`, `server/workerRouting.ts` |
 | Execution and workers | `server/executionStore.ts`, `server/dispatch/`, `server/workerReadiness.ts`, `server/workerLifecycle.ts`, `server/usage.ts` |
 | Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `server/desktopNotice.ts`, `server/ideaWake.ts`, `scripts/inbox-hook.ts` |
-| Retired PR automation, kept for recovery | `plugin/skills/agent-manager/pr_review.py`, `server/reviewRuntime.ts`, `server/reviewProject.ts`, `server/serverReviewHost.ts`, `server/mergeQueue.ts`, `server/mergeApproval.ts` |
+| Retired PR automation, kept for recovery | `plugin/skills/agent-manager/pr_review.py`, `plugin/skills/agent-manager/pr_trial.py`, `server/trialReview.ts`, `server/reviewProject.ts`, `server/mergeApproval.ts`, `server/trialBackup.ts` |
 | Profile and dispatch activation | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
 | Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
 | App readers | `server/sources/` |
