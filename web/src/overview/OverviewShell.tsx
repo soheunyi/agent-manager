@@ -53,7 +53,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   notices?: ReactNode;
   /** A notice led to All sessions, so the log stands first there. */
   noticeOpen?: boolean;
-  /** Phone access, the one section that keeps its earlier page. */
+  /** Settings, the one section that keeps its earlier page. */
   children: ReactNode;
 }) {
   const frame = useFrame();
@@ -139,16 +139,17 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
       : null
     : async (name: string) => go((await createWorkstream(name, null)).id);
 
+  const toSection = (next: Section) => {
+    onSection(next);
+    frame.closeDrawer();
+  };
   const railWith = (home: Home) => (
     <Rail
       section={section}
       home={home}
       alert={providerAlert(snapshot)}
       waiting={rows.reduce((n, r) => n + r.needs, elsewhere.length)}
-      onSection={(s) => {
-        onSection(s);
-        frame.closeDrawer();
-      }}
+      onSection={toSection}
     />
   );
   const placeAt = (wsId: string, ideaId: string | null) => {
@@ -194,8 +195,8 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const common = { frame, rail, banner, snapshot, world, flash, onPlace };
   const page = () => {
     if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
-    if (section === "sessions") return <SessionsPage {...common} notices={notices} noticeOpen={noticeOpen} onTimeline={() => onSection("timeline")} />;
-    if (section === "timeline") return <TimelinePage {...common} />;
+    if (section === "sessions") return <SessionsPage {...common} notices={notices} noticeOpen={noticeOpen} onTimeline={() => toSection("timeline")} />;
+    if (section === "timeline") return <TimelinePage {...common} onBack={() => toSection("sessions")} />;
     if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
     if (!current) {
       return plain(

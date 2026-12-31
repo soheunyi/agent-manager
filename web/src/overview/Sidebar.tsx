@@ -15,9 +15,10 @@ const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
   { id: "workstreams", icon: "workstreams", label: "Projects" },
   { id: "search", icon: "search", label: "Search & Triage" },
   { id: "sessions", icon: "sessions", label: "All sessions" },
-  { id: "timeline", icon: "timeline", label: "Timeline" },
-  { id: "phone", icon: "phone", label: "Phone access" },
+  { id: "phone", icon: "settings", label: "Settings" },
 ];
+/** Pages that are reached from another one, which stays marked in the rail. */
+const PARENT: Partial<Record<Section, Section>> = { timeline: "sessions" };
 
 /**
  * `alert` explains why All sessions is marked: the providers' limits and sign-ins are shown there.
@@ -34,7 +35,7 @@ export function Rail({ section, onSection, home, alert, waiting }: { section: Se
         const name = marked ? `${label}. ${why}` : label;
         return (
           <button key={id} type="button" className={`ov-rail-btn is-${id}`} aria-label={name} title={name}
-            aria-current={section === id ? "page" : undefined} onClick={() => onSection(id)}>
+            aria-current={section === id ? "page" : PARENT[section] === id ? "true" : undefined} onClick={() => onSection(id)}>
             <Icon name={icon} />
             {marked && <GlyphMark glyph="need" />}
           </button>

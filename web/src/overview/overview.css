@@ -805,6 +805,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 /* Sections other than Workstreams keep their own layout. */
 .ov-section { box-sizing: border-box; max-width: 1400px; padding: 17px 32px 48px; }
 .ov-section > h1 { padding-bottom: 16px; font-size: 17px; line-height: 23px; }
+.ov-section > h2 { padding-bottom: 10px; font-size: 14px; line-height: 20px; }
 .ov-main.is-plain .ov-bar + .ov-section { padding-top: 0; }
 .ov-first { box-sizing: border-box; max-width: 440px; padding: 17px 32px; }
 .ov-first h1 { font-size: 24px; line-height: 31px; font-weight: 500; letter-spacing: -0.2px; }

@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useStored } from "../useStored.ts";
 import { useTimeline, WINDOWS } from "../useTimeline.ts";
-import { GlyphMark, PickMenu } from "./controls.tsx";
+import { GlyphMark, PickMenu, ToolButton, ToolGroup } from "./controls.tsx";
 import { FrameView, SideToggle } from "./Frame.tsx";
 import { clock, duration } from "./model.ts";
 import { spanText, ticksOf, timelineGroups, type Track } from "./sessions.ts";
@@ -13,7 +13,10 @@ const LABEL: Record<number, string> = { 1: "1 hour", 6: "6 hours", 24: "24 hours
 const isWindow = (v: unknown): v is number => (WINDOWS as readonly unknown[]).includes(v);
 const MEANING: Record<string, string> = { working: "Working", blocked: "Waiting for you", active: "Desktop chat in use" };
 
-export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace }: SectionProps) {
+export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace, onBack }: SectionProps & {
+  /** To All sessions, whose list leads here. */
+  onBack: () => void;
+}) {
   const [hours, setHours] = useStored<number>("am-overview-timeline-hours", 6, isWindow);
   const [only, setOnly] = useState<string | null>(null);
   const { data, error } = useTimeline(hours);
@@ -29,6 +32,7 @@ export function TimelinePage({ frame, rail, banner, snapshot, world, onPlace }: 
         {banner}
         <header className="ov-bar">
           {frame.narrow && <SideToggle frame={frame} />}
+          <ToolGroup><ToolButton icon="back" onClick={onBack}>All sessions</ToolButton></ToolGroup>
           <h1>Timeline</h1>
           <PickMenu label="Project" value={only} onPick={setOnly}
             options={[{ id: null as string | null, label: "All projects" }, ...world.workstreams.map((w) => ({ id: w.id, label: w.name }))]} />
