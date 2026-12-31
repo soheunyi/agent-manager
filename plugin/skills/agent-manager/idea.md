@@ -93,9 +93,11 @@ Proposals wait for the user's decision on the map. A pending closure suspends yo
 
 ### Write findings for a person
 
-The user reads findings on the map to follow the research. Write for someone who has not seen this work.
+If the project already has Project History, record important conclusions and corrections there once, with their evidence (see `SKILL.md` §6). You do not need to repeat them in Findings. Without a history, keep using Findings. Do not start a history without the user's consent.
 
-Record a finding only when something was learned that bears on your area's question, including a negative result. A push, a rerun, a file check or a finished setup is not a finding. If a correction changes an earlier conclusion, record the new conclusion and say what it replaces.
+In either case, honor explicit requests for a map finding. Keep using existing Findings for lookup and handoffs, checking for later corrections. Keep personal notes private unless the user explicitly asks to share them.
+
+Write map findings for someone who has not seen this work. Record a finding only when something was learned that bears on your area's question, including a negative result. A push, a rerun, a file check or a finished setup is not a finding. For a correction, state the new conclusion and what it replaces.
 
 - Write two to four full sentences: what was learned, why it matters for the question, and what is still uncertain. Put the conclusion first, because some views cut the text.
 - Use the language the user writes in this chat. If they have not written here, use the language of Main's brief. Keep technical terms in the form the user uses.
