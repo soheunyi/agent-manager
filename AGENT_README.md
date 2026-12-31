@@ -226,16 +226,16 @@ Only one process may be in use. Never let the server and Main merge in the same 
 
 1. From the merge of that PR until step 3 is done, mark no PR ready. Otherwise both processes test it.
 2. Finish or hold every server review and merge. Settle each merge with the state `sending` or `unknown` (see [recovery](docs/local-idea-trial.md#retired-pr-automation)).
-3. With the user's approval for the deployment, start the server with PR automation off and check that it is off. Run `npm run skill:install` from the checkout that the skill links point to.
+3. With the user's approval for the deployment, restart the server on this release (`scripts/restart-server.sh`). There is no toggle or setting: this release stops PR automation unconditionally (`server/main.ts` no longer loads `prReviewRuntime.ts` or publishes worker completions to PR reconciliation, `server/localTrialCore.ts` never attaches PR review/merge runtime or `main_bindings`, and `server/trialOperator.ts` never invokes `pr_trial.py`). Verify it is off before marking any PR ready: `/api/act/idea-worker` rejects `review-plan` (and `dispute`, `merge-request`, `deployment-request`) with HTTP `403` before issuing a proof challenge, no `pr_(merge|runtime|trial|integration|review).py` process runs across refreshes or restarts, `~/.config/agent-manager/reviews/pr-review.db` stays unchanged, and ordinary `whoami`, `send`/`inbox` and `dispatch` keep working (`npx vitest run test/phase3-auto-pr-sunset.test.ts` checks this automatically). Run `npm run skill:install` from the checkout that the skill links point to.
 4. Use this section from then on. An open PR needs a new review and a new full check here. Old verdicts and `approve #N CODE` lines do not carry over. A PR on hold stays on hold.
 
 **Return.** Use this if the new process fails in practice.
 
 1. Stop merging. Let a merge that is in progress finish, and confirm its result.
-2. Restore the earlier rules and code with a PR through this section. It is a sensitive change. Keep the workflow file in this PR, because GitHub cannot check the PR without it.
-3. With the user's approval, disable the workflow `Atlas PR checks` on GitHub. Then deploy with PR automation on, and check that it is on before a PR is marked ready.
+2. Restore the earlier server automation wiring and rules (for example from pre-transition commit `11515d86`, which needs no stored-data migration) with a PR through this section. It is a sensitive change. Keep the workflow file in this PR, because GitHub cannot check the PR without it.
+3. With the user's approval, disable the workflow `Atlas PR checks` on GitHub. Then deploy the restored server, and confirm PR automation is active before a PR is marked ready.
 
-Both directions keep the review ledger and all records. Never delete or edit them by hand.
+Both directions preserve `~/.config/agent-manager/reviews/pr-review.db` (included automatically in stopped-profile backups by `server/trialBackup.ts` whenever present), existing `main_bindings` rows in `registry.db`, `registry.db`, `authority.db`, `local-*.db`, `writer/backups/` and read-only `pr_review.py status`/`plan` inspection. Never delete or edit them by hand.
 
 ## Usage tracking
 
