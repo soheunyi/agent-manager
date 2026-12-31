@@ -139,9 +139,10 @@ const MAX_PROMPT_CHARS = 20_000;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
 
-// Fail closed on missing or damaged developer PR config before taking runtime locks.
+// Fail closed on explicit developer PR config before taking runtime locks.
+// An inferred legacy ledger without an active review binding does not block unrelated profiles.
 const prConfig = resolvePrAutomationConfig();
-assertPrAutomationReady(prConfig);
+if (prConfig.source === "config" && prConfig.enabled) assertPrAutomationReady(prConfig);
 
 // Reserve before token creation, registry migrations, watchers or dispatch.
 const reservation = reserveModeAwareService();

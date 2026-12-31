@@ -1,13 +1,13 @@
 // Called only while the operator owns the stopped profile. Capture committed
 // SQLite pages, including WAL content. Never copy files over a live profile.
 import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { LocalMode } from "./registryWriter.ts";
 import { trialStore } from "./localTrial.ts";
-import { resolvePrAutomationConfig } from "./prAutomationConfig.ts";
+import { prAutomationConfigPath, resolvePrAutomationConfig } from "./prAutomationConfig.ts";
 import { isReviewProject } from "./reviewProject.ts";
 
 function durable(path:string, digest=false) {
@@ -64,6 +64,17 @@ export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"ac
     const name=path.slice(path.lastIndexOf("/")+1);
     return {name,sha256:capture(path,join(dir,name))};
   });
+  const prConfigFile = prAutomationConfigPath();
+  const prConfigStat = lstatSync(prConfigFile, { throwIfNoEntry: false });
+  if (prConfigStat) {
+    if (!prConfigStat.isFile() || prConfigStat.nlink !== 1 || prConfigStat.uid !== process.getuid?.() || (prConfigStat.mode & 0o077) !== 0) {
+      throw Error("Unverified PR automation config backup source");
+    }
+    const dest = join(dir, "pr-automation.json");
+    copyFileSync(prConfigFile, dest);
+    chmodSync(dest, 0o600);
+    files.push({ name: "pr-automation.json", sha256: durable(dest, true)! });
+  }
   const manifest=join(dir,"manifest.json");
   writeFileSync(manifest,JSON.stringify({instance:m.instance,workstream:m.workstream,generation:m.generation,
     operation,files}),{flag:"wx",mode:0o600});

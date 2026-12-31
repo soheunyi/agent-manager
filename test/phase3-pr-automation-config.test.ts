@@ -7,9 +7,12 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -313,6 +316,77 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     writeFileSync(prReviewLedgerPath(hOrphan) + "-journal", "leftover");
     expect(() => resolvePrAutomationConfig(hOrphan)).toThrow("Orphaned PR review ledger sidecar");
     expect(runCli(hOrphan, ["enable", "--init-ledger"]).stderr).toContain("Orphaned PR review ledger sidecar");
+  });
+
+  it("allows an older pre-round_holds ledger to start unrelated profiles and opt out cleanly", async () => {
+    const home = makeHome("p3-cfg-old-");
+    mkdirSync(join(home, ".config/agent-manager/reviews"), { recursive: true, mode: 0o700 });
+    const oldDb = new DatabaseSync(prReviewLedgerPath(home));
+    oldDb.exec("CREATE TABLE heads(pr INTEGER, sha TEXT, state TEXT); CREATE TABLE reviews(pr INTEGER); CREATE TABLE deliveries(key TEXT, agent TEXT, state TEXT);");
+    oldDb.close();
+
+    // Server starts cleanly when no review workstream is bound, even with an older inferred ledger.
+    const child = spawn(process.execPath, [join(REPO_ROOT, "server/main.ts")], {
+      cwd: REPO_ROOT,
+      env: { HOME: home, PATH: process.env.PATH ?? "", AM_PORT: "0", AM_HERDR_SOCKET: join(home, "absent.sock") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const exit = once(child, "exit");
+    let out = "";
+    child.stdout.on("data", d => { out += d; });
+    child.stderr.on("data", d => { out += d; });
+    try {
+      await vi.waitFor(() => {
+        if (child.exitCode !== null) throw new Error(`server exited early (${child.exitCode}): ${out}`);
+        expect(out).toContain("agent-manager on ");
+      }, { timeout: 10_000 });
+    } finally {
+      child.kill("SIGTERM");
+      await exit;
+    }
+
+    // Operator can cleanly disable PR automation on an older ledger.
+    const disabled = runCli(home, ["disable"]);
+    expect(disabled.status).toBe(0);
+    expect(disabled.stdout).toContain("now disabled");
+    expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: false, source: "config" });
+  }, 15_000);
+
+  it("recovers an active disabled Project Atlas profile when pr-automation.json is lost or has unsafe permissions, and backs up config", () => {
+    for (const withLedger of [false, true]) {
+      const home = makeHome(withLedger ? "p3-rec-leg-" : "p3-rec-noleg-");
+      reserveServiceProfile().close();
+      if (withLedger) initLedger(home);
+      expect(runCli(home, ["disable"]).status).toBe(0);
+      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
+      reg.createWorkstream("Project Atlas", null);
+      reg.close();
+      expect(workersOn("Project Atlas")).toEqual({ workstream: "Project Atlas", changed: true });
+
+      // trialBackup preserves pr-automation.json alongside registry/authority.
+      const backupDirs = readdirSync(join(home, ".config/agent-manager/writer/backups"));
+      expect(backupDirs.length).toBeGreaterThanOrEqual(1);
+      const manifest = JSON.parse(
+        readFileSync(join(home, ".config/agent-manager/writer/backups", backupDirs[0]!, "manifest.json"), "utf8"),
+      ) as { files: Array<{ name: string }> };
+      expect(manifest.files.map(f => f.name)).toContain("pr-automation.json");
+
+      // Case 1: config deleted while active -> disable recovers immediately without deadlock.
+      unlinkSync(prAutomationConfigPath(home));
+      expect(runCli(home, ["disable"]).status).toBe(0);
+      expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: false, source: "config" });
+
+      // Case 2: config mode changed to 0644 while active -> disable atomically restores 0600 config.
+      chmodSync(prAutomationConfigPath(home), 0o644);
+      expect(() => resolvePrAutomationConfig(home)).toThrow("Invalid PR automation config");
+      expect(runCli(home, ["disable"]).status).toBe(0);
+      expect(lstatSync(prAutomationConfigPath(home)).mode & 0o777).toBe(0o600);
+      expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: false, source: "config" });
+
+      // Clean drain + rollback works after recovery.
+      const op = trialOperator(() => true);
+      expect(op.rollback(op.drain(inspectStoppedMode().mode!))).toBeNull();
+    }
   });
 
   it("fails closed on unsafe or malformed config files, missing/corrupt ledgers, and missing PR tools", () => {
