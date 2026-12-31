@@ -3,20 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-  chmodSync,
-  closeSync,
-  fsyncSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeSync,
+  chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
+  openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -254,6 +242,27 @@ export function inspectPrAutomation(options?: {
   } else if (config.enabled) {
     ledgerError = `Missing PR review ledger at ${config.ledgerPath}`;
   }
+  if (config.enabled && ledgerValid) {
+    const auth = readAuthorityModeReadOnly(home);
+    if (!auth.busy) {
+      try {
+        const mismatch = ledgerWriterCompatibilityError(auth.mode, config.ledgerPath);
+        if (mismatch) {
+          ledgerValid = false;
+          ledgerError = mismatch;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/database is locked|SQLITE_BUSY/i.test(msg)) {
+          ledgerBusy = true;
+          ledgerError = `PR review ledger at ${config.ledgerPath} is currently busy (another process holds a write lock).`;
+        } else {
+          ledgerValid = false;
+          ledgerError = msg;
+        }
+      }
+    }
+  }
   const ready = !config.enabled || ((ledgerValid || ledgerBusy) && missingTools.length === 0);
   return Object.freeze({
     enabled: config.enabled,
@@ -308,12 +317,66 @@ function writeConfigAtomic(home: string, configPath: string, enabled: boolean): 
   }
 }
 
-function assertLedgerSettledForDisable(ledgerPath: string): {
-  pendingReadyHeads: number;
-  hasServerWriter: boolean;
-} {
+type ModeHeader = { instance: string; workstream: string; generation: number; project: string; phase: string };
+
+function readAuthorityModeReadOnly(home: string): { mode: ModeHeader | null; busy: boolean } {
+  const authPath = join(home, ".config", "agent-manager", "writer", "authority.db");
+  const st = lstatSync(authPath, { throwIfNoEntry: false });
+  if (!st || !st.isFile() || st.nlink !== 1 || st.uid !== currentUid()) return { mode: null, busy: false };
+  const db = new DatabaseSync(authPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=2000");
+    if (!tableExists(db, "local_dispatch_mode")) return { mode: null, busy: false };
+    const rows = db.prepare("SELECT instance, workstream, generation, project, phase FROM local_dispatch_mode LIMIT 2").all() as unknown as ModeHeader[];
+    return { mode: rows.length === 1 ? rows[0]! : null, busy: false };
+  } catch (err) {
+    return { mode: null, busy: /database is locked|SQLITE_BUSY/i.test(err instanceof Error ? err.message : String(err)) };
+  } finally {
+    db.close();
+  }
+}
+
+function readLedgerWriterState(db: DatabaseSync) {
+  const trial = tableExists(db, "review_trial")
+    ? db.prepare("SELECT instance, epoch, mode, generation FROM review_trial LIMIT 2").all() as Array<{ instance: string; epoch: number; mode: string; generation: number }>
+    : [];
+  const writer = tableExists(db, "review_writer")
+    ? db.prepare("SELECT mode, workstream, generation FROM review_writer LIMIT 2").all() as Array<{ mode: string; workstream: string; generation: number }>
+    : [];
+  const hasServerWriter = writer.some(r => r.mode !== "coordinator") || trial.some(r => r.mode === "server");
+  const matchesMode = (mode: ModeHeader) =>
+    trial.length === 1 && writer.length === 1 &&
+    trial[0]!.instance === mode.instance && trial[0]!.epoch === mode.generation && trial[0]!.mode === "server" &&
+    writer[0]!.mode === "server" && writer[0]!.workstream === mode.workstream && writer[0]!.generation === trial[0]!.generation;
+  return { hasServerWriter, matchesMode };
+}
+
+function orphanedWriterMessage(ledgerPath: string): string {
+  return `PR review ledger at ${ledgerPath} still records a server review writer without an active matching local dispatch (for example, after restoring a pre-rollback backup). Restore a post-rollback ledger or run "node scripts/pr-automation.ts disable" to turn PR automation off safely.`;
+}
+
+function ledgerWriterCompatibilityError(mode: ModeHeader | null, ledgerPath: string): string | null {
+  const db = new DatabaseSync(ledgerPath, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=2000");
+    const { hasServerWriter, matchesMode } = readLedgerWriterState(db);
+    if (!mode || !isReviewProject(mode.project)) return hasServerWriter ? orphanedWriterMessage(ledgerPath) : null;
+    if (mode.phase === "staged") return hasServerWriter && !matchesMode(mode) ? orphanedWriterMessage(ledgerPath) : null;
+    if (!matchesMode(mode)) {
+      return `PR automation cannot be enabled while "${mode.project}" is active without a matching server review writer. Drain and roll back local dispatch first, enable PR automation, then reactivate it via docs/local-idea-trial.md.`;
+    }
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+function assertLedgerSettledForDisable(
+  ledgerPath: string,
+  mode: Readonly<import("./registryWriter.ts").LocalMode> | null,
+): { pendingReadyHeads: number; orphanedServerWriter: boolean } {
   if (inspectLedgerFile(ledgerPath) !== "present") {
-    return { pendingReadyHeads: 0, hasServerWriter: false };
+    return { pendingReadyHeads: 0, orphanedServerWriter: false };
   }
   const hasJournal = (lstatSync(ledgerPath + "-journal", { throwIfNoEntry: false })?.size ?? 0) > 0;
   const db = new DatabaseSync(ledgerPath, { readOnly: true });
@@ -322,13 +385,14 @@ function assertLedgerSettledForDisable(ledgerPath: string): {
     if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
       throw new Error(`Damaged PR review ledger database at ${ledgerPath}`);
     }
-    const serverWriter =
-      (tableExists(db, "review_writer") &&
-        !!db.prepare("SELECT 1 FROM review_writer WHERE mode != 'coordinator' LIMIT 1").get()) ||
-      (tableExists(db, "review_trial") &&
-        !!db.prepare("SELECT 1 FROM review_trial WHERE mode = 'server' LIMIT 1").get());
-    if (serverWriter) {
-      throw new Error("PR automation cannot be disabled while the server still owns the PR review writer. Complete local trial rollback first.");
+    const { hasServerWriter, matchesMode } = readLedgerWriterState(db);
+    const members = mode ? [mode, ...(mode.members ?? [])] : [];
+    const reviewMember = members.find(m => isReviewProject(m.project));
+    const ownedByMode = !!reviewMember && (mode!.phase !== "staged" || matchesMode(mode!));
+    if (hasServerWriter && ownedByMode) {
+      throw new Error(
+        `PR automation cannot be disabled while "${reviewMember!.project}" has local dispatch ${mode!.phase}. Drain and roll back local dispatch first (see docs/local-idea-trial.md).`,
+      );
     }
     if (tableExists(db, "heads") &&
         db.prepare("SELECT 1 FROM heads WHERE state IN ('reserved', 'running', 'posting') LIMIT 1").get()) {
@@ -354,7 +418,7 @@ function assertLedgerSettledForDisable(ledgerPath: string): {
     const readyRow = tableExists(db, "heads")
       ? db.prepare("SELECT COUNT(*) AS n FROM heads WHERE state='ready'").get() as { n?: number } | undefined
       : undefined;
-    return { pendingReadyHeads: Number(readyRow?.n ?? 0), hasServerWriter: false };
+    return { pendingReadyHeads: Number(readyRow?.n ?? 0), orphanedServerWriter: hasServerWriter };
   } catch (err) {
     if (hasJournal && err instanceof Error && /readonly/i.test(err.message)) {
       throw new Error(
@@ -371,47 +435,19 @@ function assertCompatibleModeForEnable(
   mode: Readonly<import("./registryWriter.ts").LocalMode> | null,
   ledgerPath: string,
 ): void {
-  if (!mode) return;
-  const reviewMember = mode.members?.find(m => isReviewProject(m.project));
+  const reviewMember = mode?.members?.find(m => isReviewProject(m.project));
   if (reviewMember) {
     throw new Error(
       `PR automation cannot be enabled while "${reviewMember.project}" is a member workstream of local dispatch. Drain and roll back local dispatch first.`,
     );
   }
-  if (!isReviewProject(mode.project)) return;
-  if (mode.phase === "staged") {
+  if (mode && isReviewProject(mode.project) && mode.phase === "staged") {
     throw new Error(
       `PR automation cannot be enabled while "${mode.project}" has a staged local dispatch transition. Complete or roll it back first.`,
     );
   }
-  const db = new DatabaseSync(ledgerPath, { readOnly: true });
-  try {
-    db.exec("PRAGMA trusted_schema=OFF");
-    const trial = tableExists(db, "review_trial")
-      ? db.prepare("SELECT instance, epoch, mode, generation FROM review_trial LIMIT 2").all() as Array<{
-        instance: string; epoch: number; mode: string; generation: number;
-      }>
-      : [];
-    const writer = tableExists(db, "review_writer")
-      ? db.prepare("SELECT mode, workstream, generation FROM review_writer LIMIT 2").all() as Array<{
-        mode: string; workstream: string; generation: number;
-      }>
-      : [];
-    const matches = trial.length === 1 && writer.length === 1 &&
-      trial[0]!.instance === mode.instance &&
-      trial[0]!.epoch === mode.generation &&
-      trial[0]!.mode === "server" &&
-      writer[0]!.mode === "server" &&
-      writer[0]!.workstream === mode.workstream &&
-      writer[0]!.generation === trial[0]!.generation;
-    if (!matches) {
-      throw new Error(
-        `PR automation cannot be enabled while "${mode.project}" is active without a matching server review writer. Drain and roll back local dispatch first, enable PR automation, then reactivate it via docs/local-idea-trial.md.`,
-      );
-    }
-  } finally {
-    db.close();
-  }
+  const mismatch = ledgerWriterCompatibilityError(mode, ledgerPath);
+  if (mismatch) throw new Error(mismatch);
 }
 
 function wrapProfileLockError(err: unknown): never {
@@ -529,19 +565,13 @@ export function disablePrAutomation(): {
   config: PrAutomationConfig;
   ledgerPreserved: boolean;
   pendingReadyHeads: number;
+  orphanedServerWriter: boolean;
 } {
   const home = homedir();
   const configPath = prAutomationConfigPath(home);
   const ledgerPath = prReviewLedgerPath(home);
   try {
     return withStoppedProfileLock(true, ({ mode }) => {
-      const members = mode ? [mode, ...(mode.members ?? [])] : [];
-      const reviewMember = members.find(m => isReviewProject(m.project));
-      if (reviewMember && mode!.phase === "staged") {
-        throw new Error(
-          `PR automation cannot be disabled while "${reviewMember.project}" has local dispatch staged. Drain and roll back local dispatch first (see docs/local-idea-trial.md).`,
-        );
-      }
       let priorEnabled = true;
       let priorExplicit = false;
       try {
@@ -552,25 +582,23 @@ export function disablePrAutomation(): {
         // Stopped-profile disable can replace a damaged regular config file once safety checks pass.
       }
       const ledgerExists = inspectLedgerFile(ledgerPath) === "present";
-      // When a review workstream is active/draining, only block disable if the server owns the
-      // review writer (checked inside assertLedgerSettledForDisable). If no server writer is bound,
-      // allow disable so an operator can recover from a lost or damaged pr-automation.json file.
-      let pendingReadyHeads = 0;
-      if (ledgerExists) {
-        try {
-          pendingReadyHeads = assertLedgerSettledForDisable(ledgerPath).pendingReadyHeads;
-        } catch (err) {
-          if (reviewMember && err instanceof Error && /server still owns the PR review writer/.test(err.message)) {
-            throw new Error(
-              `PR automation cannot be disabled while "${reviewMember.project}" has local dispatch ${mode!.phase}. Drain and roll back local dispatch first (see docs/local-idea-trial.md).`,
-            );
-          }
-          throw err;
-        }
+      const settled = ledgerExists
+        ? assertLedgerSettledForDisable(ledgerPath, mode)
+        : { pendingReadyHeads: 0, orphanedServerWriter: false };
+      if (mode?.phase === "staged" && isReviewProject(mode.project) && !settled.orphanedServerWriter) {
+        throw new Error(
+          `PR automation cannot be disabled while "${mode.project}" has local dispatch staged. Drain and roll back local dispatch first (see docs/local-idea-trial.md).`,
+        );
       }
       writeConfigAtomic(home, configPath, false);
       const config = resolvePrAutomationConfig(home);
-      return { changed: !(priorExplicit && !priorEnabled), config, ledgerPreserved: ledgerExists, pendingReadyHeads };
+      return {
+        changed: !(priorExplicit && !priorEnabled),
+        config,
+        ledgerPreserved: ledgerExists,
+        pendingReadyHeads: settled.pendingReadyHeads,
+        orphanedServerWriter: settled.orphanedServerWriter,
+      };
     });
   } catch (err) {
     wrapProfileLockError(err);

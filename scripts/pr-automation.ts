@@ -49,8 +49,11 @@ try {
     const readyNote = result.pendingReadyHeads > 0
       ? ` Note: ${result.pendingReadyHeads} saved review report(s) in state "ready" remain unpublished in the preserved ledger.`
       : "";
+    const orphanNote = result.orphanedServerWriter
+      ? " Note: the preserved ledger still records a server review writer from an earlier local dispatch; restore a post-rollback ledger before re-enabling."
+      : "";
     console.log(
-      `PR automation is ${result.changed ? "now" : "already"} disabled (${result.config.configPath}).${ledgerNote}${readyNote}`,
+      `PR automation is ${result.changed ? "now" : "already"} disabled (${result.config.configPath}).${ledgerNote}${readyNote}${orphanNote}`,
     );
   } else {
     usage();

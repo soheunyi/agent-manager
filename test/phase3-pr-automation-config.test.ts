@@ -35,6 +35,7 @@ import {
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
+import { trialReview } from "../server/trialReview.ts";
 import { workersOn } from "../server/workersOn.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 
@@ -167,18 +168,9 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(runCli(home, ["enable"]).status).toBe(0);
     expect(op.rollback(op.drain(active))).toBeNull();
 
-    // Unsettled ledger rows block disable across review_writer, heads, deliveries, server_merges, second_opinions, paired_reviews.
-    const ledger = new DatabaseSync(prReviewLedgerPath(home));
-    try {
-      ledger.exec("UPDATE review_writer SET mode='server'");
-    } finally {
-      ledger.close();
-    }
-    expect(runCli(home, ["disable"]).stderr).toContain("server still owns the PR review writer");
-
+    // Unsettled ledger rows block disable across heads, deliveries, server_merges, second_opinions, paired_reviews.
     const ledgerHeads = new DatabaseSync(prReviewLedgerPath(home));
     try {
-      ledgerHeads.exec("UPDATE review_writer SET mode='coordinator'");
       ledgerHeads.exec("INSERT INTO heads(pr,sha,base,author,state) VALUES(1,'a','b','human','running')");
     } finally {
       ledgerHeads.close();
@@ -462,5 +454,99 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(() => assertPrAutomationReady(resolvePrAutomationConfig(h7), partialTools)).toThrow("Missing required PR automation tools");
     const p = reserveServiceProfile();
     try { expect(p.isOpen).toBe(true); } finally { p.close(); }
+  });
+
+  it("refuses false enable/status ready on a restored pre-rollback server-owned ledger and allows safe recovery without weakening active ownership", () => {
+    const home = makeHome("p3-cfg-restore-");
+    expect(runCli(home, ["enable", "--init-ledger"]).status).toBe(0);
+    const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
+    const atlas = reg.createWorkstream("Project Atlas", null);
+    reg.close();
+
+    // Run a real activate -> drain -> rollback cycle so trialBackup captures a pre-rollback server-owned pr-review.db.
+    const op = trialOperator(() => true);
+    const active = op.activate(op.stage({ workstream: atlas.id }, 0), []);
+    expect(runCli(home, ["status"]).status).toBe(0);
+    expect(op.rollback(op.drain(active))).toBeNull();
+
+    const backupsDir = join(home, ".config/agent-manager/writer/backups");
+    const rollbackBackup = readdirSync(backupsDir).find(name => name.includes("-rollback-"));
+    expect(rollbackBackup).toBeTruthy();
+
+    // Lose the ledger and restore pr-review.db from the rollback backup (review_writer.mode = 'server', no local dispatch).
+    unlinkSync(prReviewLedgerPath(home));
+    copyFileSync(join(backupsDir, rollbackBackup!, "pr-review.db"), prReviewLedgerPath(home));
+    chmodSync(prReviewLedgerPath(home), 0o600);
+
+    // 1. Neither enable nor status may report ready/enabled for an orphaned server-owned ledger.
+    const enableOrphan = runCli(home, ["enable"]);
+    expect(enableOrphan.status).toBe(1);
+    expect(enableOrphan.stderr).toContain("still records a server review writer without an active matching local dispatch");
+    const statusOrphan = runCli(home, ["status"]);
+    expect(statusOrphan.status).toBe(1);
+    expect(statusOrphan.stderr).toContain("still records a server review writer without an active matching local dispatch");
+    expect(inspectPrAutomation({ home }).ready).toBe(false);
+
+    // 2. If the operator tried to stage + activate against that restored ledger, activate fails and leaves it staged;
+    //    unsettled heads still block disable, while settled ledger lets disable recover and rollback clear the staged profile.
+    const staged = op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch);
+    expect(() => op.activate(staged, [])).toThrow("Local review handover unconfirmed");
+    expect(runCli(home, ["status"]).status).toBe(1);
+    expect(runCli(home, ["enable"]).status).toBe(1);
+
+    const unsettledDb = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      unsettledDb.exec("INSERT INTO heads(pr,sha,base,author,state) VALUES(7,'a','b','human','running')");
+    } finally {
+      unsettledDb.close();
+    }
+    expect(runCli(home, ["disable"]).stderr).toContain("reserved, running, or posting");
+
+    const settledDb = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      settledDb.exec("UPDATE heads SET state='done'");
+    } finally {
+      settledDb.close();
+    }
+    const disabledFromStaged = runCli(home, ["disable"]);
+    expect(disabledFromStaged.status).toBe(0);
+    expect(disabledFromStaged.stdout).toContain("still records a server review writer");
+    expect(existsSync(prReviewLedgerPath(home))).toBe(true);
+    expect(op.rollback(staged)).toBeNull();
+    expect(inspectStoppedMode().mode).toBeNull();
+    expect(runCli(home, ["status"]).status).toBe(0);
+
+    // 3. Direct disable when mode === null on a restored rollback backup also recovers cleanly.
+    const homeDirect = makeHome("p3-cfg-restore-direct-");
+    expect(runCli(homeDirect, ["enable", "--init-ledger"]).status).toBe(0);
+    const regDirect = new Registry(join(homeDirect, ".config/agent-manager/registry.db"));
+    const atlasDirect = regDirect.createWorkstream("Project Atlas", null);
+    regDirect.close();
+    const activeDirect = op.activate(op.stage({ workstream: atlasDirect.id }, 0), []);
+    expect(op.rollback(op.drain(activeDirect))).toBeNull();
+    const bDir2 = join(homeDirect, ".config/agent-manager/writer/backups");
+    const rb2 = readdirSync(bDir2).find(name => name.includes("-rollback-"))!;
+    unlinkSync(prReviewLedgerPath(homeDirect));
+    copyFileSync(join(bDir2, rb2, "pr-review.db"), prReviewLedgerPath(homeDirect));
+    chmodSync(prReviewLedgerPath(homeDirect), 0o600);
+    expect(runCli(homeDirect, ["enable"]).status).toBe(1);
+    expect(runCli(homeDirect, ["status"]).status).toBe(1);
+    const disabledDirect = runCli(homeDirect, ["disable"]);
+    expect(disabledDirect.status).toBe(0);
+    expect(disabledDirect.stdout).toContain("still records a server review writer");
+    expect(runCli(homeDirect, ["status"]).status).toBe(0);
+
+    // 4. Interrupted activation (staged mode whose review_trial ALREADY transferred to server) is still protected!
+    const homeInterrupt = makeHome("p3-cfg-interrupt-");
+    expect(runCli(homeInterrupt, ["enable", "--init-ledger"]).status).toBe(0);
+    const regInt = new Registry(join(homeInterrupt, ".config/agent-manager/registry.db"));
+    const atlasInt = regInt.createWorkstream("Project Atlas", null);
+    regInt.close();
+    const stagedInt = op.stage({ workstream: atlasInt.id }, 0);
+    // Simulate crash right after trialReview(staged, "activate") succeeded before authority commit.
+    expect(trialReview(stagedInt, "activate")?.workstream).toBe(atlasInt.id);
+    const disableInt = runCli(homeInterrupt, ["disable"]);
+    expect(disableInt.status).toBe(1);
+    expect(disableInt.stderr).toContain("Drain and roll back");
   });
 });
