@@ -619,6 +619,8 @@ export interface Snapshot {
   /** Mounted hub mail only. These are never local dispatch or coordinator memberships. */
   hubCatalogRevision?: string;
   hubMailWorkstreams?: Pick<WorkstreamView, "id" | "name">[];
+  /** Herdr presence for this local server: absent optional runtime ("unused") vs outage ("disconnected"). */
+  herdrStatus?: "connected" | "unused" | "disconnected";
   /** Per-workstream M5b/M5c peer mailbox counters (never includes message bodies). */
   peerEdgeCounts?: Record<string, PeerEdgeCountSummary>;
   /** Currently held M5c auto-wake exchanges awaiting human Continue (metadata only, no message bodies). */
@@ -736,6 +738,10 @@ export interface WorkstreamView {
     mode: "server";
     state: "active" | "draining" | "unavailable" | "no-eligible-idea" | "stopped";
     eligibleIdeas: {idea:string; agent:string; thread:string; generation:number}[];
+  };
+  workerStatus?: {
+    managed: boolean;
+    reason: "disabled" | "herdr-disconnected" | "recovering" | "draining" | "ready" | "no-eligible-idea";
   };
   id: string;
   name: string;

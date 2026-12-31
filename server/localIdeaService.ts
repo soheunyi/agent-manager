@@ -29,6 +29,8 @@ type Dependencies = Pick<PoolAuthority,"machine"|"live"|"account"|"resume"|"revi
   members?: readonly string[];
   phase: "active" | "draining";
   path: string;
+  herdrHealthy?(): boolean;
+  onMapChange?(): void;
   alert(item: ExceptionItem, workstream?: string): Promise<void>;
   issue(reason: string): void;
   observe?(row: RoleObservation): void;
@@ -51,12 +53,18 @@ export function localIdeaService(io: Dependencies) {
   initializeDispatchBindings(registry);
   const owners = ideaOwners(registry.getDatabase(), profile);
   const store = new ExecutionStore(io.path, { deliveryTarget: owners.target });
+  const projectReadySet = new Set<string>();
   const recovered = new Set<string>();
+  const herdrHealthy = io.herdrHealthy ?? (() => true);
   let closed = false;
-  const valid = (id:string) => !closed && recovered.has(id) && enabled(id);
-  const admit = (id=ws) => valid(id) && phase === "active";
+  const projectValid = (id: string) => !closed && projectReadySet.has(id) && enabled(id);
+  const projectActive = (id = ws) => projectValid(id) && phase === "active";
+  const valid = (id: string) => !closed && recovered.has(id) && enabled(id);
+  // Startup recovery completed and active phase: keeps an in-flight launch from stranding on one failed background poll.
+  const workersStarted = (id = ws) => valid(id) && phase === "active";
+  const admit = (id = ws) => workersStarted(id) && herdrHealthy();
   function syncLinks(id: string, thread?: string) {
-    if (!admit(id)) return;
+    if (!projectActive(id)) return;
     try { syncLinkedIdeas(registry.getDatabase(), profile, id, thread); }
     catch { io.issue("idea-link-sync"); }
   }
@@ -66,12 +74,14 @@ export function localIdeaService(io: Dependencies) {
       registry.dispatchedWorkers(ws).some(r=>r.agent_id===agent) && io.reviewed!(agent,label)),
     resume: io.resume, codex: io.quota ? "fresh" : "off", machine: io.machine, live: io.live, account: io.account,
     enabled: workstream => !closed && enabled(workstream),
-    permits: owner => admit(owner.workstream) && owners.permits(owner),
+    canDrain: workstream => admit(workstream),
+    permits: owner => workersStarted(owner.workstream) && owners.permits(owner),
+    permitsCancel: owner => projectActive(owner.workstream) && owners.permits(owner),
   }, io.quota);
   const host = ideaDelivery({
     inbox:io.inbox,
     current(workstream, scope) {
-      if (!valid(workstream) || !scope.startsWith("idea:")) return null;
+      if (!projectValid(workstream) || !scope.startsWith("idea:")) return null;
       const owner=owners.byIdea(scope.slice(5));
       return owner?.workstream===workstream ? owner : null;
     },
@@ -88,7 +98,7 @@ export function localIdeaService(io: Dependencies) {
   // send with an absence or retry a possibly delivered worker result.
   const alert = (id:string,item:ExceptionItem) => id===ws ? io.alert(item) : io.alert(item,id);
   async function reconcile(ws:string) {
-    if (!valid(ws)) return;
+    if (!projectValid(ws)) return;
     const notices: ExceptionItem[] = [];
     for (const a of store.openAttempts(ws)) {
       if (a.state === "unknown") notices.push({ kind: "uncertain-execution", id: a.attemptId });
@@ -97,7 +107,7 @@ export function localIdeaService(io: Dependencies) {
       notices.push({ kind: "uncertain-delivery", id: c.receiptId });
     for (const c of store.localCandidates(ws)) if (!owners.target(ws, c.scope))
       notices.push({ kind: "uncertain-delivery", id: c.receiptId });
-    for (const item of notices) if (valid(ws)) await alert(ws,item);
+    for (const item of notices) if (projectValid(ws)) await alert(ws,item);
   }
 
   // A revoked or replaced pin cannot recover for this attempt. Separate
@@ -162,8 +172,17 @@ export function localIdeaService(io: Dependencies) {
   }
 
   const pending = new Set<Promise<void>>();
+  // Deliver already-stored completed results and reconcile existing alerts without Herdr.
+  function deliverStored(ws = io.workstream) {
+    if (!projectValid(ws)) return;
+    const task = forwardResults(store, ws, host)
+      .then(() => reconcile(ws), () => { io.issue("delivery-error"); return reconcile(ws); })
+      .catch(() => io.issue("reconciliation-error"))
+      .finally(() => pending.delete(task));
+    pending.add(task);
+  }
   function pump(ws=io.workstream) {
-    if (!valid(ws)) return;
+    if (!projectValid(ws)) return;
     // Do not serialize result delivery behind a launch or a slow recipient.
     const delivery = forwardResults(store, ws, host);
     const drain = admit(ws) ? scheduler.drain(ws) : undefined;
@@ -177,7 +196,7 @@ export function localIdeaService(io: Dependencies) {
       if (results[0].status === "rejected") io.issue("delivery-error");
       // A refused continuation can produce a receipt inside this drain
       // without a worker event to trigger the next delivery pass.
-      if (io.resume && valid(ws) && store.localCandidates(ws).length)
+      if (io.resume && projectValid(ws) && store.localCandidates(ws).length)
         await forwardResults(store, ws, host);
       await reconcile(ws);
     }).catch(() => io.issue("reconciliation-error")).finally(() => pending.delete(task));
@@ -189,8 +208,8 @@ export function localIdeaService(io: Dependencies) {
     const agy = agyId(thread), claude = claudeHost(thread);
     const source = agy ? "agy-app" : claude ? "claude-app" : "codex-app";
     const verify = agy ? profile.agy : claude ? profile.claude : profile.primary;
-    for (const id of recovered) {
-      const main = admit(id) ? io.main?.(id) : null;
+    for (const id of projectReadySet) {
+      const main = projectActive(id) ? io.main?.(id) : null;
       if (main?.threadId !== thread) continue;
       const row = registry.get(main.agent);
       if (row?.source !== source || (row.role !== "user-interface" && row.role !== "unassigned") ||
@@ -206,22 +225,39 @@ export function localIdeaService(io: Dependencies) {
       // A chat can request work between saving the link and the next poll.
       let binding = owners.byThread(thread);
       if (!binding) {
-        for (const id of recovered) syncLinks(id, thread);
+        for (const id of projectReadySet) syncLinks(id, thread);
         binding = owners.byThread(thread);
       }
       if (!binding) return mainChat(thread);
-      return admit(binding.workstream) ? binding : null;
+      return projectActive(binding.workstream) ? binding : null;
     },
-    codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review, map: ideaMapRequests(registry, store, owners, mainChat),
+    workersAvailable: (workstream, op) => {
+      if (op === "status" || op === "cancel") return projectActive(workstream) ? "ready" : "unavailable";
+      if (admit(workstream)) return "ready";
+      return projectActive(workstream) && !herdrHealthy() ? "herdr-disconnected" : "unavailable";
+    },
+    codex: io.quota ? (io.resume ? "resume" : "fresh") : "off", store, local: scheduler.local, review:io.review,
+    map: ideaMapRequests(registry, store, owners, mainChat, { onChange: io.onMapChange }),
     schedule: workstream => pump(workstream),
     reply: io.reply ?? replyToIdea, issue: io.issue,
   }, io.read);
   return {
-    requests, store, pump, scheduler, owners, admit, syncLinks,
+    requests, store, pump, deliverStored, scheduler, owners, admit, projectActive, syncLinks,
+    projectReady: (id = ws) => projectValid(id),
+    workersRecovered: (id = ws) => valid(id),
+    activateProject(s: Snapshot, id = io.workstream) {
+      if (closed || !enabled(id) || !s.workstreams?.some(w => w.id === id))
+        throw Error("Invalid project activation");
+      if (!projectReadySet.has(id)) {
+        projectReadySet.add(id);
+        syncLinks(id);
+      }
+    },
     recover(s: Snapshot, lifecycle: WorkerLifecycle, ws=io.workstream) {
       if (recovered.has(ws) || closed || !enabled(ws) || !s.workstreams?.some(w => w.id === ws))
         throw Error("Invalid recovery");
       scheduler.restore(ws, s, lifecycle);
+      projectReadySet.add(ws);
       recovered.add(ws);
       syncLinks(ws);
     },
