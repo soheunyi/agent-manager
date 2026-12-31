@@ -115,7 +115,7 @@ function unverified(job: JobRow, worker: WorkerRow | null, mode: Readonly<LocalM
   if (!worker?.pane || worker.session !== job.session)
     return ["The worker's own record is missing or changed, so it cannot be matched to this job."];
   if (worker.endedAt === null)
-    return ["The server has not yet seen this worker end. Start it with Herdr running, wait for the page to load, then stop it and check again."];
+    return ["The server has not yet seen this worker end. Start it with Herdr running and wait for the page to load. It can still collect a missed result, but not always. Then stop it and check again. If the pane is still open, read its result before you close it."];
   return [];
 }
 
@@ -123,7 +123,7 @@ function stillThere(job: JobRow, worker: WorkerRow | null, live: Live): string[]
   const own = new Set([job.pane, worker?.pane]); // They differ after a move.
   const found: string[] = [];
   if ([...live.agents, ...live.panes].some(row => row.agent_session?.value === job.session))
-    found.push("The worker's session is open in Herdr. Let it finish. The server collects its result.");
+    found.push("The worker's session is open in Herdr. Let it finish, then start the server once with Herdr running. It can still collect the result, but not always.");
   // Also without a recognized agent: the program can still run, or Herdr has not detected it yet.
   const pane = [...live.panes, ...live.agents].find(row => own.has(row.pane_id))?.pane_id;
   if (pane) found.push(`Pane ${pane} still exists in Herdr. Look at what runs there. This command never closes it.`);

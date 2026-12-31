@@ -14,9 +14,9 @@ It refuses a running server, workers left open by an earlier setup, and busy wor
 
 ## Clear one job with an unknown outcome
 
-If a worker disappears before its result arrives, the server marks its job `unknown` and starts no other job of that project. It never decides by itself that the worker ended, because the work may have run. Only a person can close such a job, one at a time:
+If a worker disappears before its result arrives, the server marks its job `unknown` and starts no other job of that project. A job also becomes `unknown` when Herdr's answer to its prompt or the worker's final output could not be read. The server never decides by itself that the worker ended, because the work may have run. Only a person can close such a job, one at a time:
 
-1. Start the server once with Herdr running, so it records which workers ended. Then stop it with Ctrl-C. Keep Herdr running.
+1. Restart the server once while Herdr works: Ctrl-C, then `npm start`. Leave the worker's pane open until then. The server records which workers ended, and it can still collect a result that it missed. This does not always work, so look at the job again. If it is still unknown, read what the pane shows before you close it. Then stop the server with Ctrl-C and keep Herdr running.
 2. Run `node scripts/clear-unknown.ts` to list the unknown jobs, then `node scripts/clear-unknown.ts <job ID>` for a preview. Both change no job.
 3. Check what the worker did: its files, branches, pull requests and messages. Read the effects in the preview. A later result is not recorded, and waiting jobs of the project can start with the server. Cancel unwanted ones first.
 4. If the worker ended, run the command that the preview prints, with a short note on how you checked. Then run `npm start`.
