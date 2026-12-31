@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Icon } from "../icons.tsx";
+import { useEscape } from "../useEscape.ts";
 import { GlyphMark, type Mark } from "./controls.tsx";
 
 const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -56,6 +57,8 @@ export function Jump({ label, placeholder, groups, idle, onClose }: {
     onClose();
     before?.focus?.({ preventScroll: true });
   };
+  // For a press outside the field, after a click on a heading of the list.
+  useEscape(true, dismiss);
   useEffect(() => {
     document.getElementById(`${id}-${active}`)?.scrollIntoView({ block: "nearest" });
   }, [active, id]);

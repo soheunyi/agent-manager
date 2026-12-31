@@ -37,6 +37,7 @@ import { approveIdeaLink, createIdea, createIdeaLink, deleteIdea, deleteIdeaLink
 import { StatusDot } from "./StatusDot.tsx";
 import { ago } from "./format.ts";
 import { APP_SOURCES, eligibleThreadCandidates, formatThreadOption } from "./threadCandidates.ts";
+import { useEscape } from "./useEscape.ts";
 import { useStored } from "./useStored.ts";
 import { GlyphMark, IconButton, ToolButton, ToolGroup } from "./overview/controls.tsx";
 import type { Glyph } from "./overview/model.ts";
@@ -865,20 +866,10 @@ export function IdeaMap(props: IdeaMapProps) {
   const refit = () => {
     userMovedRef.current = false;
   };
-  // What Escape does depends on what covers the map at that moment, so it always asks the latest page.
-  const onExpandedChange = useRef(overview.onExpandedChange);
-  useEffect(() => {
-    onExpandedChange.current = overview.onExpandedChange;
-  });
-  useEffect(() => {
-    // Beside a conversation a card is always selected, so there Escape only leaves the full view.
-    if (!expanded) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !isTyping(e.target!)) onExpandedChange.current(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+  // Beside a conversation a card is always selected, so there Escape only leaves the full view.
+  useEscape(expanded, (e) => {
+    if (!isTyping(e.target!)) overview.onExpandedChange(false);
+  }, true);
   // Show the map only at its saved places, never the automatic tree sliding into them.
   const [settledFor, setSettledFor] = useState<string | null>(null);
   useEffect(() => {

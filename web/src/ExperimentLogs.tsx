@@ -2,7 +2,7 @@
 // Fetches source metadata and bounded log tails / metrics on demand; raw log bodies are
 // never carried in Snapshot or SSE broadcasts, and all log text is rendered strictly as plain text.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ExperimentLogKind,
   ExperimentLogMetricsResponse,
@@ -15,11 +15,11 @@ import type {
 } from "../../shared/types.ts";
 import {
   deleteExperimentLog,
-  listExperimentLogs,
   readExperimentMetrics,
   registerExperimentLog,
   tailExperimentLog,
 } from "./api.ts";
+import { readLogs, useKnownLogs } from "./useLogSources.ts";
 
 export interface ExperimentLogsProps {
   ws: WorkstreamView;
@@ -29,8 +29,6 @@ export interface ExperimentLogsProps {
   onlyIdeaId?: string;
   /** Opens with the form for a new log. */
   startAdding?: boolean;
-  /** Told what is registered in the whole project, each time it is read. */
-  onSources?: (sources: ExperimentLogSourceView[]) => void;
 }
 
 const RUN_STATUS_LABEL: Record<ExperimentRunStatus, string> = {
@@ -51,13 +49,22 @@ function formatMetricValue(v: number): string {
   return Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001) ? v.toExponential(3) : v.toFixed(4);
 }
 
-export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = false, onSources }: ExperimentLogsProps) {
+export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = false }: ExperimentLogsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [remoteLogsEnabled, setRemoteLogsEnabled] = useState(false);
   const [roots, setRoots] = useState<ExperimentRunRootView[]>([]);
-  const [sources, setSources] = useState<ExperimentLogSourceView[]>([]);
+  const { sources: known, onSources } = useKnownLogs(ws.id);
+  /** After a failed answer the last list stays, under the error. */
+  const kept = useRef(known);
+  if (known) kept.current = known;
+  const sources = useMemo(() => (kept.current ?? []).filter((s) => !onlyIdeaId || s.ideaId === onlyIdeaId), [known, onlyIdeaId]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Goes up with each answer, so that the shown log is read again. */
+  const [answers, setAnswers] = useState(0);
+  /** The latest question for the list, and for the shown log. An answer to an earlier one is out of date. */
+  const listing = useRef(0);
+  const showing = useRef(0);
 
   const [tailData, setTailData] = useState<ExperimentLogTailResponse | null>(null);
   const [metricsData, setMetricsData] = useState<ExperimentLogMetricsResponse | null>(null);
@@ -75,39 +82,41 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
   const [submitting, setSubmitting] = useState(false);
 
   const loadList = useCallback(async () => {
+    const mine = ++listing.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await listExperimentLogs(ws.id);
-      onSources?.(res.sources);
+      const res = await readLogs(ws.id);
+      if (mine !== listing.current) return;
       setRemoteLogsEnabled(res.remoteLogsEnabled);
       setRoots(res.roots);
-      const sources = onlyIdeaId ? res.sources.filter((s) => s.ideaId === onlyIdeaId) : res.sources;
-      setSources(sources);
       setRootId((prev) => {
         if (prev && res.roots.some((r) => r.rootId === prev && r.enabled)) return prev;
         return res.roots.find((r) => r.enabled)?.rootId ?? "";
       });
-      setSelectedId((prev) => {
-        if (prev && sources.some((s) => s.sourceId === prev)) return prev;
-        return sources[0]?.sourceId ?? null;
-      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mine === listing.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mine === listing.current) {
+        setLoading(false);
+        setAnswers((n) => n + 1);
+      }
     }
-  }, [ws.id, onlyIdeaId, onSources]);
+  }, [ws.id]);
 
   useEffect(() => {
     void loadList();
   }, [loadList]);
 
-  const selectedSource = sources.find((s) => s.sourceId === selectedId) ?? null;
+  const selectedSource = sources.find((s) => s.sourceId === selectedId) ?? sources[0] ?? null;
+  const shownId = selectedSource?.sourceId ?? null;
 
   const loadSelectedContent = useCallback(
     async (source: ExperimentLogSourceView | null, selectedRunId: string) => {
+      const mine = ++showing.current;
+      const current = () => mine === showing.current;
       if (!source) {
+        setReading(false);
         setTailData(null);
         setMetricsData(null);
         setReadError(null);
@@ -118,19 +127,22 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
       try {
         if (source.kind === "metrics_jsonl") {
           const out = await readExperimentMetrics(source.sourceId, selectedRunId ? { runId: selectedRunId } : {});
+          if (!current()) return;
           setMetricsData(out);
           setTailData(null);
         } else {
           const out = await tailExperimentLog(source.sourceId);
+          if (!current()) return;
           setTailData(out);
           setMetricsData(null);
         }
       } catch (err) {
+        if (!current()) return;
         setReadError(err instanceof Error ? err.message : String(err));
         setTailData(null);
         setMetricsData(null);
       } finally {
-        setReading(false);
+        if (current()) setReading(false);
       }
     },
     [],
@@ -138,11 +150,11 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
 
   useEffect(() => {
     setRunFilter("");
-  }, [selectedId]);
+  }, [shownId]);
 
   useEffect(() => {
-    void loadSelectedContent(selectedSource, runFilter);
-  }, [selectedSource, runFilter, loadSelectedContent]);
+    if (answers > 0) void loadSelectedContent(selectedSource, runFilter);
+  }, [shownId, answers, runFilter, loadSelectedContent]);
 
   const enabledRoots = roots.filter((r) => r.enabled);
   const chosenRoot = enabledRoots.find((r) => r.rootId === rootId) ?? enabledRoots[0] ?? null;
@@ -163,9 +175,10 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
       setRelPath("");
       setLabel("");
       setAdding(false);
-      await loadList();
+      onSources((now) => now && [...now.filter((s) => s.sourceId !== res.source.sourceId), res.source]);
       setSelectedId(res.source.sourceId);
       flash(`Registered experiment log: ${res.source.label}`);
+      await loadList();
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err), true);
     } finally {
@@ -176,6 +189,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
   const handleDelete = async (source: ExperimentLogSourceView) => {
     try {
       await deleteExperimentLog(source.sourceId);
+      onSources((now) => now && now.filter((s) => s.sourceId !== source.sourceId));
       flash(`Removed log registration: ${source.label}`);
       await loadList();
     } catch (err) {
@@ -276,7 +290,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = fal
         <div className="exp-logs-body">
           <ul className="exp-logs-list" aria-label="Registered experiment log sources">
             {sources.map((src) => {
-              const active = src.sourceId === selectedId;
+              const active = src.sourceId === shownId;
               const boundIdea = ideaName(src.ideaId);
               return (
                 <li key={src.sourceId} className={`exp-log-item ${active ? "is-selected" : ""}`}>
