@@ -44,9 +44,13 @@ When the user asks about a past decision, or why something was done, read the Pr
 
 ## Server-managed workers
 
-Read `whoami` before routing a worker request. For `workerRouting.mode=server`, match the responsible persistent agent using the checks below. Use only its current entry in `workerRouting.eligibleIdeas` (Idea ID, agent ID, Desktop thread or host ID and generation). Send the brief once to its `agent` using SKILL.md §4. That agent decides whether to do the work itself or request a worker. Main never submits a worker request. A queued message confirms delivery to the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs. Never resend it. If the state is not active or the owner is missing, leave the task unassigned and explain why. If no persistent agent covers the work, tell the user and offer to suggest a new one (see "Suggest a new persistent agent"). After they accept it on the map and connect a chat, send the brief. Never use another Project’s enrollment.
+Main never submits a worker request. The connected chat that has the brief decides whether to do the work itself or to request a worker, and the server checks that chat first.
 
-Name the responsible persistent agent to the user. Its verified connected chat can request workers automatically. If no eligible owner is available, report the gap to the user and leave the work unassigned. Project-wide deployment decisions stay with the user.
+`workerRouting` in `whoami` answers one question only: which connected chats can request a worker now. `eligibleIdeas` can be empty because workers were never turned on, Herdr is not installed or not running, or no chat is verified. None of this stops a brief. Send it as described under “Send the brief”.
+
+Read `workerRouting` only when the user asks for a worker, or when the work cannot be done in a chat. The persistent agent must then have its current entry in `eligibleIdeas` (idea ID, agent ID, thread and generation), with the state `active`. If it does not, tell the user why no worker can run now and ask whether the connected chat should do the work instead. Never use another Project’s enrollment.
+
+Project-wide deployment decisions stay with the user.
 
 ## Pull requests of this app's repository
 
@@ -93,6 +97,7 @@ Keep it short and complete, because the persistent agent has not seen this conve
 - what to report: the result, the evidence, and any decision needed from the user
 - the language the user is using, for findings and reports
 - a request for one report to Main when the work is finished or blocked
+- if you know that no worker can run now, say so, so that the chat plans to do the work itself
 
 Pass on only what the user decided. A brief grants no approval that the user did not give.
 
@@ -101,7 +106,7 @@ Pass on only what the user decided. A brief grants no approval that the user did
 List the open persistent agents of your Project once, with its `workstream` ID from `whoami`:
 
 ```sh
-curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg ws "<workstream ID>" '.agents as $a | .ideas[] | select(.workstreamId == $ws and (.status == "open" or .status == "active")) | .id as $i | [.id, .name, .description, (.latestFinding.text // ""), ([$a[] | select(.ideaId == $i and .app != null) | "\(.title): \(.task.text // "")"] | join("; "))] | @tsv'
+curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -r --arg ws "<workstream ID>" '.agents as $a | .ideas[] | select(.workstreamId == $ws and (.status == "open" or .status == "active")) | .id as $i | [.id, .name, .description, (.pending // ""), (.latestFinding.text // ""), ([$a[] | select(.ideaId == $i and .app != null) | "\(.title): \(.task.text // "")"] | join("; "))] | @tsv'
 ```
 
 Choose the owner yourself. The user should not need to know who does what. Work through these steps in order:
@@ -109,15 +114,45 @@ Choose the owner yourself. The user should not need to know who does what. Work 
 1. **The user named an owner.** Use that persistent agent, even if another one seems to fit better. If the request can mean different results, ask the question in step 2 before you send the brief, and keep the named owner. If it is already doing this work, treat the request as step 3. If it cannot take the work, or another agent is already producing this result, tell the user and ask before you send anything. Do not switch to another agent on your own.
 2. **The request can mean different results.** This is the case when the readings need different work and would give the user different answers. Ask one question about the result the user wants, in terms of the research and not of agents or chats. For example: "Should I have the rain data corrected, or have the earlier conclusion checked against it?" Then choose the owner from the answer. If the user wants both, give each result one owner. If one result depends on the other, send the second brief after the first report. Do not ask only because a detail is missing: one owner can find it out.
 3. **The work is already in progress.** Check the current tasks and the briefs you already sent. If a persistent agent is already producing this result, do not send the task to another one. Tell the user who has it. Send that agent a follow-up only if the user added something that changes the work.
-4. **One persistent agent clearly fits.** Send the brief. With `workerRouting.mode=server`, only those in `workerRouting.eligibleIdeas` count in this step and the next one.
+4. **One persistent agent clearly fits.** Send the brief. In this step and the next one, a persistent agent counts if it is open or active, has no waiting decision (`pending`) and has exactly one connected chat in this Project. Whether it can request workers does not matter.
 5. **Several persistent agents could produce the same result.** Choose one. Compare the scope in their names and descriptions, then their findings and other evidence on this question, then their current work. If they are still equal, read the recent user and agent turns of the likelier chat only, using the provider's conversation view or a transcript matched to the exact session ID. If you cannot read that chat, or it does not settle the choice, choose the agent whose description names this work most directly. That agent still checks its scope before it starts. Do not ask the user to choose between owners.
-6. **No owner can be established.** This is the case when no persistent agent covers the work, none that covers it is eligible, you cannot tell whether any covers it, or the live link of the chosen one conflicts. Two eligible agents that both cover the work belong to step 5. Leave the work unassigned, tell the user what is missing and ask.
+6. **No owner can be established.** This is the case when no persistent agent covers the work, the one that covers it has no connected chat or a waiting decision, you cannot tell whether any covers it, or the live link of the chosen one conflicts. Two agents that both cover the work belong to step 5. Leave the work unassigned, tell the user what is missing and ask. If only the chat is missing, ask the user to connect one to that agent on the map. If no persistent agent covers the work, offer to suggest a new one (see “Suggest a new persistent agent”). Send the brief after they accept it and connect a chat.
 
 A chat title, a recent timestamp or an inbox notice alone does not establish current scope. Match the chosen provider and chat ID to the live link of the persistent agent. The choice of owner covers nothing else: approvals, cost, external or irreversible steps, priorities and new persistent agents stay with the user. If the new work would delay something the user put first, ask about the priority.
 
 In your handoff line, identify the persistent agent and its exact chat, and give the reason in a few words. The user can name another owner at any time. If the first agent already has the brief, ask it once whether it has started. Send the work elsewhere only after it confirms that it has not started or has stopped.
 
 The persistent agent confirms that the work is in its scope before it starts. If one that you chose replies that it is not, choose again with the steps above and tell the user. If no other agent fits, or a second one declines, leave the work unassigned and ask. If a request already went elsewhere, check for acknowledgment or work already begun before agreeing on one owner. Silence is not a refusal.
+
+## Send the brief
+
+Send it once, with this command. It reads the current link immediately before the send, and sends nothing unless you are Main and the persistent agent has exactly one connected chat in your Project. Fill in the ID and the text only. Keep the line `BRIEF` alone after the text. In Antigravity, add `--noproxy localhost` to the three `curl` calls.
+
+```sh
+IDEA="<persistent agent ID>"
+WHO=$(curl -sS "$AM/api/act/whoami?agent=$(jq -rn --arg m "$ME" '$m|@uri')" -H "$AM_AUTH")
+TO=$(curl -sS "$AM/api/snapshot" -H "$AM_AUTH" | jq -er --argjson who "$WHO" --arg i "$IDEA" '
+  ([.workstreams[]? | select(.id == $who.workstream.id)][0]) as $w
+  | ([.ideas[]? | select(.id == $i)][0]) as $idea
+  | [.agents[]? | select(.ideaId == $i and .app != null)] as $chats
+  | if $who.isMain != true or $w.mainId != $who.agent.id then error("not sent: this chat is not Main")
+    elif $idea == null or $idea.workstreamId != $w.id then error("not sent: no such persistent agent in this Project")
+    elif $idea.pending != null or ($idea.status != "open" and $idea.status != "active") then error("not sent: it is closed or waits for a decision of the user")
+    elif ($chats | length) == 0 then error("not sent: it has no connected chat here")
+    elif ($chats | length) > 1 then error("not sent: it has more than one connected chat")
+    elif $chats[0].id == $w.mainId or $chats[0].stopped != null or ($w.threadIds | index($chats[0].id)) == null then error("not sent: the connected chat is not in this Project")
+    else $chats[0].id end') && echo "sending to $TO" >&2 &&
+jq -Rs --arg f "$ME" --arg to "$TO" --arg i "$IDEA" '{from:$f, to:$to, text:("For persistent agent " + $i + ": " + .)}' <<'BRIEF' |
+<the brief>
+BRIEF
+curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/json" -d @-
+```
+
+- **`queued` or `submitted`:** the brief is saved or delivered. Never send it again. `queued` confirms the inbox only. If the reply has a `noticeError` or an `unavailable` notice, tell the user that the brief may wait until that chat next runs.
+- **`not sent: …`:** nothing left this chat. Tell the user the reason and leave the work unassigned. Do not pick a chat by its title, an older ID or another Project.
+- **Another error, without the line `sending to …`:** nothing was sent. You can run the command once more.
+- **`sending to …`, but no answer after it:** the brief can be saved already. Do not run the command again. Tell the user that delivery is not confirmed.
+- **The link changed after the send:** the brief stays with the earlier chat, which must not start it (see `idea.md`). Send it to the new chat only after the earlier one confirms that it has not started or has stopped.
 
 ## When a report arrives
 
