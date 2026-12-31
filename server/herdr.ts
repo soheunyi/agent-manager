@@ -103,6 +103,33 @@ export class LineSplitter {
   }
 }
 
+type HerdrMessage = { id?: string; result?: unknown; error?: { code: string; message: string } };
+
+/** One line from the socket. Throws a HerdrError, never a SyntaxError or TypeError, for a line that is not a message. */
+function parseMessage(line: string, source: string): HerdrMessage {
+  let msg: HerdrMessage | undefined;
+  try {
+    msg = JSON.parse(line) as HerdrMessage;
+  } catch {
+    // Reported below. The line itself can hold terminal text, so it is not repeated.
+  }
+  if (typeof msg !== "object" || msg === null || Array.isArray(msg) || (msg.error && typeof msg.error.code !== "string")) {
+    throw invalidReply(source);
+  }
+  return msg;
+}
+
+/** The request may have been carried out, so nothing may repeat it because of this error. */
+function invalidReply(source: string): HerdrError {
+  return new HerdrError("invalid_reply", `herdr sent an answer to ${source} that cannot be read, so its outcome is unknown`);
+}
+
+/** A list from a result. A missing list is a failed read, not an empty one. */
+function listOf<T>(rows: T[] | undefined, method: string): T[] {
+  if (!Array.isArray(rows)) throw invalidReply(method);
+  return rows;
+}
+
 let nextId = 0;
 
 /** One request on a short-lived connection. */
@@ -129,10 +156,17 @@ export function herdrRequest<T>(
     sock.on("connect", () => sock.write(JSON.stringify({ id, method, params }) + "\n"));
     sock.on("data", (chunk: string) => {
       for (const line of splitter.push(chunk)) {
-        const msg = JSON.parse(line) as { id?: string; result?: T; error?: { code: string; message: string } };
-        if (msg.id !== id) continue;
-        if (msg.error) finish(() => reject(new HerdrError(msg.error!.code, msg.error!.message)));
-        else finish(() => resolve(msg.result as T));
+        // An exception in this handler would end the whole server.
+        try {
+          const msg = parseMessage(line, method);
+          if (msg.id !== id) continue;
+          if (msg.error) throw new HerdrError(msg.error.code, msg.error.message);
+          if (msg.result === undefined) throw invalidReply(method);
+          finish(() => resolve(msg.result as T));
+        } catch (err) {
+          finish(() => reject(err));
+        }
+        return;
       }
     });
     sock.on("error", (err) => finish(() => reject(err)));
@@ -146,7 +180,7 @@ function launchIdentity(row: HerdrAgent, socketPath: string) {
 
 export async function listAgents(socketPath = DEFAULT_SOCKET): Promise<HerdrAgent[]> {
   const result = await herdrRequest<{ agents: HerdrAgent[] }>("agent.list", {}, socketPath);
-  return Promise.all(result.agents.map(row=>launchIdentity(row,socketPath)));
+  return Promise.all(listOf(result.agents, "agent.list").map(row=>launchIdentity(row,socketPath)));
 }
 
 /**
@@ -181,14 +215,14 @@ export async function promptAgent(paneId: string, text: string, socketPath = DEF
 /** Pane IDs that exist now. */
 export async function listPaneIds(socketPath = DEFAULT_SOCKET): Promise<Set<string>> {
   const result = await herdrRequest<{ panes: { pane_id: string }[] }>("pane.list", {}, socketPath);
-  return new Set(result.panes.map((p) => p.pane_id));
+  return new Set(listOf(result.panes, "pane.list").map((p) => p.pane_id));
 }
 
 /** Full pane info list, optionally scoped to one workspace (herdr pane.list). */
 export async function listPanes(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrPane[]> {
   const params = workspaceId ? { workspace_id: workspaceId } : {};
   const result = await herdrRequest<{ panes: HerdrPane[] }>("pane.list", params, socketPath);
-  return result.panes;
+  return listOf(result.panes, "pane.list");
 }
 
 /** Fetches one pane by ID (herdr pane.get). Returns null when not found. */
@@ -240,7 +274,7 @@ export async function sendPaneKeys(paneId: string, keys: string[], socketPath = 
 export async function listTabs(workspaceId: string | null = null, socketPath = DEFAULT_SOCKET): Promise<HerdrTab[]> {
   const params = workspaceId ? { workspace_id: workspaceId } : {};
   const result = await herdrRequest<{ tabs: HerdrTab[] }>("tab.list", params, socketPath);
-  return result.tabs;
+  return listOf(result.tabs, "tab.list");
 }
 
 /** Creates a tab in a workspace without stealing focus by default (herdr tab.create). `env` is set for its first pane's shell. */
@@ -322,7 +356,7 @@ export async function createWorkspacePane(
 
 export async function listWorkspaces(socketPath = DEFAULT_SOCKET): Promise<{ workspace_id: string; label?: string | null }[]> {
   const result = await herdrRequest<{ workspaces: { workspace_id: string; label?: string | null }[] }>("workspace.list", {}, socketPath);
-  return result.workspaces;
+  return listOf(result.workspaces, "workspace.list");
 }
 
 /** Splits a specific target pane (preserving focus when focus=false) and returns the new pane (herdr pane.split). */
@@ -811,7 +845,15 @@ export class HerdrWatcher extends EventEmitter {
     });
     sock.on("data", (chunk: string) => {
       for (const line of splitter.push(chunk)) {
-        const msg = JSON.parse(line) as { id?: string; result?: { type?: string }; error?: { message: string } };
+        let msg: HerdrMessage;
+        try {
+          msg = parseMessage(line, "events.subscribe");
+        } catch (err) {
+          // Events can be lost now. Drop the connection, and "close" subscribes again with the usual delay.
+          this.emit("error", err);
+          sock.destroy();
+          return;
+        }
         if (msg.id === "am-watch") {
           if (msg.error) this.emit("error", new Error(msg.error.message));
           else this.retryMs = 500;
