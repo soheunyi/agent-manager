@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
-  copyFileSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -19,7 +18,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -431,9 +430,15 @@ with r.ledger():
 `;
 
 function initializeLedgerAtomically(ledgerPath: string, toolsDir: string): void {
-  const stageHome = mkdtempSync(join(tmpdir(), "am-ledger-init-"));
   const reviewsDir = dirname(ledgerPath);
-  let stagedTarget = "";
+  try {
+    mkdirSync(reviewsDir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  assertSafeDirIfPresent(reviewsDir, "PR review ledger");
+  const stageHome = mkdtempSync(join(reviewsDir, ".init-"));
+  let cleaned = false;
   try {
     mkdirSync(join(stageHome, ".config"), { mode: 0o700 });
     mkdirSync(join(stageHome, ".config", "agent-manager"), { mode: 0o700 });
@@ -449,36 +454,23 @@ function initializeLedgerAtomically(ledgerPath: string, toolsDir: string): void 
     }
     const builtPath = prReviewLedgerPath(stageHome);
     assertValidLedgerSchema(builtPath);
-    try {
-      mkdirSync(reviewsDir, { mode: 0o700 });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
-    assertSafeDirIfPresent(reviewsDir, "PR review ledger");
-    stagedTarget = join(reviewsDir, `.ledger-init-${randomUUID()}.tmp`);
-    copyFileSync(builtPath, stagedTarget);
-    chmodSync(stagedTarget, 0o600);
-    const fd = openSync(stagedTarget, "r");
+    chmodSync(builtPath, 0o600);
+    const fd = openSync(builtPath, "r");
     try {
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    // Atomic fail-on-EEXIST publish so a concurrent helper creating the ledger is never overwritten.
-    linkSync(stagedTarget, ledgerPath);
-    unlinkSync(stagedTarget);
-    stagedTarget = "";
+    // Atomic fail-on-EEXIST publish on the same filesystem so a concurrent ledger is never overwritten.
+    linkSync(builtPath, ledgerPath);
+    rmSync(stageHome, { recursive: true, force: true });
+    cleaned = true;
     flushDir(reviewsDir);
     assertValidLedgerSchema(ledgerPath);
   } finally {
-    if (stagedTarget) {
-      try {
-        unlinkSync(stagedTarget);
-      } catch {
-        // Best effort cleanup of unpublished temp file.
-      }
+    if (!cleaned) {
+      rmSync(stageHome, { recursive: true, force: true });
     }
-    rmSync(stageHome, { recursive: true, force: true });
   }
 }
 
