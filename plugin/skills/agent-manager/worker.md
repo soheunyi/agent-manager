@@ -2,7 +2,7 @@
 
 Use `SKILL.md` §1 first. Leave the Agents map to the persistent agent that owns the work. Work only on your assigned brief.
 
-When implementing changes in the Project Atlas repository (earlier Agent Manager), follow “Choosing tests during implementation” in its `AGENT_README.md`.
+When implementing changes in the Project Atlas repository (earlier Agent Manager), follow “Choosing tests during implementation” in its `AGENT_README.md`. If the brief is a PR review, follow step 2 of “Change this repository through a pull request” there: read the whole difference at the given SHA, and change no file, branch or PR.
 
 1. Report the task once per brief using §3. When finished with no next brief, clear it with `""`.
 2. If an approval blocks you, stop and wait. The server alerts the user. Only the user can answer.

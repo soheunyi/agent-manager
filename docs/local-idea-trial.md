@@ -46,7 +46,7 @@ After an interrupted transition, inspect the committed mode again. Use the same 
 
 Link the Claude Desktop Code chat to its Idea in the dashboard. A CLI session alone does not establish a link. On macOS the server first checks the loopback socket owner, its Claude Desktop process ancestry and the live CLI registration. The Claude process must name the same chat, either by session on its command line or, when Desktop starts it with `--args-from-env`, by exactly one host session ID in its launch environment. In the second case its start time must also match the registration. A missing or ambiguous process match fails closed. The server checks the Desktop session mapping and the matching completed Bash invocation and result. Archived chats and ambiguous hosts are ineligible. A missing verification receipt is not permission to repeat a dispatch.
 
-Claude supports review planning, dispatch, worker status, queued cancellation and the map operations below. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
+Claude supports dispatch, worker status, queued cancellation and the map operations below. Use the native installed helper, for example `python3 -I -B ~/.claude/skills/agent-manager/idea_request.py --claude '{"op":"status","key":"sample1"}'`. The same literal command with `~/.agents/` in place of `~/.claude/` also works when installed. Replies use the existing inbox. The caller reads its inbox after running the helper. Worker results use the existing Desktop notice path. Keep the ordinary command and delivery paths for Codex.
 
 ## Antigravity Desktop as the requesting Idea
 
@@ -54,7 +54,7 @@ Run `npm run skill:install` after updating the server and plugin together. This 
 
 The server derives `agy:<conversation UUID>` from a verified linked Desktop conversation. Do not submit a roster for a new chat in an active workstream.
 
-The installed helper uses `--agy UUID` before the single JSON argument. The authenticated loopback endpoint issues a short-lived challenge. Only the matching Desktop hook can confirm it, with the same conversation, exact command, result and native transcript. The command must be the only tool in its step. The chat can plan reviews, dispatch workers, inspect worker status, cancel queued work and use the map operations below. The original inbox receives replies and results, with a notice on the next model invocation. This is queue delivery, not a guarantee the user saw it. If a request is unconfirmed, inspect its original key.
+The installed helper uses `--agy UUID` before the single JSON argument. The authenticated loopback endpoint issues a short-lived challenge. Only the matching Desktop hook can confirm it, with the same conversation, exact command, result and native transcript. The command must be the only tool in its step. The chat can dispatch workers, inspect worker status, cancel queued work and use the map operations below. The original inbox receives replies and results, with a notice on the next model invocation. This is queue delivery, not a guarantee the user saw it. If a request is unconfirmed, inspect its original key.
 
 ## Map operations for verified Desktop Ideas
 
@@ -76,44 +76,14 @@ A continuation waits for a normal slot. The server checks the original machine, 
 
 Before disabling the option, finish or cancel queued Codex work. Restart without the setting only after verifying other work is safe. Results from already assigned jobs can still be collected using the recorded account and session. Explicitly queued Codex jobs remain held until cancellation or re-enabling. An uncertain start requires reconciliation.
 
-## Review requests in the Agent Manager workstream
+## Retired PR automation
 
-Use the same helper in the owning Idea with a unique key, numeric `pr`, full 40-character lowercase `head`, and one of these operations.
+The server used to review ready PRs of this repository, test them, ask for `approve #N CODE` and merge them. Changes now follow [one procedure on GitHub](../AGENT_README.md#change-this-repository-through-a-pull-request). Do not send `review-plan`, `dispute`, `merge-request` or `deployment-request`, and do not answer an old approval code. This section is only for recovery and for a return to the automation.
 
-- `review-plan` sets independent review depth and requested tier on the draft. See [policy and migration](server-dispatch.md).
-- `dispute` requests one more independent reviewer on the reviewed head. Repeat the same command to check for the saved opinion or retry a capacity deferral. A clean second verdict sends the disagreement to Main. It never overrides the first verdict or releases a hold.
-- `merge-request` checks a ready PR or schedules another integration check after a failure. It does not approve a PR or wake Main. `deployment-request` remains a separate project-level decision after merge.
+**Merges that did not finish.** The server recorded its intent before each merge. A row with the state `sending` or `unknown` in `server_merges` of the review ledger means that the result is not known. Do not repeat that merge. Such a row blocks drain and writer transfer. Compare it with GitHub, reading only: did the exact head land on `main`, and do the parents and tree of the merge commit match the tested merge? While the automation is on, each merge pass makes this comparison and records a merge that it can prove. A pass needs at least one open PR. Otherwise the row stays, and the user decides what happens next. Settle these rows before you turn the automation off.
+
+**Records.** The review ledger keeps all reviews, approvals, pauses and holds. Turning the automation off deletes nothing. Do not edit the ledger by hand. An old verdict or approval does not count in the new procedure.
 
 **Project rename.** The project that reviews pull requests can be named `Agent Manager` or `Project Atlas` (`server/reviewProject.ts`, `WORKSTREAMS` in `pr_review.py`). The pinned workstream id decides which project it is, and a rename changes no stored record. Restart the server with this code, then rename the project on its page. A project with active workers accepts only these two names, and only when no other project has one of them. If another project gets one of the two names later, reviews stop until you rename or remove it.
 
-## Automatic merges
-
-The active Agent Manager review writer processes same-repository ready PRs against main with a recorded agent opener, an enrolled originating Idea and a routed clean independent review. A draft stays out of the queue. For a review without merge, keep it in draft and use the existing explicit review procedure. Manual and root-origin exceptions remain outside this queue. Do not run a competing merge agent. The server never deploys the result automatically.
-
-A clean PR merges without a question. The server asks only when a PR can change or delete stored data, changes the review or approval rules, or has code that GitHub does not show in full (`plugin/skills/agent-manager/pr_approval.py`). It then sends the owning Idea a `pr-merge` message with the PR, full head, reason and random code. Reply in that chat, or in the current Main chat of the same workstream, with exactly one line.
-
-To approve:
-
-```text
-approve #NUMBER CODE
-```
-
-To decline:
-
-```text
-decline #NUMBER CODE
-```
-
-The older Korean words `승인` and `거절` are still accepted. A user message typed in one of these two Codex, Claude or Antigravity Desktop conversations is required. A forwarded message, tool output, server receipt or an approval written by an agent cannot substitute. Agent Manager does not type an answer line into a Codex chat, because Codex would log it as the user's own text. The local app and native records are trusted. A new chat generation or observed head change requires a fresh decision. Rechecks of the same protected head reuse its decision.
-
-- **Conflicting answers:** within one chat, the last answer counts. Between the two chats, a decline wins in either order. The server reads both chats again just before it sends the merge, so a decline typed during the integration check still stops it. A recorded decline is final for that head.
-- **Which Main counts:** the server takes the current Main from its registry and checks it before and after it reads the answer. A missing or unverified Main never blocks an answer in the Idea chat.
-- **Earlier codes:** `registry.db` stores a random ID for the current link to Main (`main_bindings`). Database triggers replace it whenever that link changes, also while the server is off. Each code records the ID it was issued for, and Main can answer only while the ID is the same. A restart therefore keeps the code valid.
-- **New codes:** when another verified Main leads, or the code comes from before this rule, the server first reads both chats. Without an answer it issues one new code, sends it to both chats and retires the old one. A decline typed in the previous Main but not yet read no longer counts, so repeat it with the new code. While no Main is verified, the old code stays valid in the Idea chat.
-- **After a decline:** the server does not ask again for the same commit, also after a change of owner or Main, or after the PR was a draft.
-
 **Repository rename.** The review tools address this repository by GitHub's permanent number (`REPO_ID` in `pr_review.py`), not by its name. They keep working after a rename, also when the old name does not answer or belongs to another repository. For git and `gh pr create`, which need a name, they first ask GitHub for the current name of that number. A fork or a copy has another number and is refused. The review ledger keeps `soheunyi/agent-manager` as its key, so existing reviews, approvals, pauses and holds stay valid. The tools do not change your checkout: after a rename, set its `origin` to the new address. Old links in earlier notes and comments open only while GitHub redirects the old name.
-
-The private runner serializes integrations outside the review ledger lock. It fetches the GitHub test merge, matches both parents and runs typecheck, build, Vitest, standalone Python suites and an authenticated startup check with a temporary home. The runner requires macOS, sandbox-exec, a matching dependency installation and read access to the repository over SSH. Main remains idle. Failed checks go back to the Idea. When a dependency update needs separate integration, keep the PR on hold until the runner has the corresponding approved dependencies.
-
-Before writing, the server rechecks the local writer, ownership, current head and base, publication, pause and round holds, review depth and public comment digest. It records the write intent before calling GitHub with the exact head. GitHub pins the head but cannot atomically pin the base in that request. Check the returned parents and tree against the tested merge. If another writer races, the reply is lost or the process exits during a write, do not blindly retry. Outstanding `sending` and `unknown` writes block drain, writer transfer for the affected PR. Each later merge pass checks them against GitHub, reading only. It records the merge when GitHub shows the exact head merged into main and the result was tested, either as recorded or as part of the base of a later server merge. Otherwise the row stays outstanding. A pass needs at least one open PR. For a row that stays, inspect `server_merges` in the review ledger and the remote merge commit. Reconcile project-level exceptions before further action. A currently held PR stays held until the existing authorized release.
