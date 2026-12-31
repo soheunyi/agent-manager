@@ -11,6 +11,8 @@ export interface LocalAuthority {
   resume?(owner: OwnerFence, prior: string, cwd: string): Promise<WorkerLaunch>;
   // Derived from the current authenticated binding, including mode and mount state.
   permits(owner: OwnerFence): boolean;
+  // Cancelling queued durable records needs an active owner pin, not live Herdr.
+  permitsCancel?(owner: OwnerFence): boolean;
   // Check fresh readiness and live identity against registry before input.
   // Codex requires a verified account for this exact agent and session.
   verify(owner: OwnerFence, agent: string, session: string, pane: string, phase: "before-assignment" | "before-prompt", resume?: { prior: string; attempt: string }): Promise<Placement | null>;
@@ -118,14 +120,15 @@ export class LocalAdmission {
   }
 
   cancel(owner: OwnerFence, attemptId: string) {
-    this.authorize(owner);
+    const permitsCancel = this.authority.permitsCancel ?? this.authority.permits;
+    if (!permitsCancel(owner)) denied("local ownership or mode changed");
     const attempt = this.store.getAttempt(attemptId);
     // A confirmed replacement may explicitly cancel inherited queued work
     // in its own Idea. It never automatically executes the prior instruction.
     if (!attempt || attempt.state !== "queued") denied("only queued attempts can be cancelled");
     const source = this.unpack(this.store.getTask(attempt.taskId)!).owner;
     if (source.workstream !== owner.workstream || source.scope !== owner.scope ||
-        (!this.owned(owner, attempt) && (owner.generation <= source.generation || this.authority.permits(source))))
+        (!this.owned(owner, attempt) && (owner.generation <= source.generation || permitsCancel(source))))
       denied("only queued attempts can be cancelled");
     const result = this.store.abandonAttempt({ attemptId, reason: "cancelled while queued" });
     if (result.kind !== "abandoned") denied("assignment changed");

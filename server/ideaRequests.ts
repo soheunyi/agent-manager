@@ -18,6 +18,9 @@ type Operation = ReviewCommand | { op: "map"; key: string } | { op: "dispatch"; 
   { op: "answer"; key: string; fingerprint: string; choice: number } |
   { op: "status"; key: string } | { op: "cancel"; key: string };
 
+export type WorkerOpAvailability = "ready" | "herdr-disconnected" | "unavailable";
+type WorkerOp = "dispatch" | "answer" | "status" | "cancel";
+
 export interface RequestHost {
   lookup(thread: string): IdeaBinding | null;
   store: ExecutionStore;
@@ -30,12 +33,23 @@ export interface RequestHost {
     submit(owner: DeliveryTarget, key: string, input: Job, mode: Completion): Attempt;
     cancel(owner: DeliveryTarget, attemptId: string): Attempt;
   };
+  /** Separates non-worker map/ledger ops from live-Herdr worker execution. */
+  workersAvailable?(ws: string, op: WorkerOp): WorkerOpAvailability;
   // Signal only. The workstream scheduler drains durable records.
   schedule(ws: string): void;
   // Only the native owner receives the reply. Never return it to the HTTP caller.
   reply(intent: VerifiedIntent, output: object, current: () => boolean): Promise<boolean>;
   issue(reason: "unconfirmed-proof" | "unconfirmed-reply" | "scheduler-error"): void;
 }
+
+export type MapOnlyRequestHost = Omit<RequestHost, "store" | "local"> & {
+  store?: undefined;
+  local?: undefined;
+  map: ReturnType<typeof ideaMapRequests>;
+  workersAvailable(ws: string, op: WorkerOp): "unavailable";
+};
+
+type AnyRequestHost = RequestHost | MapOnlyRequestHost;
 
 function requireInput(ok: unknown): asserts ok {
   if (!ok) throw new TypeError("Invalid Idea request");
@@ -94,13 +108,19 @@ const allowedFor = (r: Operation, raw: string, b: IdeaBinding) =>
 const scopedKey = (idea: string, key: string) =>
   "idea-" + createHash("sha256").update(JSON.stringify([idea, key])).digest("hex");
 
-function current(host: RequestHost, b: IdeaBinding) {
+function current(host: AnyRequestHost, b: IdeaBinding) {
   const live = host.lookup(b.threadId);
   return !!live && live.agent === b.agent && live.workstream === b.workstream && live.generation === b.generation &&
     live.idea === b.idea && live.threadId === b.threadId;
 }
 
-async function execute(host: RequestHost, intent: VerifiedIntent) {
+const HERDR_DISCONNECTED_ERROR = "Herdr is disconnected; worker dispatch is unavailable until Herdr reconnects.";
+
+function workerOpAvailability(host: AnyRequestHost, ws: string, op: WorkerOp): WorkerOpAvailability {
+  return host.workersAvailable ? host.workersAvailable(ws, op) : "ready";
+}
+
+async function execute(host: AnyRequestHost, intent: VerifiedIntent) {
   const { binding: b, raw } = intent;
   const r = parse(raw, b.idea);
   requireInput(allowedFor(r, raw, b));
@@ -116,24 +136,31 @@ async function execute(host: RequestHost, intent: VerifiedIntent) {
     requireInput(host.map);
     return host.map.record(intent);
   }
+  const availability = workerOpAvailability(host, b.workstream, r.op);
+  if (availability === "herdr-disconnected") {
+    return { op: r.op, key: r.key, error: HERDR_DISCONNECTED_ERROR };
+  }
+  requireInput(availability === "ready" && host.store && host.local);
+  const store = host.store;
+  const local = host.local;
   let attempt: Attempt;
   if (r.op === "dispatch") {
     if (r.job.followUp) {
-      const previous = host.store.getAttempt(r.job.followUp);
+      const previous = store.getAttempt(r.job.followUp);
       requireInput(previous?.worker?.assignment && typeof previous.result?.result === "string");
-      const task = host.store.getTask(previous.taskId);
+      const task = store.getTask(previous.taskId);
       requireInput(task && task.workstream === owner.workstream && task.scope === scope &&
         task.payload && typeof task.payload === "object" && !Array.isArray(task.payload) &&
         task.payload.protocol === LOCAL_PROTOCOL && task.payload.agent === owner.agent &&
         task.payload.generation === owner.generation);
     }
-    attempt = host.local.submit(owner, key, r.job, r.mode);
+    attempt = local.submit(owner, key, r.job, r.mode);
   } else {
-    const task = host.store.getTaskByKey(b.workstream, key);
+    const task = store.getTaskByKey(b.workstream, key);
     if (!task && r.op === "status") return { op: r.op, key: r.key, state: "not-found" };
     requireInput(task && task.scope === scope && task.payload && typeof task.payload === "object" &&
       !Array.isArray(task.payload) && task.payload.protocol === LOCAL_PROTOCOL);
-    const attempts = host.store.listAttempts(task.taskId);
+    const attempts = store.listAttempts(task.taskId);
     if (r.op === "status" && attempts.length === 0)
       return { op: r.op, key: r.key, state: "not-queued" };
     const existing = attempts[0];
@@ -162,7 +189,7 @@ async function execute(host: RequestHost, intent: VerifiedIntent) {
           result: null, reason: existing.reason, decisionState: route.state };
     }
     requireInput(r.op !== "answer");
-    attempt = r.op === "cancel" ? host.local.cancel(owner, existing.attemptId) : existing;
+    attempt = r.op === "cancel" ? local.cancel(owner, existing.attemptId) : existing;
   }
   if (r.op !== "status") {
     try { host.schedule(b.workstream); } catch { host.issue("scheduler-error"); }
@@ -180,9 +207,9 @@ export class IdeaRequests {
     return !!accept && await agyPeer(socket) && this.hooks.get(thread)===accept && accept(input);
   }
   private readonly pending = new Set<string>();
-  private readonly host: RequestHost;
+  private readonly host: AnyRequestHost;
   private readonly read?: ProofRead;
-  constructor(host: RequestHost, read?: ProofRead) { this.host = host; this.read = read; }
+  constructor(host: AnyRequestHost, read?: ProofRead) { this.host = host; this.read = read; }
 
   // Only a trusted loopback HTTP server passes its configured token. A valid
   // header can start verification. It can neither start a job nor read a result.
@@ -201,6 +228,16 @@ export class IdeaRequests {
       if ("pr" in command) requireInput(this.host.review);
       if (claudeHost(thread) || agyId(thread)) {
         requireInput(["dispatch", "status", "cancel", "review-plan", "map"].includes(command.op));
+      }
+      if (command.op === "dispatch" || command.op === "answer" || command.op === "status" || command.op === "cancel") {
+        const availability = workerOpAvailability(this.host, b.workstream, command.op);
+        if (availability !== "ready") {
+          this.pending.delete(thread);
+          return {
+            status: 409,
+            error: availability === "herdr-disconnected" ? HERDR_DISCONNECTED_ERROR : "direct workers unavailable",
+          } as const;
+        }
       }
       if (command.op === "dispatch" && command.job.kind === "codex" && this.host.codex &&
           (this.host.codex === "off" || (this.host.codex === "fresh" && command.job.followUp))) {
