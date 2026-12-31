@@ -1,8 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Registry } from "../server/registry.ts";
 import type { AgentView, WorkstreamView } from "../shared/types.ts";
-import * as api from "../web/src/api.ts";
-import { openTranscriptMatch } from "../web/src/transcriptMatch.ts";
 
 const workstreams = ["local", "remote"].map(id => ({
   id, name: id, mainId: id, threadIds: [],
@@ -17,7 +15,6 @@ beforeEach(() => {
   registry = new Registry(":memory:");
 });
 afterEach(() => {
-  vi.restoreAllMocks();
   registry.close();
 });
 
@@ -64,82 +61,20 @@ describe("retained transcript result selection", () => {
   });
 });
 
-describe("open the selected turn", () => {
-  function prepare() {
-    const store = registry.transcripts;
-    const rows = Array.from({ length: 90 }, (_, i) => i === 7 || i === 17 ? "baseline" : "context " + i);
-    seed("local", rows.slice(0, 9));
-    seed("remote", Array(50).fill("unrelated"));
-    seed("local", rows.slice(9), 9);
-    const hits = store.searchMessages("baseline", agents, scope).hits;
-    const history = vi.spyOn(api, "readTranscriptHistory").mockImplementation(async (id, opts) =>
-      store.getHistory(id, opts));
-    const search = vi.spyOn(api, "searchTranscripts").mockImplementation(async (query, opts) =>
-      store.searchMessages(query, agents, { workstreams, ...opts }));
-    const open = (i: number, cancelled = () => false) => openTranscriptMatch(
-      { query: "baseline", hit: hits[i]!, workstreamId: "local", scope: "ideas" }, cancelled,
-    );
-    return { rows, hits, store, search, history, open };
+it("gives each hit a window of real neighbors, and leaves read state alone", () => {
+  const store = registry.transcripts;
+  const rows = Array.from({ length: 90 }, (_, i) => i === 7 || i === 17 ? "baseline" : "context " + i);
+  seed("local", rows.slice(0, 9));
+  seed("remote", Array(50).fill("unrelated"));
+  seed("local", rows.slice(9), 9);
+  const before = store.getCursor("codex:local");
+  const { hits } = store.searchMessages("baseline", agents, scope);
+  for (const [i, start] of [[0, 12], [1, 2]] as const) {
+    const page = store.getHistory("codex:local", { beforeSeq: hits[i]!.contextEndSeq! + 1, limit: 11 });
+    expect(page.messages.map(m => m.body)).toEqual(rows.slice(start, start + 11));
+    expect(page.messages[5]?.messageUid).toBe(hits[i]!.messageUid);
   }
-
-  it("opens each of two old hits with five real neighbors on each side and leaves read state alone", async () => {
-    const { store, open, rows, hits } = prepare();
-    const before = store.getCursor("codex:local");
-    expect(store.getHistory("codex:local", { limit: 60 }).messages.some(m => m.body === "baseline")).toBe(false);
-    for (const [i, start] of [[0, 12], [1, 2]] as const) {
-      const result = await open(i);
-      expect(result?.seq).toBe(hits[i]!.seq);
-      expect(result?.history.messages.map(m => m.body)).toEqual(rows.slice(start, start + 11));
-    }
-    expect(store.getCursor("codex:local")).toEqual(before);
-  });
-
-  it("keeps an already selected hit reachable after more than a page of new matches", async () => {
-    const { open, hits } = prepare();
-    seed("local", Array(105).fill("baseline"), 90);
-    const result = await open(0);
-    expect(result?.seq).toBe(hits[0]!.seq);
-    expect(result?.history.messages[5]?.messageUid).toBe(hits[0]!.messageUid);
-  });
-
-  it("follows the original source UID when the cache is renumbered", async () => {
-    const { store, open, rows, hits } = prepare();
-    store.rebuildIndex();
-    seed("local", rows);
-    const result = await open(1);
-    expect(result?.seq).not.toBe(hits[1]!.seq);
-    expect(result?.history.messages[5]?.messageUid).toBe(hits[1]!.messageUid);
-  });
-
-  it("refreshes a stale window after a rebuild even if the anchor sequence was reused", async () => {
-    const { hits } = prepare();
-    // A fresh cache can give the anchor its old sequence with a different set of interleaved turns.
-    const stale = { ...hits[1]!, contextEndSeq: hits[1]!.seq + 80 };
-    const result = await openTranscriptMatch(
-      { query: "baseline", hit: stale, workstreamId: "local", scope: "ideas" }, () => false,
-    );
-    expect(result?.history.messages[5]?.messageUid).toBe(stale.messageUid);
-  });
-
-  it("does not load context for a cancelled, re-assigned or expired hit", async () => {
-    const { store, search, history, open } = prepare();
-    expect(await open(0, () => true)).toBeNull();
-    search.mockImplementationOnce(async (q, opts) => store.searchMessages(q, agents, { ...opts, workstreams: [] }));
-    expect(await open(0)).toBeNull();
-    store.rebuildIndex();
-    expect(await open(0)).toBeNull();
-    expect(history).not.toHaveBeenCalled();
-  });
-
-  it("hides the entire window if the target changed between search and history", async () => {
-    const { store, history, open } = prepare();
-    history.mockImplementationOnce(async (id, opts) => {
-      const page = store.getHistory(id, opts);
-      page.messages[5]!.messageUid = "different-source";
-      return page;
-    });
-    expect(await open(1)).toBeNull();
-  });
+  expect(store.getCursor("codex:local")).toEqual(before);
 });
 
 it.each(["NFC", "NFD"])("shows the actual separated Korean terms in a long %s substring match", (form) => {

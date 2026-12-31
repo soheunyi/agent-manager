@@ -1,4 +1,4 @@
-// Runtime regression tests for the Search & Triage page's "All sessions" lazy-fetch effects:
+// Runtime regression tests for the lazy-fetch effects of the list "Transcripts only" on All sessions:
 // pending timer cancellation on scope exit and unmount, immediate refetch on return,
 // and in-flight response/error suppression after scope exit, unmount, or superseding fetches.
 
@@ -206,9 +206,8 @@ vi.mock("react", async () => {
   };
 });
 
-import type { SearchTriageProps } from "../web/src/useSearchTriage.ts";
-import { clock } from "../web/src/overview/model.ts";
-import { collectText, find, finished, markOf, SearchPageProbe, sessionRow, setAllSessions } from "./searchPageProbe.ts";
+import { since } from "../web/src/overview/model.ts";
+import { collectText, finished, markOf, SessionsPageProbe, sessionRow, setAllSessions, unread, type SessionsProbeProps } from "./sessionsPageProbe.ts";
 
 const NOW = 1_800_000_000_000;
 
@@ -300,7 +299,7 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-describe("Search & Triage runtime effects", () => {
+describe("Transcripts only, runtime effects", () => {
   const originalFetch = globalThis.fetch;
   let pendingTriageCalls: Array<Deferred<Response>>;
   let fetchUrls: string[];
@@ -329,7 +328,7 @@ describe("Search & Triage runtime effects", () => {
     setRuntimeFixtureForTest(null);
   });
 
-  function makeProps(triage: AttentionTriageSnapshot, flash: (msg: string, bad?: boolean) => void): SearchTriageProps {
+  function makeProps(triage: AttentionTriageSnapshot, flash: (msg: string, bad?: boolean) => void): SessionsProbeProps {
     return {
       workstreams: WORKSTREAMS,
       ideas: [],
@@ -343,10 +342,10 @@ describe("Search & Triage runtime effects", () => {
   it("cancels a pending throttled refetch timer when leaving All sessions", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1");
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     expect(fetchUrls).toEqual([]);
-    expect(collectText(mounted.tree)).toContain("Main and agents (1)");
+    expect(collectText(mounted.tree)).toContain("Now (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Enter "All sessions": immediate fetch (delay 0).
@@ -356,7 +355,7 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
 
-    expect(collectText(mounted.tree)).toContain("All transcripts (2)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (1)");
     expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
 
     // Revision changes within TRIAGE_REFETCH_MIN_MS: arms a throttled refetch timer.
@@ -368,7 +367,7 @@ describe("Search & Triage runtime effects", () => {
     // Leave "All sessions" before the throttled timer expires.
     vi.advanceTimersByTime(500);
     setAllSessions(mounted.tree, false);
-    expect(collectText(mounted.tree)).toContain("Main and agents (1)");
+    expect(collectText(mounted.tree)).toContain("Now (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Advance well past the throttle window: stale timer must NOT fire.
@@ -377,7 +376,7 @@ describe("Search & Triage runtime effects", () => {
 
     expect(fetchUrls).toEqual(["/api/triage"]);
     expect(flash).not.toHaveBeenCalled();
-    expect(collectText(mounted.tree)).toContain("Main and agents (1)");
+    expect(collectText(mounted.tree)).toContain("Now (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-r2");
 
     mounted.unmount();
@@ -386,7 +385,7 @@ describe("Search & Triage runtime effects", () => {
   it("allows an immediate refetch on All sessions -> Ideas -> All sessions return", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1");
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Initial enter -> fetch #1 completes.
     setAllSessions(mounted.tree, true);
@@ -413,7 +412,7 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[1]!.resolve(jsonResponse(fullR2));
     await flushMicrotasks();
 
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:orphan-r2");
     expect(flash).not.toHaveBeenCalled();
 
@@ -423,7 +422,7 @@ describe("Search & Triage runtime effects", () => {
   it("ignores late responses and late errors from in-flight requests after leaving All sessions", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1");
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Start in-flight fetch #1, then leave "All sessions" before it settles.
     setAllSessions(mounted.tree, true);
@@ -434,7 +433,7 @@ describe("Search & Triage runtime effects", () => {
     // Late resolution must not apply full triage rows.
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("Main and agents (1)");
+    expect(collectText(mounted.tree)).toContain("Now (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:orphan-clear");
 
     // Start in-flight fetch #2, leave "All sessions", then reject late: flash must NOT be called.
@@ -473,7 +472,7 @@ describe("Search & Triage runtime effects", () => {
     const fullR1 = makeFullTriage("r1");
 
     // Case 1: unmount while an in-flight readTriage() later rejects.
-    const m1 = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const m1 = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
     setAllSessions(m1.tree, true);
     vi.advanceTimersByTime(0);
     expect(fetchUrls).toHaveLength(1);
@@ -485,7 +484,7 @@ describe("Search & Triage runtime effects", () => {
     expect(m1.postUnmountUpdates).toBe(0);
 
     // Case 2: unmount while an in-flight readTriage() later resolves.
-    const m2 = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const m2 = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
     setAllSessions(m2.tree, true);
     vi.advanceTimersByTime(0);
     expect(fetchUrls).toHaveLength(2);
@@ -497,7 +496,7 @@ describe("Search & Triage runtime effects", () => {
     expect(m2.postUnmountUpdates).toBe(0);
 
     // Case 3: unmount while a throttled refetch timer is armed.
-    const m3 = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const m3 = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
     setAllSessions(m3.tree, true);
     vi.advanceTimersByTime(0);
     expect(fetchUrls).toHaveLength(3);
@@ -519,7 +518,7 @@ describe("Search & Triage runtime effects", () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1", ["codex:only-r1"]);
     const fullR2 = makeFullTriage("r2", ["codex:only-r2"]);
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Fetch #1 starts and stays in flight.
     setAllSessions(mounted.tree, true);
@@ -550,7 +549,7 @@ describe("Search & Triage runtime effects", () => {
   it("recovers omitted All sessions rows after a transient 503 failure even while the live revision stays fixed", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1", ["codex:orphan-recover"]);
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Enter "All sessions": initial fetch starts immediately and returns a retryable 503.
     setAllSessions(mounted.tree, true);
@@ -573,7 +572,7 @@ describe("Search & Triage runtime effects", () => {
     // Server recovers on retry: omitted rows are restored without any revision change.
     pendingTriageCalls[1]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
     expect(collectText(mounted.tree)).toContain("codex:orphan-recover");
     expect(flash).toHaveBeenCalledTimes(1);
@@ -584,7 +583,7 @@ describe("Search & Triage runtime effects", () => {
   it("backs off across consecutive failures without repeating flash and cancels pending retries on scope exit or unmount", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1", ["codex:orphan-after-backoff"]);
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Failure #1 (503) flashes once and schedules retry after 5s.
     setAllSessions(mounted.tree, true);
@@ -641,14 +640,14 @@ describe("Search & Triage runtime effects", () => {
   it("keeps a newly indexed orphan introduced by SSE alone visible when it clears before the next full fetch", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1");
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Enter "All sessions" and finish initial fetch (does NOT contain "codex:sse-new").
     setAllSessions(mounted.tree, true);
     vi.advanceTimersByTime(0);
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("All transcripts (2)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:sse-new");
 
     // SSE r2 introduces "codex:sse-new" as unread while refetch is throttled.
@@ -657,7 +656,7 @@ describe("Search & Triage runtime effects", () => {
     sseR2.bySessionId["codex:sse-new"] = sess("codex:sse-new", "unread");
     sseR2.totalUnread = 2;
     mounted.rerender(makeProps(slimTriageForWire(sseR2), flash));
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:sse-new");
 
     // Before the throttled fetch completes, "codex:sse-new" is marked read -> slim SSE r3 omits it.
@@ -669,14 +668,14 @@ describe("Search & Triage runtime effects", () => {
     mounted.rerender(makeProps(slimR3, flash));
 
     // Row introduced by SSE alone must stay visible in All sessions, even if the refetch fails with 503.
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:sse-new");
 
     vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
     expect(fetchUrls).toHaveLength(2);
     pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:sse-new");
 
     mounted.unmount();
@@ -736,7 +735,7 @@ describe("Search & Triage runtime effects", () => {
       expect(full1.bySessionId["claude:orphan-newer"]!.freshnessAt).toBe(tNewer);
 
       const flash = vi.fn();
-      const mounted = hookRuntime.mount(SearchPageProbe, {
+      const mounted = hookRuntime.mount(SessionsPageProbe, {
         workstreams: [],
         ideas: [],
         agents: [],
@@ -803,7 +802,7 @@ describe("Search & Triage runtime effects", () => {
   it("retains a cleared SSE-only session when a delayed GET captured before it appeared resolves", async () => {
     const flash = vi.fn();
     const fullR1 = makeFullTriage("r1"); // has codex:idea-a and codex:orphan-clear (no codex:sse-new)
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     // Enter "All sessions": GET #1 starts at t=0 and stays in flight (captured r1 on the server).
     setAllSessions(mounted.tree, true);
@@ -832,7 +831,7 @@ describe("Search & Triage runtime effects", () => {
     await flushMicrotasks();
 
     // Must NOT wipe codex:sse-new or drop the Indexed sessions count (3 = idea-a, orphan-clear, sse-new).
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:orphan-clear");
     expect(collectText(mounted.tree)).toContain("codex:sse-new");
 
@@ -841,7 +840,7 @@ describe("Search & Triage runtime effects", () => {
     expect(fetchUrls).toHaveLength(2);
     pendingTriageCalls[1]!.resolve(jsonResponse(fullR3));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:sse-new");
     expect(flash).not.toHaveBeenCalled();
 
@@ -877,7 +876,7 @@ describe("Search & Triage runtime effects", () => {
     });
 
     const fullR1 = makeTwoOrphans("r1", {});
-    const mounted = hookRuntime.mount(SearchPageProbe, {
+    const mounted = hookRuntime.mount(SessionsPageProbe, {
       workstreams: [],
       ideas: [],
       agents: [],
@@ -930,8 +929,8 @@ describe("Search & Triage runtime effects", () => {
     // While refetch is pending: orphan-a must be idle (not working), keep the tNew time, and stay sorted before orphan-b.
     const rowA = sessionRow(mounted.tree, "codex:orphan-a");
     expect(markOf(rowA)).toBe("seen");
-    expect(clock(tNew, NOW)).not.toBe(clock(tOld, NOW));
-    expect(collectText(find(rowA, (el) => el.type === "time"))).toContain(clock(tNew, NOW));
+    expect(since(NOW - tNew)).not.toBe(since(NOW - tOld));
+    expect(collectText(rowA)).toContain(since(NOW - tNew));
 
     const textR3 = collectText(mounted.tree);
     expect(textR3.indexOf("codex:orphan-a")).toBeLessThan(textR3.indexOf("codex:orphan-b"));
@@ -945,7 +944,7 @@ describe("Search & Triage runtime effects", () => {
     const textAfter503 = collectText(mounted.tree);
     expect(textAfter503.indexOf("codex:orphan-a")).toBeLessThan(textAfter503.indexOf("codex:orphan-b"));
     const rowAAfter503 = sessionRow(mounted.tree, "codex:orphan-a");
-    expect(collectText(find(rowAAfter503, (el) => el.type === "time"))).toContain(clock(tNew, NOW));
+    expect(collectText(rowAAfter503)).toContain(since(NOW - tNew));
 
     mounted.unmount();
   });
@@ -1046,7 +1045,7 @@ describe("Search & Triage runtime effects", () => {
       expect(fetched1.bySessionId["codex:orphan-remove"]).toBeDefined();
 
       const flash = vi.fn();
-      const mounted = hookRuntime.mount(SearchPageProbe, {
+      const mounted = hookRuntime.mount(SessionsPageProbe, {
         workstreams: [],
         ideas: [],
         agents: [herdrAgent],
@@ -1061,7 +1060,7 @@ describe("Search & Triage runtime effects", () => {
       pendingTriageCalls[0]!.resolve(jsonResponse(fetched1));
       await flushMicrotasks();
 
-      expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+      expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
       expect(collectText(mounted.tree)).toContain("codex:orphan-keep");
       expect(collectText(mounted.tree)).toContain("codex:orphan-remove");
 
@@ -1088,7 +1087,7 @@ describe("Search & Triage runtime effects", () => {
       pendingTriageCalls[1]!.resolve(jsonResponse(fetched2));
       await flushMicrotasks();
 
-      expect(collectText(mounted.tree)).toContain("All transcripts (2)");
+      expect(collectText(mounted.tree)).toContain("Transcripts only (1)");
       expect(collectText(mounted.tree)).toContain("codex:orphan-keep");
       expect(collectText(mounted.tree)).not.toContain("codex:orphan-remove");
       expect(flash).not.toHaveBeenCalled();
@@ -1104,7 +1103,7 @@ describe("Search & Triage runtime effects", () => {
 
     // Order A: delayed GET #1 resolves FIRST while GET #2 is already in flight, then GET #2 resolves SECOND.
     const fullR1 = makeFullTriage("r1", ["codex:to-remove"]);
-    const mountedA = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mountedA = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
 
     setAllSessions(mountedA.tree, true);
     vi.advanceTimersByTime(0); // starts GET #1 (ticket 1)
@@ -1144,7 +1143,7 @@ describe("Search & Triage runtime effects", () => {
     // Order B: newer GET #2 resolves FIRST, then stale GET #1 resolves SECOND -> stale response is dropped.
     const fullB1 = makeFullTriage("b1", ["codex:stale-b1"]);
     const fullB2 = makeFullTriage("b2", ["codex:fresh-b2"]);
-    const mountedB = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullB1), flash));
+    const mountedB = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullB1), flash));
 
     setAllSessions(mountedB.tree, true);
     vi.advanceTimersByTime(0); // starts GET #3 (index 2)
@@ -1176,7 +1175,7 @@ describe("Search & Triage runtime effects", () => {
     const fullR2 = makeFullTriage("r2", ["codex:orphan-recovered"]);
 
     // Case 1: Initial load with NO live triage (triage: undefined), user selects All sessions, GET succeeds.
-    const m1 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+    const m1 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
       workstreams: WORKSTREAMS,
       ideas: [],
       agents: AGENTS,
@@ -1190,20 +1189,20 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
 
-    expect(collectText(m1.tree)).toContain("All transcripts (2)");
-    expect(collectText(m1.tree)).toContain("Idea chat A");
+    expect(collectText(m1.tree)).toContain("Transcripts only (1)");
+    expect(collectText(m1.tree)).toContain("Now (1)");
     expect(collectText(m1.tree)).toContain("codex:orphan-clear");
-    expect(collectText(m1.tree)).not.toContain("No chat has been read yet.");
+    expect(collectText(m1.tree)).not.toContain("Loading…");
     m1.unmount();
 
     // Case 2: Populated All sessions view transitions to a live frame WITHOUT triage (cache busy during refresh).
-    const m2 = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const m2 = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
     setAllSessions(m2.tree, true);
     vi.advanceTimersByTime(0);
     expect(fetchUrls).toHaveLength(2);
     pendingTriageCalls[1]!.resolve(jsonResponse(fullR1));
     await flushMicrotasks();
-    expect(collectText(m2.tree)).toContain("All transcripts (2)");
+    expect(collectText(m2.tree)).toContain("Transcripts only (1)");
     expect(collectText(m2.tree)).toContain("codex:orphan-clear");
 
     // Live SSE frame arrives with triage: undefined -> previously loaded rows stay visible.
@@ -1216,17 +1215,17 @@ describe("Search & Triage runtime effects", () => {
       now: NOW,
       flash,
     });
-    expect(collectText(m2.tree)).toContain("All transcripts (2)");
-    expect(collectText(m2.tree)).toContain("Idea chat A");
+    expect(collectText(m2.tree)).toContain("Transcripts only (1)");
+    expect(collectText(m2.tree)).toContain("Now (1)");
     expect(collectText(m2.tree)).toContain("codex:orphan-clear");
-    expect(collectText(m2.tree)).not.toContain("No chat has been read yet.");
+    expect(collectText(m2.tree)).not.toContain("Loading…");
 
     // A subsequent GET /api/triage succeeds while live triage is still undefined -> updates visible rows.
     vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
     expect(fetchUrls).toHaveLength(3);
     pendingTriageCalls[2]!.resolve(jsonResponse(fullR2));
     await flushMicrotasks();
-    expect(collectText(m2.tree)).toContain("All transcripts (3)");
+    expect(collectText(m2.tree)).toContain("Transcripts only (2)");
     expect(collectText(m2.tree)).toContain("codex:orphan-recovered");
     expect(flash).not.toHaveBeenCalled();
 
@@ -1256,7 +1255,7 @@ describe("Search & Triage runtime effects", () => {
     expect(idleSlim.bySessionId["codex:orphan-work"]).toBeUndefined();
 
     // Case A: initial GET loaded Working -> SSE omits after idle -> frame without triage arrives while refetch is pending and returns 503.
-    const m1 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+    const m1 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
       workstreams: [],
       ideas: [],
       agents: [],
@@ -1294,7 +1293,7 @@ describe("Search & Triage runtime effects", () => {
     m1.unmount();
 
     // Case B: delayed GET captured while Working resolves AFTER idle omission and missing-triage frame.
-    const m2 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+    const m2 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
       workstreams: [],
       ideas: [],
       agents: [],
@@ -1336,7 +1335,7 @@ describe("Search & Triage runtime effects", () => {
       totalNew: 0,
     };
 
-    const mounted = hookRuntime.mount(SearchPageProbe, makeProps(slimTriageForWire(fullR1), flash));
+    const mounted = hookRuntime.mount(SessionsPageProbe, makeProps(slimTriageForWire(fullR1), flash));
     setAllSessions(mounted.tree, true);
     vi.advanceTimersByTime(0);
     pendingTriageCalls[0]!.resolve(jsonResponse(fullR1));
@@ -1373,10 +1372,10 @@ describe("Search & Triage runtime effects", () => {
     mounted.rerender(makeProps(slimR2, flash));
 
     // Only ONE Finished row (codex:new-transcript); codex:old-transcript must NOT inherit agent title, Finished dot, or Mark read.
-    expect(collectText(mounted.tree)).toContain("Finished, unread (1)");
+    expect(unread(mounted.tree)).toBe(1);
     expect(finished(mounted).ids).toHaveLength(1);
 
-    const rowNew = sessionRow(mounted.tree, "codex:new-transcript");
+    const rowNew = finished(mounted).row("codex:new-transcript");
     const rowOld = sessionRow(mounted.tree, "codex:old-transcript");
     expect(markOf(rowNew)).toBe("reply");
     expect(collectText(rowNew)).toContain("Idea chat A");
@@ -1410,7 +1409,7 @@ describe("Search & Triage runtime effects", () => {
     const outageR2 = makeFullTriage("r2-outage", ["codex:ephemeral"]); // observed via GET during outage
     const slimR1 = slimTriageForWire(baseR1);
 
-    const mounted = hookRuntime.mount(SearchPageProbe, {
+    const mounted = hookRuntime.mount(SessionsPageProbe, {
       workstreams: WORKSTREAMS,
       ideas: [],
       agents: AGENTS,
@@ -1426,7 +1425,7 @@ describe("Search & Triage runtime effects", () => {
     expect(fetchUrls).toHaveLength(1);
     pendingTriageCalls[0]!.resolve(jsonResponse(outageR2));
     await flushMicrotasks();
-    expect(collectText(mounted.tree)).toContain("All transcripts (3)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (2)");
     expect(collectText(mounted.tree)).toContain("codex:ephemeral");
 
     // Before the stream reconnects, codex:ephemeral is removed so the server returns to the EXACT same revision "r1".
@@ -1448,7 +1447,7 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[1]!.resolve(jsonResponse(baseR1));
     await flushMicrotasks();
 
-    expect(collectText(mounted.tree)).toContain("All transcripts (2)");
+    expect(collectText(mounted.tree)).toContain("Transcripts only (1)");
     expect(collectText(mounted.tree)).not.toContain("codex:ephemeral");
     expect(flash).not.toHaveBeenCalled();
 
@@ -1493,33 +1492,33 @@ describe("Search & Triage runtime effects", () => {
     });
 
     // Case A: GET #1 loaded unseen (green), live SSE marks it seen (still linked), then live triage drops to undefined before GET #2 succeeds (and GET #2 returns 503).
-    const m1 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, makeProps(slimTriageForWire(fullUnseen), flash));
+    const m1 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, makeProps(slimTriageForWire(fullUnseen), flash));
     setAllSessions(m1.tree, true);
     vi.advanceTimersByTime(0);
     pendingTriageCalls[0]!.resolve(jsonResponse(fullUnseen));
     await flushMicrotasks();
 
-    expect(collectText(m1.tree)).toContain("Finished, unread (1)");
+    expect(unread(m1.tree)).toBe(1);
     expect(finished(m1).ids).toHaveLength(1);
-    const rowBefore = sessionRow(m1.tree, "codex:idea-a");
+    const rowBefore = finished(m1).row("codex:idea-a");
     expect(markOf(rowBefore)).toBe("reply");
 
     // Live frame marks the linked chat seen (agent remains linked).
     vi.advanceTimersByTime(1000);
     m1.rerender(makeProps(slimSeen, flash));
-    expect(collectText(m1.tree)).toContain("Finished, unread (0)");
+    expect(unread(m1.tree)).toBe(0);
     expect(finished(m1).markAll).toBeNull();
-    const rowSeen = sessionRow(m1.tree, "codex:idea-a");
-    expect(markOf(rowSeen)).toBe("seen");
+    // It still belongs to its chat, so it is not among the transcripts without one.
+    expect(sessionRow(m1.tree, "codex:idea-a")).toBeNull();
     expect(finished(m1).ids).not.toContain("codex:idea-a");
 
     // Frame without live triage arrives before refetch completes: must NOT turn green or restore finished count / Mark read.
     vi.advanceTimersByTime(500);
     m1.rerender({ workstreams: WORKSTREAMS, ideas: [], agents: AGENTS, triage: undefined, now: NOW, flash });
-    expect(collectText(m1.tree)).toContain("Finished, unread (0)");
+    expect(unread(m1.tree)).toBe(0);
     expect(finished(m1).markAll).toBeNull();
-    const rowNoLive = sessionRow(m1.tree, "codex:idea-a");
-    expect(markOf(rowNoLive)).toBe("seen");
+    // It still belongs to its chat, so it is not among the transcripts without one.
+    expect(sessionRow(m1.tree, "codex:idea-a")).toBeNull();
     expect(finished(m1).ids).not.toContain("codex:idea-a");
 
     // Refetch returns 503: stays idle.
@@ -1527,13 +1526,13 @@ describe("Search & Triage runtime effects", () => {
     expect(fetchUrls).toHaveLength(2);
     pendingTriageCalls[1]!.resolve(jsonResponse({ error: "busy" }, false, 503));
     await flushMicrotasks();
-    const rowAfter503 = sessionRow(m1.tree, "codex:idea-a");
-    expect(markOf(rowAfter503)).toBe("seen");
-    expect(collectText(m1.tree)).toContain("Finished, unread (0)");
+    // It still belongs to its chat, so it is not among the transcripts without one.
+    expect(sessionRow(m1.tree, "codex:idea-a")).toBeNull();
+    expect(unread(m1.tree)).toBe(0);
     m1.unmount();
 
     // Case B: delayed GET #3 captured while unseen resolves AFTER live SSE marked seen and live triage dropped to undefined.
-    const m2 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, makeProps(slimTriageForWire(fullUnseen), flash));
+    const m2 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, makeProps(slimTriageForWire(fullUnseen), flash));
     setAllSessions(m2.tree, true);
     vi.advanceTimersByTime(0); // GET #3 (index 2) starts while unseen
     expect(fetchUrls).toHaveLength(3);
@@ -1546,9 +1545,9 @@ describe("Search & Triage runtime effects", () => {
     // Delayed GET #3 resolves with stale unseenAssistant: true in both bySessionId and byAgentKey -> must stay idle.
     pendingTriageCalls[2]!.resolve(jsonResponse(fullUnseen));
     await flushMicrotasks();
-    const rowAfterDelayed = sessionRow(m2.tree, "codex:idea-a");
-    expect(markOf(rowAfterDelayed)).toBe("seen");
-    expect(collectText(m2.tree)).toContain("Finished, unread (0)");
+    // It still belongs to its chat, so it is not among the transcripts without one.
+    expect(sessionRow(m2.tree, "codex:idea-a")).toBeNull();
+    expect(unread(m2.tree)).toBe(0);
     expect(finished(m2).markAll).toBeNull();
     expect(finished(m2).ids).not.toContain("codex:idea-a");
     m2.unmount();
@@ -1577,7 +1576,7 @@ describe("Search & Triage runtime effects", () => {
     };
 
     // Case 1 (Relink + live drops + delayed GET captured before relink):
-    const mRelink = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, makeProps(slimTriageForWire(fullBefore), flash));
+    const mRelink = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, makeProps(slimTriageForWire(fullBefore), flash));
     setAllSessions(mRelink.tree, true);
     vi.advanceTimersByTime(0); // GET #1 starts (captures fullBefore)
     expect(fetchUrls).toHaveLength(1);
@@ -1603,9 +1602,9 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[0]!.resolve(jsonResponse(fullBefore));
     await flushMicrotasks();
 
-    expect(collectText(mRelink.tree)).toContain("Finished, unread (1)");
+    expect(unread(mRelink.tree)).toBe(1);
     expect(finished(mRelink).ids).toHaveLength(1);
-    const relinkNew = sessionRow(mRelink.tree, "codex:new");
+    const relinkNew = finished(mRelink).row("codex:new");
     const relinkOld = sessionRow(mRelink.tree, "codex:old");
     expect(markOf(relinkNew)).toBe("reply");
     expect(collectText(relinkNew)).toContain("Idea chat A");
@@ -1617,7 +1616,7 @@ describe("Search & Triage runtime effects", () => {
     mRelink.unmount();
 
     // Case 2 (Unlink + live drops + delayed GET captured before unlink):
-    const mUnlink = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, makeProps(slimTriageForWire(fullBefore), flash));
+    const mUnlink = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, makeProps(slimTriageForWire(fullBefore), flash));
     setAllSessions(mUnlink.tree, true);
     vi.advanceTimersByTime(0); // GET #2 (index 1) starts (captures fullBefore)
     expect(fetchUrls).toHaveLength(2);
@@ -1642,7 +1641,7 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[1]!.resolve(jsonResponse(fullBefore));
     await flushMicrotasks();
 
-    expect(collectText(mUnlink.tree)).toContain("Finished, unread (0)");
+    expect(unread(mUnlink.tree)).toBe(0);
     expect(finished(mUnlink).markAll).toBeNull();
     const unlinkOld = sessionRow(mUnlink.tree, "codex:old");
     expect(markOf(unlinkOld)).toBe("seen");
@@ -1678,7 +1677,7 @@ describe("Search & Triage runtime effects", () => {
     };
 
     // Case 1 (Relink after initial missing triage & empty cache):
-    const m1 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+    const m1 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
       workstreams: WORKSTREAMS,
       ideas: [],
       agents: AGENTS,
@@ -1710,9 +1709,9 @@ describe("Search & Triage runtime effects", () => {
     await flushMicrotasks();
 
     // Only ONE finished row (codex:B), codex:A is unlinked idle with no Mark read.
-    expect(collectText(m1.tree)).toContain("Finished, unread (1)");
+    expect(unread(m1.tree)).toBe(1);
     expect(finished(m1).ids).toHaveLength(1);
-    const rowB = sessionRow(m1.tree, "codex:B");
+    const rowB = finished(m1).row("codex:B");
     const rowA = sessionRow(m1.tree, "codex:A");
     expect(markOf(rowB)).toBe("reply");
     expect(collectText(rowB)).toContain("Idea chat A");
@@ -1736,7 +1735,7 @@ describe("Search & Triage runtime effects", () => {
     m1.unmount();
 
     // Case 2 (Authoritative empty unlink snapshot after initial missing triage & empty cache):
-    const m2 = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+    const m2 = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
       workstreams: WORKSTREAMS,
       ideas: [],
       agents: AGENTS,
@@ -1767,7 +1766,7 @@ describe("Search & Triage runtime effects", () => {
     pendingTriageCalls[emptyGetIdx]!.resolve(jsonResponse(delayedFirstGet));
     await flushMicrotasks();
 
-    expect(collectText(m2.tree)).toContain("Finished, unread (0)");
+    expect(unread(m2.tree)).toBe(0);
     expect(finished(m2).markAll).toBeNull();
     const rowAEmpty = sessionRow(m2.tree, "codex:A");
     expect(markOf(rowAEmpty)).toBe("seen");
@@ -1875,7 +1874,7 @@ describe("Search & Triage runtime effects", () => {
       expect(fetched.revision).toBe(live.revision);
 
       const flash = vi.fn();
-      const mounted = hookRuntime.mount<SearchTriageProps>(SearchPageProbe, {
+      const mounted = hookRuntime.mount<SessionsProbeProps>(SessionsPageProbe, {
         workstreams: ws,
         ideas: [],
         agents: [herdrMain],
@@ -1890,10 +1889,10 @@ describe("Search & Triage runtime effects", () => {
       pendingTriageCalls[0]!.resolve(jsonResponse(fetched));
       await flushMicrotasks();
 
-      expect(collectText(mounted.tree)).toContain("Finished, unread (0)");
+      expect(unread(mounted.tree)).toBe(0);
       expect(finished(mounted).markAll).toBeNull();
-      const rowBefore = sessionRow(mounted.tree, "codex:herdr-main");
-      expect(markOf(rowBefore)).toBe("seen");
+      // It still belongs to its chat, so it is not among the transcripts without one.
+      expect(sessionRow(mounted.tree, "codex:herdr-main")).toBeNull();
 
       // Live triage disappears, then a fresh GET /api/triage starts and succeeds while triage is still undefined.
       vi.advanceTimersByTime(TRIAGE_REFETCH_MIN_MS);
@@ -1904,10 +1903,10 @@ describe("Search & Triage runtime effects", () => {
       await flushMicrotasks();
 
       // Must stay idle (NOT turn green "done" or restore finished count / Mark read).
-      expect(collectText(mounted.tree)).toContain("Finished, unread (0)");
+      expect(unread(mounted.tree)).toBe(0);
       expect(finished(mounted).markAll).toBeNull();
-      const rowAfter = sessionRow(mounted.tree, "codex:herdr-main");
-      expect(markOf(rowAfter)).toBe("seen");
+      // It still belongs to its chat, so it is not among the transcripts without one.
+      expect(sessionRow(mounted.tree, "codex:herdr-main")).toBeNull();
       expect(finished(mounted).ids).not.toContain("codex:herdr-main");
 
       mounted.unmount();

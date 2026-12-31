@@ -14,7 +14,6 @@ import {
 } from "../web/src/overview/model.ts";
 import { OverviewShell } from "../web/src/overview/OverviewShell.tsx";
 import { decisionRows, logDays, lookRow, type LogRow } from "../web/src/overview/activityLog.ts";
-import { marked, snippetOf } from "../web/src/overview/SearchPage.tsx";
 import { joinBars, sessionGroups, ticksOf, timelineGroups, usageOf } from "../web/src/overview/sessions.ts";
 import { chatOptions, newChat, startNote } from "../web/src/overview/ideaChat.ts";
 import { matching } from "../web/src/overview/Jump.tsx";
@@ -509,12 +508,6 @@ describe("timeline", () => {
   });
 });
 
-it("marks the searched words, the whole phrase as one", () => {
-  const html = renderToStaticMarkup(createElement("p", null, ...marked("The noise  samples (a+b) have noise", "noise samples")));
-  expect(html).toBe("<p>The <mark>noise  samples</mark> (a+b) have <mark>noise</mark></p>");
-  expect(marked("a+b", "(")).toEqual(["a+b"]);
-});
-
 describe("workstream tabs", () => {
   it("says what waits first, then what is new, then what runs", () => {
     const w = world();
@@ -584,13 +577,6 @@ describe("the chat of an Idea", () => {
     expect(newChat(options, "claude", new Set(["free"]), "Audit")).toBeNull();
     expect(newChat(options, "codex", new Set(), "Audit")).toBeNull();
   });
-});
-
-it("cuts a search result from the user's own words, not from what the app put around them", () => {
-  const body = `# Response annotations:\nInstructions about noise.\n<response-annotations>\n[{"id":"x1","text":"Site 9 is noisy","annotation":"Leave it out"}]\n</response-annotations>\n\n## My request:\nThen rerun`;
-  const hit = { role: "user" as const, body, snippet: '...[{"id":"x1"...' };
-  expect(snippetOf(hit, "rerun")).toBe("“Site 9 is noisy” Leave it out Then rerun");
-  expect(snippetOf({ ...hit, role: "assistant" }, "rerun")).toBe(hit.snippet);
 });
 
 it("names the comment that a Codex answer is about", () => {

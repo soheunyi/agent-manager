@@ -168,7 +168,7 @@ export function resolveAgentDot(
   return { status: "idle", at, tooltip: formatDotTooltip("idle", at, now) };
 }
 
-/** Resolves the passive status dot for a SessionAttentionView (including orphan sessions in Search & Triage). */
+/** Resolves the passive status dot for a SessionAttentionView (including orphan sessions, which have no agent). */
 export function resolveSessionDot(
   session: SessionAttentionView,
   agentByKey: ReadonlyMap<string, AgentView>,

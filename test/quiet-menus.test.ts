@@ -136,11 +136,11 @@ describe("the rail", () => {
   const buttons = (html: string) => [...html.matchAll(/<button[^>]*class="ov-rail-btn[^>]*>/g)].map(([tag]) => `${/aria-label="([^"]*)"/.exec(tag)![1]!.replace("&amp;", "&")}${/aria-current/.test(tag) ? "*" : ""}`);
 
   it("names the pages that are used often, and Settings", () => {
-    expect(buttons(rail("workstreams"))).toEqual(["Projects*", "Search & Triage", "All sessions", "Settings"]);
-    expect(buttons(rail("phone"))).toEqual(["Projects", "Search & Triage", "All sessions", "Settings*"]);
+    expect(buttons(rail("workstreams"))).toEqual(["Projects*", "All sessions", "Settings"]);
+    expect(buttons(rail("phone"))).toEqual(["Projects", "All sessions", "Settings*"]);
   });
 
   it("marks All sessions while its Timeline is open", () => {
-    expect(buttons(rail("timeline"))).toEqual(["Projects", "Search & Triage", "All sessions*", "Settings"]);
+    expect(buttons(rail("timeline"))).toEqual(["Projects", "All sessions*", "Settings"]);
   });
 });

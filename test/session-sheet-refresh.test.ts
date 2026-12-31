@@ -1,10 +1,10 @@
-// A manual render cycle for the Search & Triage page in Vitest's Node environment.
+// A manual render cycle for the transcript in the sheet of a session, in Vitest's Node environment.
 // Drive actual controls and settle effects between renders without a browser dependency.
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView, AttentionTriageSnapshot, TranscriptHistoryResponse, TranscriptMessageView } from "../shared/types.ts";
 import * as api from "../web/src/api.ts";
-import { find, SearchPageProbe, sessionRow, setAllSessions, sideRows } from "./searchPageProbe.ts";
+import { find, openDetails, SessionsPageProbe, setAllSessions, sideRows } from "./sessionsPageProbe.ts";
 
 const hooks = vi.hoisted(() => {
   const slots: unknown[] = [];
@@ -53,16 +53,16 @@ async function openSession() {
   } as TranscriptHistoryResponse).mockRejectedValue(new Error("transcript cache temporarily busy"));
   function render(revision = "one") {
     hooks.begin();
-    return SearchPageProbe({
+    return SessionsPageProbe({
       agents: [agent], ideas: [], workstreams: [{ id: "ws", name: "Workspace", mainId: "a", threadIds: [] }],
       now: 10, flash, triage: {
-        revision, byAgentKey: {}, bySessionId: {
+        revision, byAgentKey: { [agent.key]: { sessionId } }, bySessionId: {
           [sessionId]: { sessionId, agentKey: agent.key, state: "clear", unreadCount: 0 },
         },
       } as unknown as AttentionTriageSnapshot,
     });
   }
-  (find(sessionRow(render(), sessionId), (el) => el.type === "button")!.props.onClick as () => void)();
+  openDetails(render(), sessionId);
   render();
   await new Promise(resolve => setImmediate(resolve));
   expect(transcript(render())).toContain("Existing transcript");
@@ -77,14 +77,14 @@ it("keeps the current transcript visible when a background refresh fails", async
   expect(transcript(render("two"))).toContain("Existing transcript");
 });
 
-it("keeps a non-search session open when the search workstream changes", async () => {
+it("keeps a session open when the state filter changes", async () => {
   const { render, read } = await openSession();
-  sideRows(render()).find((r) => r.key === "ws")!.onSelect();
+  sideRows(render()).find((r) => ["seen", "quiet"].includes(r.key))!.onSelect();
   expect(transcript(render())).toContain("Existing transcript");
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-it("keeps the visible session when widening and restoring the list with no active search", async () => {
+it("keeps the visible session when the list goes to the transcripts without a chat and back", async () => {
   const { render, read } = await openSession();
   vi.useFakeTimers();
   for (const all of [true, false]) {

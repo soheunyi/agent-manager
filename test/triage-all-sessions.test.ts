@@ -7,7 +7,7 @@ import { slimTriageForWire } from "../server/snapshotWire.ts";
 import { resolveSessionDot } from "../shared/statusDot.ts";
 import { mergeFetchedTriage, retainLiveSessions, scopeTriageSessions, triageForScope } from "../shared/triage.ts";
 import type { AgentView, AttentionTriageSnapshot, SessionAttentionView, WorkstreamView } from "../shared/types.ts";
-import { SearchPageProbe } from "./searchPageProbe.ts";
+import { SessionsPageProbe } from "./sessionsPageProbe.ts";
 import { createLatestOnly, nextFetchDelay } from "../web/src/latestOnly.ts";
 
 const NOW = 1_800_000_000_000;
@@ -484,7 +484,7 @@ describe("createLatestOnly (overlapping lazy fetches)", () => {
   });
 });
 
-describe("Search & Triage page", () => {
+describe("All sessions", () => {
   const agents: AgentView[] = [
     {
       id: "id-a",
@@ -503,16 +503,15 @@ describe("Search & Triage page", () => {
   ];
   const workstreams: WorkstreamView[] = [{ id: "ws", name: "ws", mainId: null, threadIds: ["id-a"] }];
 
-  it("renders the idea-chat list from the slim live triage", () => {
+  it("lists the chats from the slim live triage, without the transcripts that have none", () => {
     const linked = s("codex:a", "unread", { agentKey: "codex-app:a" });
     const live = slimTriageForWire(tri("r1", [linked, s("codex:orphan", "clear")], { "codex-app:a": linked }));
     const html = renderToStaticMarkup(
-      createElement(SearchPageProbe, { workstreams, ideas: [], agents, triage: live, now: NOW, flash: () => {} }),
+      createElement(SessionsPageProbe, { workstreams, ideas: [], agents, triage: live, now: NOW, flash: () => {} }),
     );
-    expect(html).toContain('<span>Main and agents</span><span class="ov-row-count">1</span>');
+    expect(html).toContain('<span>Now</span><span class="ov-row-count">1</span>');
     expect(html).toContain("Idea chat A");
-    // The name of a chat without an agent.
-    expect(html).not.toContain("A chat that is no longer listed");
+    expect(html).not.toContain("codex:orphan");
   });
 });
 

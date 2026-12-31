@@ -26,7 +26,7 @@ export function App() {
   const [tab, setTab] = useStored<Tab>(TAB_KEY, "following", (v): v is Tab => v === "following" || v === "all");
   const [mode, setMode] = useStored<ViewMode>(VIEW_KEY, "tree", (v): v is ViewMode => v === "tree" || v === "timeline");
   /** A page that a reload does not come back to. */
-  const [aside, setAside] = useState<"search" | "phone" | null>(null);
+  const [aside, setAside] = useState<"phone" | null>(null);
   const { focusEvent, dismissFocusEvent, openMessage, closeMessage } = useNoticeLinks();
   // Wait for the token: React runs the dialog's fetch effect before useSnapshot's effect sets it.
   const tokenReady = conn === "live" || conn === "lost" || conn === "fixture";
@@ -80,7 +80,7 @@ export function App() {
 
   const section: Section = aside ?? (tab === "following" ? "workstreams" : mode === "timeline" ? "timeline" : "sessions");
   const onSection = (next: Section) => {
-    if (next === "search" || next === "phone") return setAside(next);
+    if (next === "phone") return setAside(next);
     setAside(null);
     setTab(next === "workstreams" ? "following" : "all");
     if (next !== "workstreams") setMode(next === "timeline" ? "timeline" : "tree");

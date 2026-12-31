@@ -1,6 +1,6 @@
-// One session from All sessions: its live output, what it works on, and the project it belongs to.
+// One session from All sessions: its live output, what was said, what it works on, and the project it belongs to.
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { AgentView, WorkstreamView } from "../../../shared/types.ts";
 import { addWorkstreamThread, createWorkstream } from "../api.ts";
 import { AppNote, Conversation } from "../Conversation.tsx";
@@ -12,7 +12,7 @@ import { isHelper } from "./sessions.ts";
 import { NameForm } from "./Sidebar.tsx";
 import type { Flash } from "./WorkstreamPage.tsx";
 
-export function SessionSheet({ agent, world, machine, projects, flash, onClose }: {
+export function SessionSheet({ agent, world, machine, projects, flash, onClose, children }: {
   agent: AgentView;
   world: World;
   /** The name of this computer, where it is known. */
@@ -21,6 +21,8 @@ export function SessionSheet({ agent, world, machine, projects, flash, onClose }
   projects: readonly WorkstreamView[] | null;
   flash: Flash;
   onClose: () => void;
+  /** Its transcript. */
+  children?: ReactNode;
 }) {
   const pane = agent.herdr?.paneId ?? agent.stopped?.paneId;
   return (
@@ -29,6 +31,7 @@ export function SessionSheet({ agent, world, machine, projects, flash, onClose }
         <p className="ov-quiet">{[activityMetadata(agent, machine?.trim() || "This computer"), pane && `pane ${pane}`, agent.ideaLabel].filter(Boolean).join(" · ")}</p>
         {agent.herdr ? <Conversation agent={agent} /> : agent.stopped && <AppNote agent={agent} />}
         {projects && world.places.of(agent).kind === "unlinked" && !agent.dispatch && !isHelper(agent) && <AddToProject agent={agent} projects={projects} flash={flash} />}
+        {children}
         <TaskEditor agent={agent} onClose={onClose} flash={flash} />
       </div>
     </Sheet>

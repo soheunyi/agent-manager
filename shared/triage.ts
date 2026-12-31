@@ -234,7 +234,7 @@ export function computeCanonicalAttentionRollups(
   return { byIdeaId, byWorkstreamId, allMarkReadItems };
 }
 
-/** What Search & Triage covers: idea chats only (the default in the page) or every indexed session. */
+/** What the sessions of a triage cover: idea chats only or every indexed session. */
 export type TriageScope = "ideas" | "all";
 
 /**
@@ -532,10 +532,10 @@ export function mergeFetchedTriage(
 }
 
 /**
- * Triage for the Search & Triage list. The live snapshot carries a slim `bySessionId`
- * (server/snapshotWire.ts). "All sessions" lists every indexed session, so it adds the sessions of
+ * Triage for the lists of All sessions. The live snapshot carries a slim `bySessionId`
+ * (server/snapshotWire.ts). The scope "all" has every indexed session, so it adds the sessions of
  * the full triage (`GET /api/triage`) once fetched. When the live snapshot omits `triage` (for
- * example during temporary transcript cache contention), "All sessions" preserves the fetched full
+ * example during temporary transcript cache contention), that scope preserves the fetched full
  * triage instead of hiding rows. When both are present, the live entry wins and rows omitted by
  * the slim live snapshot stay listed with stale attention and working flags cleared.
  */
