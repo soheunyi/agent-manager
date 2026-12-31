@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { matchesMember, type LocalMember, changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
-import { trialStore, trialStoreIdentity } from "./localTrial.ts";
+import { trialStore, trialStoreIdentity } from "./localTrialCore.ts";
 import { trialBackup } from "./trialBackup.ts";
 import { trialReview } from "./trialReview.ts";
 import { ExecutionStore } from "./executionStore.ts";

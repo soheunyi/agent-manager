@@ -79,7 +79,8 @@ import { reserveModeAwareService } from "./registryWriter.ts";
 import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
-import { localTrial } from "./localTrial.ts";
+import { createLocalTrial } from "./localTrialCore.ts";
+import { isReviewProject } from "./reviewProject.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
 import { mainWorkspace, openAgyChat, openOnMac, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
@@ -628,14 +629,19 @@ function serveStatic(url: URL, res: http.ServerResponse): void {
 
 const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
 
+// Load PR review runtime only when the pinned local workstream is the repository's review project.
+const prRuntime = reservation.mode && isReviewProject(reservation.mode.project)
+  ? (await import("./prReviewRuntime.ts")).createLocalPrRuntime()
+  : null;
+
 // The mode pin is installed only through the stopped-profile operation.
-const trial = localTrial(reservation,registry,dispatchRuntime,{
-  context:actionContext,
-  live:()=>listAgents(HERDR_SOCKET),
-  screen:pane=>readWorkerScreenAnsi(pane,HERDR_SOCKET),
-  account:(id,session)=>registry.codexWorkerAccount(id,session),
-  issue:reason=>console.error("Local trial requires reconciliation",reason),
-});
+const trial = createLocalTrial(reservation, registry, dispatchRuntime, {
+  context: actionContext,
+  live: () => listAgents(HERDR_SOCKET),
+  screen: pane => readWorkerScreenAnsi(pane, HERDR_SOCKET),
+  account: (id, session) => registry.codexWorkerAccount(id, session),
+  issue: reason => console.error("Local trial requires reconciliation", reason),
+}, prRuntime);
 function workerRouting(ws: import("../shared/types.ts").WorkstreamView, s:Snapshot) {
   return describeRouting(ws,s,trialIds.has(ws.id) ? trial?.service : undefined,
     reservation.mode?.phase==="draining");

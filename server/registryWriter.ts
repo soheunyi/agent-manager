@@ -333,7 +333,7 @@ const OLD_MEMBERS = `CREATE TABLE local_dispatch_members(
 // Old services reject the cleared seat; new services reject the old DDL.
 export async function retireLocalSeats() {
   const { trialBackup } = await import("./trialBackup.ts");
-  const { trialStore, trialStoreIdentity } = await import("./localTrial.ts");
+  const { trialStore, trialStoreIdentity } = await import("./localTrialCore.ts");
   const { db, held } = reserve(false,true);
   try {
     if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('workstream_binding','outgoing','hub_seat_pin')").get())
@@ -438,7 +438,7 @@ export async function retireLocalSeats() {
 // readable in either format, so a crash between commits can be retried.
 export async function pinLocalDataVolume() {
   const { trialBackup } = await import("./trialBackup.ts");
-  const { trialStore, trialStoreIdentity } = await import("./localTrial.ts");
+  const { trialStore, trialStoreIdentity } = await import("./localTrialCore.ts");
   const { db, held } = reserve(false, true);
   try {
     if (held) throw Error("Cannot change a held profile");

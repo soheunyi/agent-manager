@@ -198,6 +198,7 @@ export class IdeaRequests {
       requireInput(b);
       const command = parse(raw, b.idea);
       requireInput(allowedFor(command, raw, b));
+      if ("pr" in command) requireInput(this.host.review);
       if (claudeHost(thread) || agyId(thread)) {
         requireInput(["dispatch", "status", "cancel", "review-plan", "map"].includes(command.op));
       }
