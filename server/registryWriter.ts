@@ -252,11 +252,19 @@ export function reserveModeAwareService() {
 // Recover the exact staged identity if the operator lost its commit response.
 // Inspection cannot acquire runtime authority or change the phase.
 export function inspectStoppedMode() {
-  const { db, held } = reserve(false, true);
+  return withStoppedProfileLock(false, state => state);
+}
+
+// Hold the stopped-profile writer lock while validating and writing local operator config.
+export function withStoppedProfileLock<T>(
+  create: boolean,
+  fn: (state: { mode: Readonly<LocalMode> | null; epoch: number }) => T,
+): T {
+  const { db, held } = reserve(create, true);
   try {
-    if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='workstream_binding'").get())
+    if (held || db.prepare("SELECT 1 FROM sqlite_schema WHERE name IN ('workstream_binding','hub_seat_pin','outgoing')").get())
       throw Error("Profile already held or mounted");
-    return { mode: pinned(db), epoch: modeEpoch(db) };
+    return fn({ mode: pinned(db), epoch: modeEpoch(db) });
   } finally { db.close(); }
 }
 
