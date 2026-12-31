@@ -306,7 +306,7 @@ export class IdeaScheduler {
     if (!this.policy.enabled(ws) || !["herdr","registry"].every(source => s.health.some(h => h.source === source && h.ok)))
       throw new Error("Recovery requires a healthy local snapshot");
     for (const a of this.store.openAttempts(ws)) {
-      if (a.state === "unknown" || !a.worker?.assignment) continue;
+      if (!a.worker?.assignment) continue;
       if (this.match(ws, a, s.agents)) lifecycle.restored(a.worker.worker, ws, a.worker.assignment.pane);
       else this.store.markUnknown({ attemptId: a.attemptId, reason: "worker missing or replaced on restart" });
     }

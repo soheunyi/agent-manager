@@ -117,8 +117,7 @@ function current(host: AnyRequestHost, b: IdeaBinding) {
 const HERDR_DISCONNECTED_ERROR = "Herdr is disconnected; worker dispatch is unavailable until Herdr reconnects.";
 
 function workerOpAvailability(host: AnyRequestHost, ws: string, op: WorkerOp): WorkerOpAvailability {
-  if (host.workersAvailable) return host.workersAvailable(ws, op);
-  return host.store && host.local ? "ready" : "unavailable";
+  return host.workersAvailable ? host.workersAvailable(ws, op) : "ready";
 }
 
 async function execute(host: AnyRequestHost, intent: VerifiedIntent) {
