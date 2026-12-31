@@ -17,8 +17,6 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
-import { isMergeAnswerLine } from "../server/approvalLineGuard.ts";
-import { isAnswerLine } from "../server/mergeApproval.ts";
 import { Registry } from "../server/registry.ts";
 import { reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
@@ -28,6 +26,8 @@ import { view } from "./helpers.ts";
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOOLS_DIR = join(REPO_ROOT, "plugin", "skills", "agent-manager");
 
+// Protected server/mergeApproval.ts stays the single live source of watchMain and isAnswerLine
+// (inside GATE_PATHS, with zero PR-only imports). None of these PR runtime modules may load in research mode.
 const PR_ONLY_MODULES = [
   "server/prReviewRuntime.ts",
   "server/localTrial.ts",
@@ -36,7 +36,6 @@ const PR_ONLY_MODULES = [
   "server/reviewRuntime.ts",
   "server/localReviewDelivery.ts",
   "server/mergeQueue.ts",
-  "server/mergeApproval.ts",
   "server/mainBinding.ts",
   "server/trialReview.ts",
 ] as const;
@@ -349,25 +348,4 @@ describe("Phase 3 research runtime PR decoupling", () => {
       activeRes.db.close();
     }
   }, 20_000);
-
-  it("keeps isMergeAnswerLine identical to mergeApproval.isAnswerLine", () => {
-    const samples = [
-      "approve #17 ab1234567890abcd",
-      "decline #17 ab1234567890abcd",
-      "승인 #17 ab1234567890abcd",
-      "거절 #17 ab1234567890abcd",
-      "  approve #1 0123456789abcdef  ",
-      "APPROVE #17 ab1234567890abcd",
-      "approve #17 ab1234567890abc",
-      "approve #17 ab1234567890abcde",
-      "approve #17 AB1234567890ABCD",
-      "please approve #17 ab1234567890abcd",
-      "approve #17 ab1234567890abcd extra",
-      "ok #17 ab1234567890abcd",
-      "",
-    ];
-    for (const text of samples) {
-      expect(isMergeAnswerLine(text), text).toBe(isAnswerLine(text));
-    }
-  });
 });

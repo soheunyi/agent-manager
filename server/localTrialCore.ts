@@ -16,7 +16,7 @@ import { localFileIdentity } from "./localFileIdentity.ts";
 import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
 import { localIdeaService } from "./localIdeaService.ts";
 import { mainException } from "./mainExceptions.ts";
-import { watchMain, type MainChat } from "./mainWatch.ts";
+import { watchMain, type MainChat } from "./mergeApproval.ts";
 import type { Registry } from "./registry.ts";
 import type { LocalMode, reserveModeAwareService } from "./registryWriter.ts";
 import { isReviewProject, sameProject } from "./reviewProject.ts";
