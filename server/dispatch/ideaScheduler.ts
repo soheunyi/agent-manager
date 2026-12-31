@@ -27,6 +27,7 @@ export interface PoolAuthority {
   resume?: ResumeSecondary;
   enabled(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
+  permitsCancel?(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
   live(): Promise<HerdrAgent[]>;
 }
@@ -76,6 +77,9 @@ export class IdeaScheduler {
       resume: quota && policy.codex === "fresh" && policy.resume
         ? (owner, prior, cwd) => this.resumeClosed(owner, prior, cwd) : undefined,
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
+      permitsCancel: policy.permitsCancel
+        ? owner => policy.enabled(owner.workstream) && policy.permitsCancel!(owner)
+        : undefined,
       verify: async (owner, agent, session, pane, phase, resume) => {
         const placement = await this.verify(owner, agent, session, pane, phase, resume?.prior);
         if (!placement) return null;
@@ -302,7 +306,7 @@ export class IdeaScheduler {
     if (!this.policy.enabled(ws) || !["herdr","registry"].every(source => s.health.some(h => h.source === source && h.ok)))
       throw new Error("Recovery requires a healthy local snapshot");
     for (const a of this.store.openAttempts(ws)) {
-      if (!a.worker?.assignment) continue;
+      if (a.state === "unknown" || !a.worker?.assignment) continue;
       if (this.match(ws, a, s.agents)) lifecycle.restored(a.worker.worker, ws, a.worker.assignment.pane);
       else this.store.markUnknown({ attemptId: a.attemptId, reason: "worker missing or replaced on restart" });
     }

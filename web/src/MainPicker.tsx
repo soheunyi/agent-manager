@@ -8,7 +8,7 @@ export function MainPicker({ ws, agents, workstreams = [ws], run }: {
   agents: readonly AgentView[];
   run: (p: Promise<unknown>, ok: string) => void;
 }) {
-  const managed = ws.workerRouting?.mode === "server";
+  const managed = ws.workerRouting?.managed ?? ws.workerRouting?.mode === "server";
   // The first Main of a project is never taken from another project.
   const taken = ws.mainId ? null : new Set(workstreams.filter(w => w.id !== ws.id).flatMap(w => [w.mainId, ...w.threadIds]));
   const candidates = eligibleThreadCandidates(null, ws.mainId, ws, taken ? agents.filter(a => !taken.has(a.id)) : agents, workstreams);

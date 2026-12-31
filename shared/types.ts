@@ -735,6 +735,8 @@ export interface WorkstreamView {
   workerRouting?: {
     mode: "server";
     state: "active" | "draining" | "unavailable" | "no-eligible-idea" | "stopped";
+    managed?: boolean;
+    reason?: "disabled" | "herdr-disconnected" | "recovering" | "draining" | "ready" | "no-eligible-idea";
     eligibleIdeas: {idea:string; agent:string; thread:string; generation:number}[];
   };
   id: string;

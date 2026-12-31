@@ -27,6 +27,7 @@ export interface LocalTrialIo {
   screen(pane: string): Promise<string>;
   account(agent: string, session: string): "primary" | "second" | null;
   issue(reason: string): void;
+  onMapChange?(): void;
 }
 
 export type MainVerifier = (ws: string, agent: string, thread: string) => boolean;
@@ -136,10 +137,13 @@ export function createLocalTrial(
     return chat ? { agent: chat.agent, threadId: chat.threadId, generation: Number(changes.get(id)!.n) } : null;
   };
   const quota = trialQuota(m.phase);
+  let herdrOk = false;
   const service = localIdeaService({
     ...desktopCommands(io.context),
     reviewed: completedLegacyReview,
     main: currentMain,
+    herdrHealthy: () => herdrOk,
+    onMapChange: io.onMapChange,
     ...io, registry, runtime, path, profile: { ...base, enabledLocal }, workstream: ws,
     members: m.members?.map(v => v.workstream), phase: m.phase, machine: m.instance,
     quota, resume: quota ? resumeSecondary : undefined,
@@ -152,22 +156,40 @@ export function createLocalTrial(
         .run(m.instance, row.channel, row.id, JSON.stringify(row), Date.now());
     },
   });
-  const next = new Map<string, number>();
+  const nextStored = new Map<string, number>();
+  const nextWorker = new Map<string, number>();
   return {
     ws, service,
     poll(s: Snapshot, lifecycle: WorkerLifecycle, now: number) {
-      if (!["herdr", "registry"].every(source => s.health.some(h => h.source === source && h.ok))) return;
+      const registryOk = s.health.some(h => h.source === "registry" && h.ok);
+      herdrOk = s.health.some(h => h.source === "herdr" && h.ok);
+      if (!herdrOk) {
+        for (const { workstream: id } of streams) service.suspendWorkers(id);
+      }
+      if (!registryOk) return;
       for (const { workstream: id } of streams) {
         try {
           if (!enabledLocal(id) || !s.workstreams?.some(w => w.id === id)) continue;
-          if (!next.has(id)) {
-            service.recover(s, lifecycle, id);
-            next.set(id, 0);
+          if (!service.projectReady(id)) {
+            service.activateProject(s, id);
+            nextStored.set(id, 0);
           } else {
             service.syncLinks(id);
           }
-          if (now >= next.get(id)!) {
-            next.set(id, now + 60_000);
+          if (!herdrOk) {
+            if (now >= (nextStored.get(id) ?? 0)) {
+              nextStored.set(id, now + 60_000);
+              service.deliverStored(id);
+            }
+            continue;
+          }
+          if (!service.workersRecovered(id)) {
+            service.recover(s, lifecycle, id);
+            nextWorker.set(id, 0);
+          }
+          if (now >= (nextWorker.get(id) ?? 0)) {
+            nextWorker.set(id, now + 60_000);
+            nextStored.set(id, now + 60_000);
             service.pump(id);
           }
         } catch { io.issue("trial-poll"); }

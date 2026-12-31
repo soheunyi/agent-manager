@@ -78,7 +78,9 @@ import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
 import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
+import { applyHerdrHealth, classifyHerdrPresence, hasActiveHerdrRegistryState, type HerdrPresence } from "./herdrStatus.ts";
 import { claudeRefusal } from "./claudePeer.ts";
+import { createLocalMapService } from "./localMapService.ts";
 import { createLocalTrial } from "./localTrialCore.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
 import { mainWorkspace, openAgyChat, openOnMac, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
@@ -208,6 +210,10 @@ const transcriptIndexer = new TranscriptIndexer(registry.transcripts, {
 });
 let snapshot: Snapshot = { generatedAt: Date.now(), agents: [], health: [] };
 let snapshotBody = "";
+let herdrSeenLive = false;
+let herdrPresence: HerdrPresence = trialIds.size > 0 ? "disconnected" : "unused";
+let watcherStarted = false;
+let lastWatcherError: string | null = null;
 const herdrFocusedAtByAgentKey = new Map<string, number>();
 const clients = new Set<http.ServerResponse>();
 /** pane ID -> latest raw terminal_title_stripped from herdr agent.list (for launch args). */
@@ -332,16 +338,24 @@ async function runRefresh(): Promise<void> {
   }
   const keepOf = (source: string): ReadonlySet<string> => keep.get(source) ?? new Set();
   let rawHerdrAgents: Awaited<ReturnType<typeof listAgents>> = [];
+  let herdrErrorCode: string | undefined;
   const raw = await collect(
     {
       herdr: async () => {
-        const agents = await listAgents(HERDR_SOCKET);
-        rawHerdrAgents = agents;
-        watcher.setPanes(agents.map((a) => a.pane_id));
-        herdrTerminalTitles = new Map(
-          agents.flatMap((a) => (a.terminal_title_stripped ? [[a.pane_id, a.terminal_title_stripped] as const] : [])),
-        );
-        return agents.map(herdrAgentToView);
+        try {
+          const agents = await listAgents(HERDR_SOCKET);
+          rawHerdrAgents = agents;
+          watcher.setPanes(agents.map((a) => a.pane_id));
+          herdrTerminalTitles = new Map(
+            agents.flatMap((a) => (a.terminal_title_stripped ? [[a.pane_id, a.terminal_title_stripped] as const] : [])),
+          );
+          return agents.map(herdrAgentToView);
+        } catch (err) {
+          herdrErrorCode = err && typeof err === "object" && "code" in err && typeof err.code === "string"
+            ? err.code
+            : undefined;
+          throw err;
+        }
       },
       // Also keeps old parents of Claude subagents that are workstream threads (matched by cliSessionId), and no others.
       "claude-app": () =>
@@ -366,12 +380,27 @@ async function runRefresh(): Promise<void> {
   let peerHeldExchanges: PeerHeldSummaryView[] = [];
   let catalogRevision: string | undefined;
   let hubMailWorkstreams: Snapshot["hubMailWorkstreams"];
-  const health = [...raw.health];
+  let health = [...raw.health];
+  const rawHerdrHealth = raw.health.find((h) => h.source === "herdr");
+  const herdrOk = rawHerdrHealth?.ok === true;
+  if (herdrOk) {
+    herdrSeenLive = true;
+    lastWatcherError = null;
+  }
+  let registryOk = false;
   try {
-    const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
     const rows = registry.reconcile(raw.agents, now, herdrOk, {
       verifyAgySession: (input) => agyCliReader.verify(input, now),
     });
+    herdrPresence = classifyHerdrPresence({
+      herdrOk,
+      errorCode: herdrErrorCode,
+      errorMessage: rawHerdrHealth?.error ?? null,
+      workersConfigured: trialIds.size > 0,
+      herdrSeenLive,
+      hasActiveHerdrState: hasActiveHerdrRegistryState(registry.getDatabase()),
+    });
+    health = applyHerdrHealth(health, herdrPresence);
     dispatchRuntime.followRotatedSessions(trialIds);
     // Keep recent exits and pinned threads visible without reconciling them as live panes.
     const liveIds = new Set([...rows.values()].map((r) => r.id));
@@ -457,9 +486,20 @@ async function runRefresh(): Promise<void> {
       ).all() as { id: string; name: string }[];
     }
     health.push({ source: "registry", ok: true, error: null, count: agents.length });
+    registryOk = true;
   } catch (err) {
+    herdrPresence = classifyHerdrPresence({
+      herdrOk,
+      errorCode: herdrErrorCode,
+      errorMessage: rawHerdrHealth?.error ?? null,
+      workersConfigured: trialIds.size > 0,
+      herdrSeenLive,
+      hasActiveHerdrState: true,
+    });
     health.push({ source: "registry", ok: false, error: err instanceof Error ? err.message : String(err), count: 0 });
   }
+  localMap?.setRegistryHealthy(registryOk);
+  ensureWatcher();
   const usage = workerAuth.usage({ agents, workstreams, ideas }, readVerifiedUsage(now), now);
   const followedMissing = followedUnavailable.length;
   // Synchronous read of cached remote host state (probes run asynchronously off this 5 s loop).
@@ -503,9 +543,9 @@ async function runRefresh(): Promise<void> {
     .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
   for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
-  lifecycle.observe(next, now, rawHerdrAgents);
+  if (herdrOk) lifecycle.observe(next, now, rawHerdrAgents);
   notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
-  if (raw.health.some((h) => h.source === "herdr" && h.ok)) {
+  if (herdrOk) {
     void dispatchRuntime.onRecoveryRefresh(next).catch(err => console.error("dispatch recovery refresh failed:", err));
     const tabs = await listTabs(null, HERDR_SOCKET).catch(() => []);
     if (tabs.some((t) => t.label === "workers")) {
@@ -633,7 +673,15 @@ const trial = createLocalTrial(reservation, registry, dispatchRuntime, {
   screen: pane => readWorkerScreenAnsi(pane, HERDR_SOCKET),
   account: (id, session) => registry.codexWorkerAccount(id, session),
   issue: reason => console.error("Local trial requires reconciliation", reason),
+  onMapChange: scheduleRefresh,
 });
+const localMap = pairedWorkstreams
+  ? undefined
+  : createLocalMapService(reservation, registry, trialIds, {
+      context: actionContext,
+      issue: reason => console.error("Local map request requires reconciliation", reason),
+      onChange: scheduleRefresh,
+    });
 function workerRouting(ws: import("../shared/types.ts").WorkstreamView, s:Snapshot) {
   return describeRouting(ws,s,trialIds.has(ws.id) ? trial?.service : undefined,
     reservation.mode?.phase==="draining");
@@ -908,7 +956,10 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     const p = url.pathname;
     if (p === "/api/act/idea-worker" && method === "POST") {
       if("receipt" in body){
-        const ok=Object.keys(body).length===2 && await ideaWorkers?.confirm(req.socket,body.thread,body.receipt);
+        const ok=Object.keys(body).length===2 && (
+          await ideaWorkers?.confirm(req.socket,body.thread,body.receipt) === true ||
+          await localMap?.requests.confirm(req.socket,body.thread,body.receipt) === true
+        );
         sendJson(res,ok?200:403,{confirmed:!!ok});
         return;
       }
@@ -917,7 +968,10 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
         sendJson(res,refusal.status,refusal.body);
         return;
       }
-      const reply = await ideaWorkerRequest(ideaWorkers, token, req.headers.authorization, body);
+      const handler = typeof body.thread === "string" && localMap?.handlesThread(body.thread)
+        ? localMap.requests
+        : (ideaWorkers ?? localMap?.requests);
+      const reply = await ideaWorkerRequest(handler, token, req.headers.authorization, body);
       sendJson(res, reply.status, reply.body);
       return;
     }
@@ -1079,7 +1133,7 @@ async function handleWrites(req: http.IncomingMessage, res: http.ServerResponse,
     if (ws && method === "DELETE") requireLegacy(ws[1]!);
     if (ws && method === "PATCH" && trialIds.has(ws[1]!)) {
       const id = ws[1]!;
-      const active = trial?.service.admit(id) === true;
+      const active = trial?.service.projectActive(id) === true;
       const w = Object.keys(body).join() === "name" ? renameServerProject(registry, id, body.name, active)
         : changeServerMain(registry, id, body, snapshot.agents, active);
       await refresh();
@@ -1366,11 +1420,21 @@ const server = http.createServer((req, res) => {
   serveStatic(url, res);
 });
 
+function ensureWatcher(): void {
+  if (watcherStarted || (trialIds.size === 0 && herdrPresence === "unused")) return;
+  watcherStarted = true;
+  watcher.start();
+}
+
 watcher.on("change", scheduleRefresh);
-watcher.on("error", (err: Error) => console.error("herdr watcher:", err.message));
+watcher.on("error", (err: Error) => {
+  if (err.message === lastWatcherError) return;
+  lastWatcherError = err.message;
+  console.error("herdr watcher:", err.message);
+});
 
 await refresh();
-watcher.start();
+ensureWatcher();
 remoteMonitor.start();
 transcriptIndexer.start(4000, scheduleRefresh);
 const usageTimer = tokenUsage && setInterval(() => {
@@ -1395,6 +1459,9 @@ server.listen(PORT, HOST, () => {
   ALLOWED_HOSTS.add(`localhost:${listenPort}`);
   setMessageViewOrigin(uiOrigin);
   console.log(`agent-manager on ${uiOrigin}/?token=${token}`);
+  if (herdrPresence === "unused") {
+    console.log("  herdr: not running (optional)");
+  }
   for (const h of snapshot.health) {
     let detail = `error: ${h.error}`;
     if (h.ok && h.source === "codex-app") {
