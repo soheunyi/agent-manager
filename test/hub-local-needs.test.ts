@@ -82,7 +82,7 @@ describe("stopped workers of this computer, with a mounted hub", () => {
   });
 
   it("counts them on every other page", () => {
-    for (const section of ["sessions", "timeline", "search", "phone"] as const) {
+    for (const section of ["sessions", "timeline", "phone"] as const) {
       expect(waiting(page([placed, stray], section))).toBe(2);
     }
   });

@@ -82,7 +82,7 @@
   line-height: 18px;
 }
 .ov :is(h1, h2, h3, p) { margin: 0; }
-.ov :is(.ov-side, .ov-bar, .ov-rail, .ov-map-pane, .ov-talk, .ov-activity, .ov-map-head, .ov-node, .ov-sheet > header, .ov-first, .ov-sessions, .ov-search, .ov-timeline) :is(button, input, textarea) {
+.ov :is(.ov-side, .ov-bar, .ov-rail, .ov-map-pane, .ov-talk, .ov-activity, .ov-map-head, .ov-node, .ov-sheet > header, .ov-first, .ov-sessions, .ov-timeline) :is(button, input, textarea) {
   font-family: inherit;
   letter-spacing: inherit;
 }
@@ -916,23 +916,17 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-filter:focus-within { box-shadow: var(--ov-focus); }
 .ov-filter input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--ov-ink); font-size: 13px; }
 .ov .ov-filter input:focus-visible { box-shadow: none; }
+.ov-sessions > .ov-mark-all { display: block; margin-top: 12px; }
+.ov-sessions > .ov-unmarkable { padding-top: 8px; }
 .ov-session-extras { display: grid; gap: 12px; margin-top: 28px; }
 
-/* One session, and the search for a chat that a message is for. */
-.ov-session, .ov-find { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+/* One session. */
+.ov-session { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .ov-session :is(.convo, .appnote) { min-width: 0; padding: 0; }
 .ov-session .send { align-items: flex-end; }
 .ov-session > label, .ov-session .editor label { display: grid; gap: 4px; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
 .ov-session .editor { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; background: none; }
-.ov-session :is(select, .editor input), .ov-find :is(select, textarea) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 9px; border: 0; border-radius: 8px; background: var(--ov-page); box-shadow: var(--ov-ring); color: var(--ov-ink); font: inherit; font-size: 13px; }
-.ov-find textarea { resize: vertical; }
-.ov-find-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px 16px; }
-.ov-find-row > select { width: auto; margin-right: auto; }
-.ov-find label { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; }
-.ov-find [role="radiogroup"] { display: grid; }
-.ov-find [role="radiogroup"] label { padding: 8px 0; border-top: 1px solid var(--ov-line); }
-.ov-find small { display: block; overflow-wrap: anywhere; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
-.ov-find .ov-problem { color: var(--ov-bad); }
+.ov-session :is(select, .editor input) { box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 9px; border: 0; border-radius: 8px; background: var(--ov-page); box-shadow: var(--ov-ring); color: var(--ov-ink); font: inherit; font-size: 13px; }
 .ov-table button { appearance: none; overflow: hidden; max-width: 100%; padding: 2px 0; border: 0; border-radius: 4px; background: none; color: inherit; font-size: 13px; line-height: 18px; text-align: left; text-overflow: ellipsis; vertical-align: middle; cursor: pointer; }
 .ov-table button.is-strong { font-weight: 500; }
 .ov-table button:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -979,48 +973,18 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-tl-legend .is-finding { margin: 0 2px; }
 .ov-tl-legend i.is-active { height: 4px; background: var(--ov-dash); }
 
-/* Search & Triage */
-.ov-search { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.ov-search-bar { display: flex; flex: none; align-items: center; gap: 10px; box-sizing: border-box; height: 56px; padding: 0 24px 0 18px; border-bottom: 1px solid var(--ov-line); }
-.ov-search-bar > label { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; height: 32px; padding: 0 2px 0 11px; border-radius: 10px; background: var(--ov-fill); color: var(--ov-ink-3); }
-.ov-search-bar > label:focus-within { box-shadow: var(--ov-focus); }
-.ov-search-bar input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--ov-ink); font-size: 14px; }
-.ov .ov-search-bar input:focus-visible { box-shadow: none; }
-.ov-search-bar input::placeholder { color: var(--ov-ink-3); opacity: 1; }
-.ov-toggle { appearance: none; display: flex; flex: none; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border: 0; border-radius: 8px; background: var(--ov-fill); color: var(--ov-ink); font-size: 13px; font-weight: 500; cursor: pointer; }
-.ov-toggle[aria-pressed="true"] { background: var(--ov-select-bg); color: var(--ov-select-ink); }
-.ov-search-body { display: flex; flex: 1; min-height: 0; }
-.ov-hits { flex: 0 1 416px; box-sizing: border-box; min-width: 280px; padding: 13px 8px 24px; overflow-y: auto; border-right: 1px solid var(--ov-line); }
-.ov-hits > .ov-quiet, .ov-hits-head { padding: 0 18px 9px; }
-.ov-hits-head { display: flex; justify-content: space-between; gap: 12px; }
-.ov-hits li > button { appearance: none; display: block; box-sizing: border-box; width: 100%; padding: 12px 18px 13px; border: 0; border-radius: 10px; background: none; color: var(--ov-ink-2); font-size: 13px; line-height: 18px; text-align: left; cursor: pointer; }
-.ov-hits li > button:hover { background: var(--ov-ground); }
-.ov-hits li > button[aria-current] { background: var(--ov-select-bg); }
-.ov-hits li + li { border-top: 1px solid var(--ov-line); }
-.ov-hits li:has([aria-current]), .ov-hits li:has([aria-current]) + li { border-color: transparent; }
-.ov .ov-hits li > button:focus-visible { box-shadow: inset 0 0 0 2px var(--ov-select-ink); }
-.ov-hit-title { display: flex; align-items: center; gap: 8px; color: var(--ov-ink); }
-.ov-hit-title > span { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.ov-hit-title time { flex: none; color: var(--ov-ink-3); font-size: 12px; }
-.ov-hits small { display: block; overflow: hidden; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
-.ov-hit-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; padding-top: 5px; overflow-wrap: anywhere; }
-.ov mark { border-radius: 3px; background: color-mix(in srgb, var(--ov-select) 22%, transparent); color: var(--ov-select-ink); font-weight: 500; }
-.ov-reader { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.ov-reader-empty { padding: 15px 40px; }
-.ov-reader > header { display: flex; flex: none; align-items: center; gap: 8px; padding: 14px 24px 10px 40px; }
-.ov-reader > header > div:not(.ov-group) { flex: 1; min-width: 0; }
-.ov-reader > header :is(h2, p) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ov-reader > header h2 { font-size: 14px; line-height: 20px; font-weight: 500; }
-.ov-reader > header p { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
-.ov-reader-body { flex: 1; min-height: 0; padding: 4px 24px 24px; overflow-y: auto; }
+/* What was said in one session. */
+.ov-reader { display: flex; flex-direction: column; min-width: 0; }
+.ov-reader > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 8px; }
+.ov-reader > header p { flex: 1 1 160px; min-width: 0; color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
+.ov-reader-body { max-height: min(440px, 46vh); padding: 4px 0; border-block: 1px solid var(--ov-line); overflow-y: auto; }
 .ov .ov-reader-body:focus-visible { box-shadow: inset 0 0 0 2px var(--ov-select-ink); }
-.ov-reader-body > .ov-quiet { padding: 0 16px; }
+.ov-reader-body > .ov-quiet { padding: 8px 0; }
 .ov-reader-body > ol { margin: 0; padding: 0; list-style: none; }
-.ov-reader-body > ol > li { display: grid; grid-template-columns: 96px minmax(0, 680px); gap: 16px; padding: 12px 16px; border-radius: 10px; }
-.ov-reader-body > ol > li[aria-current] { background: var(--ov-ground); }
+.ov-reader-body > ol > li { display: grid; grid-template-columns: 96px minmax(0, 680px); gap: 16px; padding: 12px 0; }
 .ov-reader-body > ol > li > div:first-child strong { display: block; font-weight: 500; }
 .ov-reader-body time { color: var(--ov-ink-3); font-size: 12px; line-height: 16px; }
-.ov-reader > .ov-composer { padding: 8px 24px 16px; }
+.ov-reader > .ov-composer { padding: 12px 0 0; }
 
 @media (max-width: 1080px) {
   .ov-agent { grid-template-columns: 12px minmax(0, 1fr) minmax(0, 120px) 108px; }
@@ -1043,16 +1007,9 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
   .ov-tl-name { width: 100%; padding-top: 6px; }
   .ov-tl-track { flex: 1 1 100%; height: 30px; }
   .ov-tl-finding > span { max-width: 200px; }
-  .ov-search-bar { padding: 0 12px; }
-  .ov-search-bar input { font-size: 16px; }
-  .ov-search-bar > .ov-btn { display: none; }
-  .ov-hits { flex: 1; min-width: 0; border: 0; }
-  .ov-reader > header { flex-wrap: wrap; padding: 12px 16px; }
-  .ov-reader > header > div:not(.ov-group) { flex-basis: 60%; }
-  .ov-reader-body { padding: 4px 0 16px; }
+  .ov-reader > header p { flex-basis: 100%; }
   .ov-reader-body > ol > li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .ov-reader-body > ol > li > div:first-child { display: flex; gap: 8px; align-items: baseline; }
-  .ov-reader > .ov-composer { padding: 8px 12px 12px; }
   .ov-bar, .ov-map-head { padding-inline: 16px; }
   .ov-bar { gap: 12px; }
   .ov-section, .ov-first { padding-inline: 16px; }

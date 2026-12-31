@@ -18,7 +18,6 @@ import type { Mention } from "../research/mention.ts";
 import type { Change } from "./MessageBox.tsx";
 import { ideaGlyph, ideaRows, localNeeds, strayNeeds, type World } from "./model.ts";
 import { NeedDock, openOnly } from "./NeedDock.tsx";
-import { SearchPage } from "./SearchPage.tsx";
 import { SessionsPage } from "./SessionsPage.tsx";
 import { NameForm, Rail, type Section } from "./Sidebar.tsx";
 import { hubRow, inOrder, readOrder, streamRow } from "./streams.ts";
@@ -194,8 +193,7 @@ export function OverviewShell({ snapshot, places, now, lost, section, onSection,
   const signIns = authLines(snapshot.usage).map((l) => l.text);
   const common = { frame, rail, banner, snapshot, world, flash, onPlace };
   const page = () => {
-    if (section === "search") return <SearchPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} />;
-    if (section === "sessions") return <SessionsPage {...common} notices={notices} noticeOpen={noticeOpen} onTimeline={() => toSection("timeline")} />;
+    if (section === "sessions") return <SessionsPage {...common} streamEpoch={streamEpoch} drafts={drafts} onDraft={onDraft} notices={notices} noticeOpen={noticeOpen} onTimeline={() => toSection("timeline")} />;
     if (section === "timeline") return <TimelinePage {...common} onBack={() => toSection("sessions")} />;
     if (section !== "workstreams") return plain(<div className="ov-section">{children}</div>);
     if (!current) {

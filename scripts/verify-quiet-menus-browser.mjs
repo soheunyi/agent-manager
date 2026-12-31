@@ -128,7 +128,7 @@ export async function verifyQuietMenus(server, cdp, waitFor, assert, setViewport
 
   // The rail names what is used often. Timeline and Phone access are one step further.
   const rail = () => cdp.evalJs(`__ui.all('.ov-rail-btn').map((e) => e.getAttribute('aria-label').split('.')[0] + (e.getAttribute('aria-current') ? '*' : ''))`);
-  assert(JSON.stringify(await rail()) === JSON.stringify(["Projects*", "Search & Triage", "All sessions", "Settings"]), `Unexpected rail: ${await rail()}`);
+  assert(JSON.stringify(await rail()) === JSON.stringify(["Projects*", "All sessions", "Settings"]), `Unexpected rail: ${await rail()}`);
   await click(".ov-rail button", "All sessions");
   await click(".ov-section-side button", "Timeline");
   await waitFor(() => has(".ov-timeline h1", "Timeline"), "Timeline from All sessions");

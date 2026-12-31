@@ -9,11 +9,10 @@ import { ideaRows, type Glyph } from "./model.ts";
 import type { StreamRow } from "./streams.ts";
 import type { StreamTabsProps } from "./StreamTabs.tsx";
 
-export type Section = "workstreams" | "search" | "sessions" | "timeline" | "phone";
+export type Section = "workstreams" | "sessions" | "timeline" | "phone";
 
 const SECTIONS: { id: Section; icon: IconName; label: string }[] = [
   { id: "workstreams", icon: "workstreams", label: "Projects" },
-  { id: "search", icon: "search", label: "Search & Triage" },
   { id: "sessions", icon: "sessions", label: "All sessions" },
   { id: "phone", icon: "settings", label: "Settings" },
 ];

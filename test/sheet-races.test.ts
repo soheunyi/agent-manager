@@ -1,10 +1,10 @@
-// Answers that arrive late in the sheets of All sessions and Search & Triage: nothing the user wrote is lost, sent
+// Answers that arrive late in the sheets of All sessions: nothing the user wrote is lost, sent
 // twice or sent elsewhere.
 
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { placeIndex } from "../shared/places.ts";
-import type { AgentView, RouterCandidateView, RouterFindResponse, RouterSendResponse } from "../shared/types.ts";
+import type { AgentView } from "../shared/types.ts";
 
 /** Runs one component at a time: a new state renders it again, and unmounting it runs its cleanups. */
 const hooks = vi.hoisted(() => {
@@ -60,19 +60,16 @@ const hooks = vi.hoisted(() => {
 vi.mock("react", async () => ({ ...(await vi.importActual<object>("react")), useState: hooks.useState, useRef: hooks.useRef, useCallback: hooks.useCallback, useMemo: hooks.useMemo, useEffect: hooks.useEffect }));
 
 const api = vi.hoisted(() => ({
-  findRouterTargets: vi.fn(), sendRouterMessage: vi.fn(), patchAgent: vi.fn(), addWorkstreamThread: vi.fn(), createWorkstream: vi.fn(),
-  readTranscriptHistory: vi.fn(), sendPrompt: vi.fn(), listMessages: vi.fn(async () => []), readOutput: vi.fn(async () => ({ text: "" })),
+  patchAgent: vi.fn(), addWorkstreamThread: vi.fn(), createWorkstream: vi.fn(),
+  sendPrompt: vi.fn(), listMessages: vi.fn(async () => []), readOutput: vi.fn(async () => ({ text: "" })),
 }));
 vi.mock("../web/src/api.ts", async () => ({ ...(await vi.importActual<object>("../web/src/api.ts")), ...api }));
 
 import { Conversation } from "../web/src/Conversation.tsx";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
-import { FindChat } from "../web/src/overview/FindChat.tsx";
 import { SessionSheet } from "../web/src/overview/SessionSheet.tsx";
 import { NameForm } from "../web/src/overview/Sidebar.tsx";
 import { TaskEditor } from "../web/src/TaskEditor.tsx";
-import type { SearchTriageProps } from "../web/src/useSearchTriage.ts";
-import { SearchPageProbe, sessionRow, sideRows } from "./searchPageProbe.ts";
 
 type Props = Record<string, any>;
 type Element = ReactElement<Props>;
@@ -101,127 +98,7 @@ const agent = (id: string): AgentView => snapshot.agents.find((a) => a.id === id
 let flash = vi.fn();
 beforeEach(() => {
   flash = vi.fn();
-  for (const fn of [api.findRouterTargets, api.sendRouterMessage, api.patchAgent, api.addWorkstreamThread, api.createWorkstream, api.sendPrompt, api.readTranscriptHistory]) fn.mockReset();
-});
-
-describe("Find a chat for a message", () => {
-  const candidate = (agentId: string): RouterCandidateView => ({
-    agentId, title: agentId, workstreamId: "ws-birds", workstreamName: "Birds", ideaId: null, ideaName: null, placeKind: "main", provider: "claude-app",
-    kind: "claude", liveSessionId: "s", livePaneId: null, requiresConfirmation: false, targetRef: "claude-app:s",
-  } as unknown as RouterCandidateView);
-  const answer = (over: Partial<RouterFindResponse> = {}) => ({ candidates: [candidate("ag-main"), candidate("ag-other")], autoEligible: true, ambiguityReason: null, ...over }) as RouterFindResponse;
-  const arrived = { targetTitle: "Main", deliveryNote: "Queued.", deliveryState: "queued" } as unknown as RouterSendResponse;
-  /** The draft lives in the page, so it is there again after the sheet was closed. */
-  const page = (text: string) => {
-    const kept = { draft: text };
-    const open = () => {
-      const props = () => ({ workstreams: snapshot.workstreams!, draft: kept.draft, flash, onDraft: (next: string | ((now: string) => string)) => {
-        kept.draft = typeof next === "string" ? next : next(kept.draft);
-        view.render(props());
-      } });
-      const view = hooks.mount(FindChat, props());
-      return view;
-    };
-    return { kept, open };
-  };
-  type View = ReturnType<ReturnType<typeof page>["open"]>;
-  const tickAuto = (view: View) => one(view.tree, (el) => el.type === "label" && said(el).includes("Send at once")).props.children[0].props.onChange({ target: { checked: true } });
-  const search = async (view: View) => {
-    (view.tree as Element).props.onSubmit({ preventDefault() {} });
-    await settle();
-  };
-  const sentIds = () => api.sendRouterMessage.mock.calls.map(([req]) => req.draftId);
-
-  it("keeps the ID of a message that may have arrived: from sending at once to Send, for another chat and back, and in a new sheet", async () => {
-    const { open } = page("Compare the priors (retry)");
-    api.findRouterTargets.mockResolvedValue(answer());
-    api.sendRouterMessage.mockRejectedValue(new Error("502"));
-    const view = open();
-    tickAuto(view);
-    await search(view);
-    expect(api.sendRouterMessage.mock.calls[0]![0].mode).toBe("auto");
-    expect(said(view.tree)).toContain("502");
-    labelled(view.tree, "Send").props.onClick();
-    await settle();
-    expect(api.sendRouterMessage.mock.calls[1]![0].mode).toBe("send");
-    all(view.tree, (el) => el.props.type === "radio")[1]!.props.onChange();
-    labelled(view.tree, "Send").props.onClick();
-    await settle();
-    all(view.tree, (el) => el.props.type === "radio")[0]!.props.onChange();
-    view.unmount();
-    const again = open();
-    await search(again);
-    api.sendRouterMessage.mockResolvedValue(arrived);
-    labelled(again.tree, "Send").props.onClick();
-    await settle();
-    const [auto, send, other, last] = sentIds();
-    expect(send).toBe(auto);
-    expect(other).not.toBe(auto);
-    expect(last).toBe(auto);
-  });
-
-  it("gives the same words a new ID once they arrived", async () => {
-    api.findRouterTargets.mockResolvedValue(answer());
-    api.sendRouterMessage.mockResolvedValue(arrived);
-    for (let i = 0; i < 2; i++) {
-      const { open, kept } = page("Any news?");
-      const view = open();
-      await search(view);
-      labelled(view.tree, "Send").props.onClick();
-      await settle();
-      expect(kept.draft).toBe("");
-      expect(said(view.tree)).toContain("Main: Queued.");
-    }
-    expect(new Set(sentIds()).size).toBe(2);
-  });
-
-  it("keeps a message written after the sheet closed, and still says how the first one fared", async () => {
-    const { open, kept } = page("First");
-    const way = later<RouterSendResponse>();
-    api.findRouterTargets.mockResolvedValue(answer());
-    api.sendRouterMessage.mockReturnValue(way.promise);
-    const view = open();
-    await search(view);
-    labelled(view.tree, "Send").props.onClick();
-    view.unmount();
-    one(open().tree, (el) => el.type === "textarea").props.onChange({ target: { value: "Second thought" } });
-    way.resolve(arrived);
-    await settle();
-    expect(kept.draft).toBe("Second thought");
-    expect(flash).toHaveBeenCalledExactlyOnceWith("Main: Queued.", false);
-  });
-
-  it("says that a message failed after the sheet closed, and keeps it", async () => {
-    const { open, kept } = page("Will fail");
-    const way = later<RouterSendResponse>();
-    api.findRouterTargets.mockResolvedValue(answer());
-    api.sendRouterMessage.mockReturnValue(way.promise);
-    const view = open();
-    await search(view);
-    labelled(view.tree, "Send").props.onClick();
-    view.unmount();
-    way.reject(new Error("offline"));
-    await settle();
-    expect(kept.draft).toBe("Will fail");
-    expect(flash).toHaveBeenCalledExactlyOnceWith("offline", true);
-  });
-
-  it("locks every choice while it searches, and sends nothing at once when the sheet closed meanwhile", async () => {
-    const { open, kept } = page("Compare the priors (closed)");
-    const way = later<RouterFindResponse>();
-    api.findRouterTargets.mockReturnValue(way.promise);
-    const view = open();
-    tickAuto(view);
-    await search(view);
-    const fields = all(view.tree, (el) => ["select", "input", "textarea"].includes(el.type as string));
-    expect(fields.map((el) => el.props.disabled)).toEqual([true, true, true]);
-    view.unmount();
-    way.resolve(answer());
-    await settle();
-    expect(api.sendRouterMessage).not.toHaveBeenCalled();
-    expect(kept.draft).toBe("Compare the priors (closed)");
-    expect(flash).toHaveBeenCalledOnce();
-  });
+  for (const fn of [api.patchAgent, api.addWorkstreamThread, api.createWorkstream, api.sendPrompt]) fn.mockReset();
 });
 
 describe("the task and note of a session", () => {
@@ -278,26 +155,6 @@ describe("the task and note of a session", () => {
     way.resolve({});
     await settle();
     expect(field().props.value).toBe("and plot it");
-    view.unmount();
-  });
-});
-
-describe("the chat that is open in Search & Triage", () => {
-  it.each([["stays open beside the list", false], ["closes on a phone, where it hides the list", true]])("%s when a project is chosen", async (_name, narrow) => {
-    const main = agent("ag-main"), sessionId = "claude:main";
-    api.readTranscriptHistory.mockResolvedValue({ sessionId, messages: [{ seq: 1, role: "assistant", body: "Hello", at: 1 }], humanSeenSeq: 1 });
-    const props = {
-      agents: snapshot.agents, workstreams: snapshot.workstreams!, ideas: snapshot.ideas!, now: NOW, flash,
-      triage: { revision: "one", byAgentKey: {}, bySessionId: { [sessionId]: { sessionId, agentKey: main.key, state: "clear", unreadCount: 0 } } },
-    } as unknown as SearchTriageProps;
-    const view = hooks.mount(SearchPageProbe, { ...props, narrow });
-    const reads = () => all(view.tree, (el) => Array.isArray(el.props.messages)).length;
-    all(sessionRow(view.tree, sessionId), (el) => el.type === "button")[0]!.props.onClick();
-    await settle();
-    expect(reads()).toBe(1);
-    sideRows(view.tree).find((r) => r.key === "ws-birds")!.onSelect();
-    await settle();
-    expect(reads()).toBe(narrow ? 0 : 1);
     view.unmount();
   });
 });

@@ -3,7 +3,8 @@
 import { allSessionsGroups, isNativeSubagent, matchesQuery } from "../../../shared/following.ts";
 import { splitMachineKey } from "../../../shared/machineIdentity.ts";
 import { BUSY, busyMs, segments, type Segment, type TimelineResponse } from "../../../shared/timeline.ts";
-import type { AgentView, FindingView, IdeaView, ProviderUsage, Snapshot, UsageWindow, WorkstreamView } from "../../../shared/types.ts";
+import { resolveAgentDot } from "../../../shared/statusDot.ts";
+import type { AgentView, AttentionTriageSnapshot, FindingView, IdeaView, MarkReadItem, ProviderUsage, Snapshot, UsageWindow, WorkstreamView } from "../../../shared/types.ts";
 import { agentGlyph, clock, duration, ideaGlyph, kindName, since, type Glyph, type World } from "./model.ts";
 
 const MIN = 60_000;
@@ -37,6 +38,10 @@ export interface SessionRow {
   older: boolean;
   /** An app started it for itself, such as a subagent. Left out until these are asked for. */
   helper: boolean;
+  /** The session of its transcript. Null where none can be read. */
+  record: string | null;
+  /** What marking it as read covers, as shown in this row, while its last reply is unread. Also set while the row says something else first. */
+  unread: MarkReadItem | null;
 }
 
 export interface SessionGroup {
@@ -61,9 +66,28 @@ export const isHelper = (a: AgentView): boolean => !a.dispatch && (isNativeSubag
 
 /** Every word must be somewhere in what the row shows, or in what the app knows about the chat. */
 export function matchesRow(row: SessionRow, query: string): boolean {
-  const shown = [row.title, row.place, row.kind, row.host].join(" ").toLowerCase();
+  const shown = [row.title, row.place, row.kind, row.host, row.agent ? "" : row.record].join(" ").toLowerCase();
   return query.trim().split(/\s+/).filter(Boolean).every((word) => shown.includes(word.toLowerCase()) || (row.agent !== null && matchesQuery(row.agent, word)));
 }
+
+/** What marking a transcript as read covers, up to the reply that the page shows. */
+export const readUpTo = (sessionId: string, seq: number, uid: string | null | undefined, now: number): MarkReadItem => ({
+  sessionId,
+  displayedHighWaterSeq: seq,
+  ...(uid ? { displayedHighWaterUid: uid } : {}),
+  markSeenNew: true,
+  ...(!uid && !seq ? { seenAt: now } : {}),
+});
+
+/** The session of the transcript that belongs to a chat now, or null. */
+export function recordOf(agent: AgentView, triage: AttentionTriageSnapshot | undefined): string | null {
+  const id = triage?.byAgentKey[agent.key]?.sessionId;
+  return id !== undefined && triage!.bySessionId[id]?.agentKey === agent.key ? id : null;
+}
+
+/** Chats that wait for the user are listed whatever their age, and an unread reply also while the chat does something else. */
+export const waits = (state: SessionState | null): boolean => state === "need" || state === "reply";
+export const inState = (row: SessionRow, state: SessionState): boolean => row.state === state || (state === "reply" && row.unread !== null);
 
 /** `helpers` lists what apps started for themselves too. */
 export function sessionGroups(snapshot: Snapshot, world: World, helpers = false): SessionGroup[] {
@@ -71,7 +95,10 @@ export function sessionGroups(snapshot: Snapshot, world: World, helpers = false)
   const local = snapshot.localMachine?.trim() || "This computer";
   const options = { agents: world.agents, workstreams: world.workstreams, ideas: world.ideas, query: "", showHelpers: true, now };
   const current = new Set(allSessionsGroups({ ...options, showRecent: false }).groups.flatMap((g) => g.agents.map((a) => a.key)));
+  // One that the user connected to a project is a chat of theirs, whoever started it.
+  const helps = (a: AgentView): boolean => isHelper(a) && !["main", "idea"].includes(places.of(a).kind);
   const rowOf = (agent: AgentView): SessionRow => {
+    const record = recordOf(agent, world.triage), said = record === null ? null : world.triage!.bySessionId[record]!;
     const glyph = agentGlyph(agent, world);
     const at = agent.lastActivityAt;
     const state: SessionState = agent.stopped ? "quiet" : glyph === "wait" ? "seen" : glyph === "need" || glyph === "work" || glyph === "reply" ? glyph : agent.herdr || (at !== null && now - at < DAY) ? "seen" : "quiet";
@@ -91,14 +118,16 @@ export function sessionGroups(snapshot: Snapshot, world: World, helpers = false)
         : at ? since(now - at) : "",
       agent,
       older: !current.has(agent.key) || agent.stopped !== undefined,
-      helper: isHelper(agent),
+      helper: helps(agent),
+      record,
+      unread: said && resolveAgentDot(agent, world.triage, world.workstreams, now).status === "done" ? readUpTo(said.sessionId, said.latestAssistantSeq, said.latestAssistantUid, now) : null,
     };
   };
   const groups: SessionGroup[] = allSessionsGroups({ ...options, showRecent: true }).groups.map(({ ws, agents }) => ({
     ws,
     host: null,
     // Helpers that an app starts for itself are not sessions of the user's.
-    rows: agents.filter((a) => helpers || !isHelper(a)).map(rowOf),
+    rows: agents.filter((a) => helpers || !helps(a)).map(rowOf),
   }));
   const remote = new Map<string, SessionRow[]>();
   for (const a of snapshot.remoteInventory?.agents ?? []) {
@@ -106,13 +135,44 @@ export function sessionGroups(snapshot: Snapshot, world: World, helpers = false)
     remote.set(a.machineLabel, [...(remote.get(a.machineLabel) ?? []), {
       key: a.qualifiedId, state, glyph: glyphOf(state), title: a.title, place: "", ideaId: null, kind: kindName(a), host: a.machineLabel,
       active: a.stale ? `Read ${since(now - a.lastSeenAt)}` : state === "work" ? "Now" : state === "need" ? "Waiting" : since(now - a.lastSeenAt),
-      agent: null, older: false, helper: false,
+      agent: null, older: false, helper: false, record: null, unread: null,
     }]);
   }
   for (const [host, rows] of remote) groups.push({ ws: null, host, rows });
   return groups
     .map((g) => ({ ...g, rows: [...g.rows].sort((a, b) => ORDER[a.state] - ORDER[b.state]) }))
     .filter((g) => g.rows.length > 0);
+}
+
+/** The end of each ID, as much of it as tells it from the others. IDs made about the same time begin alike. */
+export function shortIds(ids: readonly string[]): Map<string, string> {
+  const short = new Map<string, string>();
+  let left = [...new Set(ids)];
+  for (let n = 8; left.length > 0; n += 4) {
+    const uses = new Map<string, number>();
+    for (const id of left) uses.set(id.slice(-n), (uses.get(id.slice(-n)) ?? 0) + 1);
+    for (const id of left) if (uses.get(id.slice(-n)) === 1 || id.length <= n) short.set(id, id.slice(-n));
+    left = left.filter((id) => !short.has(id));
+  }
+  return short;
+}
+
+/** Transcripts that belong to no chat in `listed`: nothing is left of the chat but what was said. They are only to be read. */
+export function recordRows(snapshot: Snapshot, world: World, listed: readonly SessionRow[]): SessionRow[] {
+  const taken = new Set(listed.map((r) => r.record));
+  const left = Object.values(world.triage?.bySessionId ?? {}).filter((s) => !taken.has(s.sessionId));
+  const names = shortIds(left.map((s) => s.sessionId.replace(/^[^:]*:/, "")));
+  return left
+    .sort((a, b) => Number(b.turnInProgress ?? false) - Number(a.turnInProgress ?? false) || (b.freshnessAt ?? 0) - (a.freshnessAt ?? 0))
+    .map((s): SessionRow => {
+      const [provider = "", id = ""] = s.sessionId.split(/:(.*)/s), kind = kindName({ kind: provider });
+      const state: SessionState = s.turnInProgress ? "work" : s.freshnessAt !== null && world.now - s.freshnessAt < DAY ? "seen" : "quiet";
+      return {
+        key: s.sessionId, state, glyph: glyphOf(state), title: `${kind} chat ${names.get(id)}`, place: "", ideaId: null, kind,
+        host: snapshot.localMachine?.trim() || "This computer", active: state === "work" ? "Now" : s.freshnessAt !== null ? since(world.now - s.freshnessAt) : "",
+        agent: null, older: false, helper: false, record: s.sessionId, unread: null,
+      };
+    });
 }
 
 export interface UsageBar {

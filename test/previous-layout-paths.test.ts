@@ -7,7 +7,6 @@ import { placeIndex } from "../shared/places.ts";
 import type { AgentView, IdeaLinkView, Snapshot } from "../shared/types.ts";
 import { buildOverviewDataset } from "../web/src/fixtures/overviewFixtures.ts";
 import { decisionRows } from "../web/src/overview/activityLog.ts";
-import { FindChat } from "../web/src/overview/FindChat.tsx";
 import { needsOf, type World } from "../web/src/overview/model.ts";
 import { NeedDock, type NeedActions } from "../web/src/overview/NeedDock.tsx";
 import { matchesRow, sessionGroups } from "../web/src/overview/sessions.ts";
@@ -90,11 +89,4 @@ describe("the sheet of one session", () => {
     expect(sheet(loose, null as never)).not.toContain("In no project");
     expect(sheet(agent("ag-main"))).not.toContain("In no project");
   });
-});
-
-it("Find a chat never sends without a click unless that is ticked", () => {
-  const html = renderToStaticMarkup(createElement(FindChat, { workstreams: snapshot.workstreams!, draft: "Compare the priors", onDraft: noop, flash: noop }));
-  expect(html).toContain("Compare the priors");
-  expect(html).toMatch(/<input type="checkbox"\/>/);
-  expect(html).toContain("Send at once if one chat clearly matches");
 });

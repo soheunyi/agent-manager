@@ -7,7 +7,7 @@
 // - The details of an agent beside the map, or alone where there is no room for both
 // - Single active surface on narrow viewports + Escape handling
 // - All 4 fixture scenarios (ordinary, pending approval, done-with-open-descendant, 30-leaf wide map)
-// - All views (Projects, Agents map, Timeline, All sessions, Search & Triage), and saved settings of removed layouts
+// - All views (Projects, Agents map, Timeline, All sessions), and saved settings of removed layouts
 // - Selection, keyboard focus, and unsent draft preservation across simulated SSE refreshes
 // - Jump to a hidden done agent, Hide done staying off, clearing the selection keeping the camera,
 //   and a narrow drawer opening over a page that stays still
@@ -663,8 +663,8 @@ async function main() {
 
     // 8b. Status marks in fixture mode:
     // - Marks have no numbers and every mark says what it means
-    // - Search & Triage in the rail has no badge
-    // - Mark as read on Search & Triage turns a new reply into a seen one
+    // - All sessions in the rail has no badge
+    // - Mark as read on All sessions takes the new reply off a chat
     await setViewport(cdp, 1280, 860);
     await cdp.send("Page.navigate", { url: `${origin}/?fixture=ordinary` });
     const marks = `.ov-rail .ov-glyph, .ov-streams .ov-glyph, .ov-map-pane .ov-glyph`;
@@ -675,26 +675,28 @@ async function main() {
         count: all.length,
         numbers: all.filter((m) => /\\d/.test(m.textContent || '')).length,
         missingTooltip: all.filter((m) => !(m.querySelector('title')?.textContent || '').trim()).length,
-        searchBadges: document.querySelectorAll('.ov-rail-btn.is-search .ov-glyph, .ov-rail-btn.is-search .ov-count').length,
+        sessionsBadges: document.querySelectorAll('.ov-rail-btn.is-sessions .ov-glyph, .ov-rail-btn.is-sessions .ov-count').length,
         oldUnreadOrStar: [...document.querySelectorAll('.ov-rail *, .ov-streams *')].filter((e) => /[●★]/.test(e.textContent || '')).length,
       };
     })()`);
     assert(markCheck.count > 0, `Expected status marks in ordinary fixture: ${JSON.stringify(markCheck)}`);
     assert(markCheck.numbers === 0, `Status marks must not contain numbers: ${JSON.stringify(markCheck)}`);
     assert(markCheck.missingTooltip === 0, `Every status mark must have a tooltip: ${JSON.stringify(markCheck)}`);
-    assert(markCheck.searchBadges === 0, `Search & Triage must have no badge: ${JSON.stringify(markCheck)}`);
+    assert(markCheck.sessionsBadges === 0, `All sessions must have no badge: ${JSON.stringify(markCheck)}`);
     assert(markCheck.oldUnreadOrStar === 0, `Old unread/star badges must stay removed: ${JSON.stringify(markCheck)}`);
 
-    await cdp.evalJs(`__ui.click('.ov-rail button', 'Search & Triage')`);
-    await waitFor(() => cdp.evalJs(`document.querySelectorAll('.ov-hits .ov-glyph.is-reply').length > 0`), "New reply visible in Search & Triage");
-    await cdp.evalJs(`document.querySelector('.ov-hits .ov-glyph.is-reply').closest('button').click()`);
+    await cdp.evalJs(`__ui.click('.ov-rail button', 'All sessions')`);
+    const row = `.ov-table tr:has(.ov-glyph.is-reply)`;
+    await waitFor(() => cdp.evalJs(`document.querySelectorAll('${row}').length > 0`), "New reply visible on All sessions");
+    const session = await cdp.evalJs(`document.querySelector('${row}').dataset.session`);
+    await cdp.evalJs(`__ui.click('${row} button', 'Details of')`);
     await waitFor(() => cdp.evalJs(`__ui.all('.ov-reader button', 'Mark as read').length === 1`), "Mark as read offered");
     await cdp.evalJs(`__ui.click('.ov-reader button', 'Mark as read')`);
     await waitFor(
-      () => cdp.evalJs(`document.querySelectorAll('.ov-hits .ov-glyph.is-reply').length === 0 && document.querySelectorAll('.ov-hits .ov-glyph.is-seen').length > 0`),
-      "Mark as read turned the new reply into a seen one",
+      () => cdp.evalJs(`document.querySelectorAll('.ov-table tr[data-session="${session}"]').length === 1 && document.querySelectorAll('${row}').length === 0`),
+      "Mark as read took the new reply off the chat, which stays in the list",
     );
-    console.log("PASS [9/10] Status marks: no numbers, tooltips present, Search & Triage has no badge, Mark as read turns a new reply into a seen one");
+    console.log("PASS [9/10] Status marks: no numbers, tooltips present, All sessions has no badge, Mark as read takes the new reply off a chat");
 
     // 10. Normal dist/web build: the live page opens, also with the settings of a removed layout.
     const normalRequests = [];
@@ -728,6 +730,8 @@ async function main() {
     await verifyHubMap(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
     const { verifyQuietMenus } = await import("./verify-quiet-menus-browser.mjs");
     await verifyQuietMenus(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
+    const { verifySessions } = await import("./verify-sessions-browser.mjs");
+    await verifySessions(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
