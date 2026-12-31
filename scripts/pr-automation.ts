@@ -42,8 +42,11 @@ try {
   } else if (command === "disable" && rest.length === 0) {
     const result = disablePrAutomation();
     const ledgerNote = result.ledgerPreserved ? " Existing PR review ledger was preserved." : "";
+    const readyNote = result.pendingReadyHeads > 0
+      ? ` Note: ${result.pendingReadyHeads} saved review report(s) in state "ready" remain unpublished in the preserved ledger.`
+      : "";
     console.log(
-      `PR automation is ${result.changed ? "now" : "already"} disabled (${result.config.configPath}).${ledgerNote}`,
+      `PR automation is ${result.changed ? "now" : "already"} disabled (${result.config.configPath}).${ledgerNote}${readyNote}`,
     );
   } else {
     usage();

@@ -4,17 +4,20 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
+  copyFileSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -122,12 +125,14 @@ function inspectLedgerFile(ledgerPath: string): "absent" | "present" {
   const st = lstatSync(ledgerPath, { throwIfNoEntry: false });
   if (!st) return "absent";
   if (!st.isFile() || st.nlink !== 1 || st.uid !== currentUid() || st.size <= 0) {
-    throw new Error("Invalid PR review ledger file");
+    throw new Error(
+      `Invalid PR review ledger file at ${ledgerPath} (empty, symlinked, or unexpected owner). Restore a valid backup or remove the broken file before re-initializing.`,
+    );
   }
   for (const suffix of ["-journal", "-wal", "-shm"]) {
     const sidecar = lstatSync(ledgerPath + suffix, { throwIfNoEntry: false });
     if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1 || sidecar.uid !== currentUid())) {
-      throw new Error("Invalid PR review ledger sidecar file");
+      throw new Error(`Invalid PR review ledger sidecar file at ${ledgerPath}${suffix}`);
     }
   }
   return "present";
@@ -141,17 +146,25 @@ export function assertValidLedgerSchema(ledgerPath = prReviewLedgerPath()): void
   if (inspectLedgerFile(ledgerPath) !== "present") {
     throw new Error(`Missing PR review ledger at ${ledgerPath}`);
   }
+  const hasJournal = (lstatSync(ledgerPath + "-journal", { throwIfNoEntry: false })?.size ?? 0) > 0;
   const db = new DatabaseSync(ledgerPath, { readOnly: true });
   try {
     db.exec("PRAGMA trusted_schema=OFF");
     for (const table of REQUIRED_LEDGER_TABLES) {
       if (!tableExists(db, table)) {
-        throw new Error(`Invalid PR review ledger schema (missing table "${table}")`);
+        throw new Error(`Invalid PR review ledger schema at ${ledgerPath} (missing table "${table}")`);
       }
     }
     if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
-      throw new Error("Damaged PR review ledger database");
+      throw new Error(`Damaged PR review ledger database at ${ledgerPath}`);
     }
+  } catch (err) {
+    if (hasJournal && err instanceof Error && /readonly/i.test(err.message)) {
+      throw new Error(
+        `PR review ledger at ${ledgerPath} has a pending SQLite rollback journal. Recover it by running a PR review helper once before retrying.`,
+      );
+    }
+    throw err;
   } finally {
     db.close();
   }
@@ -272,7 +285,7 @@ function writeConfigAtomic(home: string, configPath: string, enabled: boolean): 
   }
 }
 
-function assertLedgerSettledForDisable(ledgerPath: string): void {
+function assertLedgerSettledForDisable(ledgerPath: string): { pendingReadyHeads: number } {
   assertValidLedgerSchema(ledgerPath);
   const db = new DatabaseSync(ledgerPath, { readOnly: true });
   try {
@@ -300,6 +313,8 @@ function assertLedgerSettledForDisable(ledgerPath: string): void {
           .get(Date.now(), PAIR_WAIT_MS)) {
       throw new Error("PR automation cannot be disabled while a paired review is still running.");
     }
+    const readyRow = db.prepare("SELECT COUNT(*) AS n FROM heads WHERE state='ready'").get() as { n?: number } | undefined;
+    return { pendingReadyHeads: Number(readyRow?.n ?? 0) };
   } finally {
     db.close();
   }
@@ -367,6 +382,59 @@ with r.ledger():
     pass
 `;
 
+function initializeLedgerAtomically(ledgerPath: string, toolsDir: string): void {
+  const stageHome = mkdtempSync(join(tmpdir(), "am-ledger-init-"));
+  let published = false;
+  const reviewsDir = dirname(ledgerPath);
+  let stagedTarget = "";
+  try {
+    mkdirSync(join(stageHome, ".config"), { mode: 0o700 });
+    mkdirSync(join(stageHome, ".config", "agent-manager"), { mode: 0o700 });
+    const child = spawnSync("python3", ["-I", "-B", "-c", INIT_LEDGER_SCRIPT, toolsDir], {
+      env: { HOME: stageHome, PATH: process.env.PATH },
+      timeout: 15_000,
+      maxBuffer: 4096,
+      encoding: "utf8",
+    });
+    if (child.status !== 0 || child.error) {
+      const detail = (child.stderr || child.error?.message || "python3 failed").trim();
+      throw new Error(`Could not initialize PR review ledger: ${detail}`);
+    }
+    const builtPath = prReviewLedgerPath(stageHome);
+    assertValidLedgerSchema(builtPath);
+    try {
+      mkdirSync(reviewsDir, { mode: 0o700 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    assertSafeDirIfPresent(reviewsDir, "PR review ledger");
+    if (lstatSync(ledgerPath, { throwIfNoEntry: false })) {
+      throw new Error(`PR review ledger already exists at ${ledgerPath}`);
+    }
+    stagedTarget = join(reviewsDir, `.ledger-init-${randomUUID()}.tmp`);
+    copyFileSync(builtPath, stagedTarget);
+    const fd = openSync(stagedTarget, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(stagedTarget, ledgerPath);
+    published = true;
+    flushDir(reviewsDir);
+    assertValidLedgerSchema(ledgerPath);
+  } finally {
+    if (!published && stagedTarget) {
+      try {
+        unlinkSync(stagedTarget);
+      } catch {
+        // Best effort cleanup of unpublished temp file.
+      }
+    }
+    rmSync(stageHome, { recursive: true, force: true });
+  }
+}
+
 export function enablePrAutomation(options?: {
   initLedger?: boolean;
   toolsDir?: string;
@@ -404,17 +472,7 @@ export function enablePrAutomation(options?: {
             `PR automation cannot be enabled while "${mode.project}" has local dispatch ${mode.phase}. Drain and roll back local dispatch first.`,
           );
         }
-        const child = spawnSync("python3", ["-I", "-B", "-c", INIT_LEDGER_SCRIPT, toolsDir], {
-          env: { HOME: home, PATH: process.env.PATH },
-          timeout: 15_000,
-          maxBuffer: 4096,
-          encoding: "utf8",
-        });
-        if (child.status !== 0 || child.error) {
-          const detail = (child.stderr || child.error?.message || "python3 failed").trim();
-          throw new Error(`Could not initialize PR review ledger: ${detail}`);
-        }
-        assertValidLedgerSchema(ledgerPath);
+        initializeLedgerAtomically(ledgerPath, toolsDir);
         initializedLedger = true;
       }
       assertCompatibleModeForEnable(mode, ledgerPath);
@@ -431,6 +489,7 @@ export function disablePrAutomation(): {
   changed: boolean;
   config: PrAutomationConfig;
   ledgerPreserved: boolean;
+  pendingReadyHeads: number;
 } {
   const home = homedir();
   const configPath = prAutomationConfigPath(home);
@@ -454,12 +513,10 @@ export function disablePrAutomation(): {
         // Stopped-profile disable can replace a damaged regular config file once safety checks pass.
       }
       const ledgerExists = inspectLedgerFile(ledgerPath) === "present";
-      if (ledgerExists) {
-        assertLedgerSettledForDisable(ledgerPath);
-      }
+      const pendingReadyHeads = ledgerExists ? assertLedgerSettledForDisable(ledgerPath).pendingReadyHeads : 0;
       writeConfigAtomic(home, configPath, false);
       const config = resolvePrAutomationConfig(home);
-      return { changed: !(priorExplicit && !priorEnabled), config, ledgerPreserved: ledgerExists };
+      return { changed: !(priorExplicit && !priorEnabled), config, ledgerPreserved: ledgerExists, pendingReadyHeads };
     });
   } catch (err) {
     wrapProfileLockError(err);

@@ -51,6 +51,8 @@ function makeHome(prefix: string): string {
 }
 
 function initLedger(home: string): void {
+  mkdirSync(join(home, ".config"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
   execFileSync(
     "python3",
     [
@@ -132,44 +134,76 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
       running.db.close();
     }
 
-    // Active review workstream blocks disable; explicit enable succeeds when writer matches.
+    // Staged or active review workstream blocks disable; staged also blocks enable, active succeeds only when writer matches.
     const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
     const atlas = reg.createWorkstream("Project Atlas", null);
     reg.close();
     const op = trialOperator(() => true);
-    const active = op.activate(op.stage({ workstream: atlas.id }, 0), []);
+    const staged = op.stage({ workstream: atlas.id }, 0);
+    expect(runCli(home, ["disable"]).stderr).toContain("Drain and roll back");
+    expect(runCli(home, ["enable"]).stderr).toContain("staged local dispatch transition");
+    const active = op.activate(staged, []);
     expect(runCli(home, ["disable"]).stderr).toContain("Drain and roll back");
     expect(runCli(home, ["enable"]).status).toBe(0);
     expect(op.rollback(op.drain(active))).toBeNull();
 
-    // Unsettled ledger rows block disable across heads, deliveries, server_merges, second_opinions, paired_reviews.
+    // Unsettled ledger rows block disable across review_writer, heads, deliveries, server_merges, second_opinions, paired_reviews.
     const ledger = new DatabaseSync(prReviewLedgerPath(home));
     try {
-      ledger.exec("INSERT INTO heads(pr,sha,base,author,state) VALUES(1,'a','b','human','running')");
+      ledger.exec("UPDATE review_writer SET mode='server'");
     } finally {
       ledger.close();
+    }
+    expect(runCli(home, ["disable"]).stderr).toContain("server still owns the PR review writer");
+
+    const ledgerHeads = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      ledgerHeads.exec("UPDATE review_writer SET mode='coordinator'");
+      ledgerHeads.exec("INSERT INTO heads(pr,sha,base,author,state) VALUES(1,'a','b','human','running')");
+    } finally {
+      ledgerHeads.close();
     }
     expect(runCli(home, ["disable"]).stderr).toContain("reserved, running, or posting");
 
     const ledger2 = new DatabaseSync(prReviewLedgerPath(home));
     try {
-      ledger2.exec("UPDATE heads SET state='done'");
+      ledger2.exec("UPDATE heads SET state='ready'");
       ledger2.exec("INSERT INTO deliveries VALUES('k1','a1','sending')");
     } finally {
       ledger2.close();
     }
     expect(runCli(home, ["disable"]).stderr).toContain("deliveries are unsettled");
 
+    const ledgerMerges = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      ledgerMerges.exec("UPDATE deliveries SET state='done'");
+      ledgerMerges.exec("CREATE TABLE IF NOT EXISTS server_merges(pr INTEGER, state TEXT)");
+      ledgerMerges.exec("INSERT INTO server_merges VALUES(1,'sending')");
+    } finally {
+      ledgerMerges.close();
+    }
+    expect(runCli(home, ["disable"]).stderr).toContain("server merge is unsettled");
+
+    const ledgerOpinions = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      ledgerOpinions.exec("UPDATE server_merges SET state='merged'");
+      ledgerOpinions.exec("CREATE TABLE IF NOT EXISTS second_opinions(pr INTEGER, state TEXT)");
+      ledgerOpinions.exec("INSERT INTO second_opinions VALUES(1,'running')");
+    } finally {
+      ledgerOpinions.close();
+    }
+    expect(runCli(home, ["disable"]).stderr).toContain("second-opinion review is unsettled");
+
     const ledger3 = new DatabaseSync(prReviewLedgerPath(home));
     try {
-      ledger3.exec("UPDATE deliveries SET state='done'");
+      ledger3.exec("UPDATE second_opinions SET state='saved'");
       ledger3.prepare("INSERT INTO paired_reviews(pr,sha,ticket,request,since_ms,state) VALUES(1,'a','t1','{}',?,'running')").run(Date.now());
     } finally {
       ledger3.close();
     }
     expect(runCli(home, ["disable"]).stderr).toContain("paired review is still running");
 
-    // Once settled (or expired past PAIR_WAIT_MS), disable succeeds and preserves ledger on disk.
+    // Once settled (or expired past PAIR_WAIT_MS), disable succeeds, preserves ledger, and reports unpublished ready heads.
     const ledger4 = new DatabaseSync(prReviewLedgerPath(home));
     try {
       ledger4.prepare("UPDATE paired_reviews SET since_ms=?").run(Date.now() - 60 * 60 * 1000);
@@ -180,6 +214,7 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(disabled.status).toBe(0);
     expect(disabled.stdout).toContain("now disabled");
     expect(disabled.stdout).toContain("preserved");
+    expect(disabled.stdout).toContain('1 saved review report(s) in state "ready"');
     expect(existsSync(prReviewLedgerPath(home))).toBe(true);
     expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: false, source: "config" });
 
