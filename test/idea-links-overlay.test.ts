@@ -1,4 +1,4 @@
-// M5a overlay & UI helper tests: preserves Dagre's authoritative parent tree,
+// M5a overlay & UI helper tests: preserves the authoritative parent tree,
 // filters collab link overlays cleanly, generates valid arc geometry, and keeps FixtureStore isolated.
 
 import { describe, expect, it } from "vitest";
@@ -6,7 +6,7 @@ import type { IdeaLinkView, IdeaView } from "../shared/types.ts";
 import { approveIdeaLink, createIdeaLink, deleteIdeaLink, listIdeaLinks, revokeIdeaLink } from "../web/src/api.ts";
 import { FixtureStore, setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
-import { measureNodeBox, treeLayout, visibleIdeas, type TreeNodeBox } from "../web/src/ideaLayout.ts";
+import { measureNodeBox, stackLayout, visibleIdeas, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "../web/src/ideaLinksLayout.ts";
 
 function makeIdea(id: string, overrides: Partial<IdeaView> = {}): IdeaView {
@@ -49,7 +49,7 @@ function makeLink(id: string, a: string, b: string, overrides: Partial<IdeaLinkV
 }
 
 describe("M5a collab overlay layout & filtering", () => {
-  it("preserves Dagre authoritative parent tree positions bit-for-bit when collab overlays exist", () => {
+  it("preserves the authoritative parent tree positions bit-for-bit when collab overlays exist", () => {
     const nodes: TreeNodeBox[] = [
       { id: "ws-1", parentId: null, ...measureNodeBox("Workstream", 0) },
       { id: "a", parentId: "ws-1", ...measureNodeBox("Branch A", 1) },
@@ -57,9 +57,9 @@ describe("M5a collab overlay layout & filtering", () => {
       { id: "c", parentId: "a", ...measureNodeBox("Leaf C", 2) },
     ];
     const boxes = new Map(nodes.map((n) => [n.id, { width: n.width, height: n.height }]));
-    const baseline = treeLayout(nodes);
+    const baseline = stackLayout(nodes);
 
-    // Collab links are computed strictly AFTER Dagre layout from existing positions.
+    // Collab links are computed strictly AFTER the tree layout from existing positions.
     const links = [
       makeLink("l1", "a", "b", { status: "approved" }),
       makeLink("l2", "b", "c", { status: "proposed" }),
@@ -74,8 +74,8 @@ describe("M5a collab overlay layout & filtering", () => {
       expect(Number.isFinite(geom.labelY)).toBe(true);
     }
 
-    // Re-running Dagre produces identical positions (no collab edges ever enter Dagre).
-    expect(treeLayout(nodes)).toEqual(baseline);
+    // Laying it out again gives identical positions (no collab edges ever enter the tree).
+    expect(stackLayout(nodes)).toEqual(baseline);
   });
 
   it("filters overlays to same-workstream approved/proposed links with both endpoints visible and deduplicates", () => {

@@ -865,15 +865,20 @@ export function IdeaMap(props: IdeaMapProps) {
   const refit = () => {
     userMovedRef.current = false;
   };
+  // What Escape does depends on what covers the map at that moment, so it always asks the latest page.
+  const onExpandedChange = useRef(overview.onExpandedChange);
+  useEffect(() => {
+    onExpandedChange.current = overview.onExpandedChange;
+  });
   useEffect(() => {
     // Beside a conversation a card is always selected, so there Escape only leaves the full view.
     if (!expanded) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !isTyping(e.target!)) overview.onExpandedChange(false);
+      if (e.key === "Escape" && !e.isComposing && !isTyping(e.target!)) onExpandedChange.current(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded, openNode]);
+  }, [expanded]);
   // Show the map only at its saved places, never the automatic tree sliding into them.
   const [settledFor, setSettledFor] = useState<string | null>(null);
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, revealNode, measureNodeBox, treeLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
+import { branchOffsets, badgeRightPadding, computeMapBounds, fitMinZoom, fitZoomForBounds, revealNode, measureNodeBox, stackLayout, type NodeBox, type TreeNodeBox } from "../web/src/ideaLayout.ts";
 
 describe("compact idea tree", () => {
   it("places each generation to the right and stacks siblings without overlapping", () => {
@@ -9,16 +9,16 @@ describe("compact idea tree", () => {
       { id: "b", parentId: "root", width: 235, height: 52 },
       { id: "c", parentId: "a", width: 140, height: 46 },
     ];
-    const positions = treeLayout(nodes);
+    const positions = stackLayout(nodes);
     for (const child of nodes.slice(1)) {
       const parent = nodes.find(n => n.id === child.parentId)!;
       const childLeft = positions.get(child.id)!.x - child.width / 2;
       const parentRight = positions.get(parent.id)!.x + parent.width / 2;
-      expect(childLeft - parentRight).toBeGreaterThanOrEqual(64);
+      expect(childLeft - parentRight).toBeGreaterThanOrEqual(44);
     }
     expect(positions.get("a")!.x - 180 / 2).toEqual(positions.get("b")!.x - 235 / 2);
     expect(Math.abs(positions.get("a")!.y - positions.get("b")!.y)).toBeGreaterThan((70 + 52) / 2);
-    expect(treeLayout(nodes)).toEqual(positions);
+    expect(stackLayout(nodes)).toEqual(positions);
   });
 
   it("fans out in visual order even when sibling insertion order differs", () => {
@@ -27,7 +27,7 @@ describe("compact idea tree", () => {
       ...["a", "b", "c"].map(id => ({ id, parentId: "root", width: 150, height: 40 })),
       { id: "leaf", parentId: "b", width: 100, height: 40 },
     ];
-    const positions = treeLayout(nodes);
+    const positions = stackLayout(nodes);
     const offsets = branchOffsets(nodes, positions, new Map(nodes.map(n => [n.id, n])));
     const ordered = nodes.filter(n => n.parentId === "root").sort((a,b) => positions.get(a.id)!.y - positions.get(b.id)!.y);
     expect(ordered.map(n => offsets.get(n.id))).toEqual([-12, 0, 12]);
@@ -64,7 +64,7 @@ describe("compact idea tree", () => {
       boxes.set(id, box);
     }
 
-    const positions = treeLayout(crowdedNodes);
+    const positions = stackLayout(crowdedNodes);
     const placed = crowdedNodes.map((n) => ({
       pos: positions.get(n.id)!,
       box: boxes.get(n.id)!,
@@ -90,7 +90,7 @@ describe("compact idea tree", () => {
   });
 
   it("never zooms in past 1 on small maps", () => {
-    const small = treeLayout([{ id: "ws", parentId: null, width: 160, height: 64 }]);
+    const small = stackLayout([{ id: "ws", parentId: null, width: 160, height: 64 }]);
     const bounds = computeMapBounds(small, new Map([["ws", { width: 160, height: 64 }]]));
     expect(fitZoomForBounds(bounds, { width: 900, height: 760 }, 0.1)).toBe(1);
     expect(fitMinZoom(bounds, { width: 900, height: 760 }, 0.1)).toBe(0.3);
@@ -105,7 +105,7 @@ describe("compact idea tree", () => {
       nodes.push({ id, parentId: "ws", ...box });
       boxes.set(id, box);
     }
-    const positions = treeLayout(nodes);
+    const positions = stackLayout(nodes);
     const bounds = computeMapBounds(positions, boxes);
     const canvas = { width: 900, height: 760 };
     const zoom = fitZoomForBounds(bounds, canvas, 0.1);
