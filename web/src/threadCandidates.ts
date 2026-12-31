@@ -17,7 +17,7 @@ export function eligibleThreadCandidates(
   workstreams: readonly WorkstreamView[] = [ws],
 ): AgentView[] {
   const coordinatorIds = new Set(workstreams.map((w) => w.coordinatorId).filter((x): x is string => Boolean(x)));
-  const managedMain = nodeIdeaId === null && (ws.workerRouting?.managed ?? ws.workerRouting?.mode === "server");
+  const managedMain = nodeIdeaId === null && (ws.workerStatus?.managed ?? ws.workerRouting?.mode === "server");
   const elsewhere = new Set(workstreams.filter(w => w.id !== ws.id).flatMap(w => w.threadIds));
   const candidates = agents
     .filter((a) => {

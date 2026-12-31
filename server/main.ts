@@ -77,7 +77,7 @@ import { readClaudeSubagents, subagentSessionIds } from "./sources/claudeSubagen
 import { loadOrCreateToken, tokenFromRequest, tokenMatches } from "./auth.ts";
 import { reserveModeAwareService } from "./registryWriter.ts";
 import { changeServerMain, renameServerProject } from "./changeMain.ts";
-import { describeRouting } from "./workerRouting.ts";
+import { describeRouting, describeWorkerStatus } from "./workerRouting.ts";
 import { applyHerdrHealth, classifyHerdrPresence, hasActiveHerdrRegistryState, type HerdrPresence } from "./herdrStatus.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { createLocalMapService } from "./localMapService.ts";
@@ -520,11 +520,15 @@ async function runRefresh(): Promise<void> {
     todoCounts,
     ...(triage ? { triage } : {}),
     ...(hubMailWorkstreams && { hubMailWorkstreams, hubCatalogRevision: catalogRevision }),
+    herdrStatus: herdrPresence,
     peerEdgeCounts,
     ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
   };
   // A concurrent snapshot read must see the route even during pane inspection.
-  for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
+  for (const ws of workstreams) {
+    ws.workerRouting = workerRouting(ws, next);
+    ws.workerStatus = workerStatus(ws, next);
+  }
   snapshot = next;
   track(t => t.refresh(next, usagePoll));
   try {
@@ -542,7 +546,10 @@ async function runRefresh(): Promise<void> {
   void unreadWatch.check(actionContext(), chatAtWork, id => claudeRelay.asked(actionContext(), id))
     .catch(err => console.error("Unread message check failed:", err));
   trial?.poll(next,lifecycle,now);
-  for (const ws of workstreams) ws.workerRouting = workerRouting(ws,next);
+  for (const ws of workstreams) {
+    ws.workerRouting = workerRouting(ws, next);
+    ws.workerStatus = workerStatus(ws, next);
+  }
   if (herdrOk) lifecycle.observe(next, now, rawHerdrAgents);
   notificationDispatcher.scheduleSync(next, refreshHubAlerts(next, hub, hubControl));
   if (herdrOk) {
@@ -684,6 +691,10 @@ const localMap = pairedWorkstreams
     });
 function workerRouting(ws: import("../shared/types.ts").WorkstreamView, s:Snapshot) {
   return describeRouting(ws,s,trialIds.has(ws.id) ? trial?.service : undefined,
+    reservation.mode?.phase==="draining");
+}
+function workerStatus(ws: import("../shared/types.ts").WorkstreamView, s:Snapshot) {
+  return describeWorkerStatus(ws,s,trialIds.has(ws.id) ? trial?.service : undefined,
     reservation.mode?.phase==="draining");
 }
 const ideaWorkers: IdeaRequests | undefined = trial?.service.requests;

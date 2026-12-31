@@ -1552,7 +1552,7 @@ export class DispatchRuntime {
     tabs: readonly HerdrTab[],
     workspaces: readonly { workspace_id: string; label?: string | null }[] = [],
   ): { workstreamId: string; paneId: string; text: string }[] {
-    this.followRotatedSessions(new Set(s.workstreams?.filter(w => w.workerRouting?.managed ?? w.workerRouting?.mode === "server").map(w => w.id)));
+    this.followRotatedSessions(new Set(s.workstreams?.filter(w => w.workerStatus?.managed ?? w.workerRouting?.mode === "server").map(w => w.id)));
     const dr = this.findDispatchReg();
     const dispatchedIds = new Set(dr ? dr.dispatchedWorkers().filter((r) => r.closed_at == null).map((r) => r.agent_id) : []);
     const wsList = s.workstreams ?? [];

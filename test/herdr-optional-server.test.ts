@@ -10,7 +10,7 @@ import { WebSocketServer } from "ws";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Snapshot, WorkstreamView } from "../shared/types.ts";
 import { applyHerdrHealth, classifyHerdrPresence, hasActiveHerdrRegistryState } from "../server/herdrStatus.ts";
-import { describeRouting } from "../server/workerRouting.ts";
+import { describeRouting, describeWorkerStatus } from "../server/workerRouting.ts";
 import { createLocalMapService } from "../server/localMapService.ts";
 import { localTrial, trialStore } from "../server/localTrial.ts";
 import { ExecutionStore } from "../server/executionStore.ts";
@@ -312,7 +312,10 @@ describe("Herdr presence classification and routing metadata", () => {
       }],
     });
     expect(describeRouting(ws, snap(false))).toEqual({
-      mode: "server", state: "unavailable", managed: false, reason: "disabled", eligibleIdeas: [],
+      mode: "server", state: "unavailable", eligibleIdeas: [],
+    });
+    expect(describeWorkerStatus(ws, snap(false))).toEqual({
+      managed: false, reason: "disabled",
     });
 
     const svc = {
@@ -321,27 +324,41 @@ describe("Herdr presence classification and routing metadata", () => {
     } as unknown as Parameters<typeof describeRouting>[2];
 
     expect(describeRouting(ws, snap(false), svc, false)).toEqual({
-      mode: "server", state: "unavailable", managed: true, reason: "herdr-disconnected", eligibleIdeas: [],
+      mode: "server", state: "unavailable", eligibleIdeas: [],
+    });
+    expect(describeWorkerStatus(ws, snap(false), svc, false)).toEqual({
+      managed: true, reason: "herdr-disconnected",
     });
     expect(describeRouting(ws, snap(true), svc, true)).toEqual({
-      mode: "server", state: "draining", managed: true, reason: "draining", eligibleIdeas: [],
+      mode: "server", state: "draining", eligibleIdeas: [],
+    });
+    expect(describeWorkerStatus(ws, snap(true), svc, true)).toEqual({
+      managed: true, reason: "draining",
     });
     expect(describeRouting(ws, snap(true), svc, false)).toEqual({
-      mode: "server", state: "active", managed: true, reason: "ready",
+      mode: "server", state: "active",
       eligibleIdeas: [{ idea: "idea1", agent: "ag1", thread: "t1", generation: 1 }],
+    });
+    expect(describeWorkerStatus(ws, snap(true), svc, false)).toEqual({
+      managed: true, reason: "ready",
     });
     (svc!.admit as ReturnType<typeof vi.fn>).mockReturnValueOnce(false);
     expect(describeRouting(ws, snap(true), svc, false)).toEqual({
-      mode: "server", state: "unavailable", managed: true, reason: "recovering", eligibleIdeas: [],
+      mode: "server", state: "unavailable", eligibleIdeas: [],
+    });
+    (svc!.admit as ReturnType<typeof vi.fn>).mockReturnValueOnce(false);
+    expect(describeWorkerStatus(ws, snap(true), svc, false)).toEqual({
+      managed: true, reason: "recovering",
     });
 
-    // MainPicker: non-worker project (managed: false) joins thread before PATCHing Main.
+    // MainPicker: non-worker project (workerStatus.managed: false) joins thread before PATCHing Main.
     const addSpy = vi.spyOn(webApi, "addWorkstreamThread").mockResolvedValue({});
     const patchSpy = vi.spyOn(webApi, "patchWorkstream").mockResolvedValue({});
     const chat = view({ id: "c1", key: "codex-app:c1", source: "codex-app", kind: "codex", app: { id: "c1", model: null } });
     const nonWorkerWs: WorkstreamView = {
       ...ws,
       workerRouting: describeRouting(ws, snap(false)),
+      workerStatus: describeWorkerStatus(ws, snap(false)),
     };
     const picker = MainPicker({ ws: nonWorkerWs, agents: [chat], workstreams: [nonWorkerWs], run: vi.fn() });
     expect(renderToStaticMarkup(picker)).toContain('value="c1"');
@@ -926,14 +943,18 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
     const headers = { Authorization: "Bearer " + TOKEN, "content-type": "application/json" };
 
     // Clean unused startup: no Herdr health error, optional notice, zero watcher spam, no receipts table yet.
-    expect(stdout).toContain("herdr: not running (optional)");
+    await vi.waitFor(() => expect(stdout).toContain("herdr: not running (optional)"), { timeout: 6000 });
     expect(stderr).not.toContain("herdr watcher:");
     const snap = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+    expect(snap.herdrStatus).toBe("unused");
     expect(snap.health.some(entry => entry.source === "herdr")).toBe(false);
     expect(snap.health).toContainEqual(expect.objectContaining({ source: "registry", ok: true }));
     expect(snap.health).toContainEqual(expect.objectContaining({ source: "codex-app", ok: true }));
     expect(snap.workstreams?.find(w => w.id === ws)?.workerRouting).toEqual({
-      mode: "server", state: "unavailable", managed: false, reason: "disabled", eligibleIdeas: [],
+      mode: "server", state: "unavailable", eligibleIdeas: [],
+    });
+    expect(snap.workstreams?.find(w => w.id === ws)?.workerStatus).toEqual({
+      managed: false, reason: "disabled",
     });
     expect(h.registry.getDatabase().prepare("SELECT 1 FROM sqlite_master WHERE name='local_map_receipts'").get()).toBeUndefined();
 
@@ -1093,9 +1114,13 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
 
     // Phase A (Normal live Herdr): active routing + dispatch 1 running worker.
     const liveSnap = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+    expect(liveSnap.herdrStatus).toBe("connected");
     expect(liveSnap.health).toContainEqual(expect.objectContaining({ source: "herdr", ok: true }));
     expect(liveSnap.workstreams?.find(w => w.id === ws)?.workerRouting).toMatchObject({
-      mode: "server", state: "active", managed: true, reason: "ready",
+      mode: "server", state: "active",
+    });
+    expect(liveSnap.workstreams?.find(w => w.id === ws)?.workerStatus).toEqual({
+      managed: true, reason: "ready",
     });
 
     await verifiedCall("idea-1", {
@@ -1123,9 +1148,13 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
     await herdr.stop();
     await vi.waitFor(async () => {
       const s = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+      expect(s.herdrStatus).toBe("disconnected");
       expect(s.health).toContainEqual(expect.objectContaining({ source: "herdr", ok: false }));
       expect(s.workstreams?.find(w => w.id === ws)?.workerRouting).toEqual({
-        mode: "server", state: "unavailable", managed: true, reason: "herdr-disconnected", eligibleIdeas: [],
+        mode: "server", state: "unavailable", eligibleIdeas: [],
+      });
+      expect(s.workstreams?.find(w => w.id === ws)?.workerStatus).toEqual({
+        managed: true, reason: "herdr-disconnected",
       });
     }, { timeout: 8000 });
 
@@ -1227,9 +1256,13 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
 
     // Snapshot reports real outage, running/queued attempts are preserved, and map ops + Main change work immediately!
     const downSnap = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+    expect(downSnap.herdrStatus).toBe("disconnected");
     expect(downSnap.health).toContainEqual(expect.objectContaining({ source: "herdr", ok: false }));
     expect(downSnap.workstreams?.find(w => w.id === ws)?.workerRouting).toEqual({
-      mode: "server", state: "unavailable", managed: true, reason: "herdr-disconnected", eligibleIdeas: [],
+      mode: "server", state: "unavailable", eligibleIdeas: [],
+    });
+    expect(downSnap.workstreams?.find(w => w.id === ws)?.workerStatus).toEqual({
+      managed: true, reason: "herdr-disconnected",
     });
     const restartFinding = await verifiedCall("idea-1", {
       op: "record-finding", key: "out-f2", text: "Recorded after restart without Herdr",
@@ -1257,8 +1290,12 @@ describe("End-to-end HTTP server without Herdr and across Herdr outages", () => 
     // Worker routing recovers, surviving worker result delivers once, and queued q-1 dispatches once!
     await vi.waitFor(async () => {
       const s = await (await fetch(base() + "/api/snapshot", { headers })).json() as Snapshot;
+      expect(s.herdrStatus).toBe("connected");
       expect(s.workstreams?.find(w => w.id === ws)?.workerRouting).toMatchObject({
-        mode: "server", state: "active", managed: true, reason: "ready",
+        mode: "server", state: "active",
+      });
+      expect(s.workstreams?.find(w => w.id === ws)?.workerStatus).toEqual({
+        managed: true, reason: "ready",
       });
     }, { timeout: 10000 });
 
