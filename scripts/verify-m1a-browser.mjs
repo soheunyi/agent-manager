@@ -477,7 +477,7 @@ async function main() {
     assert(allOverflow <= 1, `All sessions overflow at 360px: +${allOverflow}px`);
     await cdp.evalJs(`__ui.click('button', 'Show the sidebar')`);
     await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-drawer'))`), "Drawer for Timeline");
-    await cdp.evalJs(`__ui.click('.ov-rail button', 'Timeline')`);
+    await cdp.evalJs(`__ui.click('.ov-section-side button', 'Timeline')`);
     await waitFor(() => cdp.evalJs(`Boolean(document.querySelector('.ov-timeline'))`), "Timeline section rendered");
     const timelineOverflow = await overflow();
     assert(timelineOverflow <= 1, `Timeline overflow at 360px: +${timelineOverflow}px`);
@@ -726,6 +726,8 @@ async function main() {
     await verifyHubMail(normalSrv, cdp, waitFor, assert);
     const { verifyHubMap } = await import("./verify-hub-map-browser.mjs");
     await verifyHubMap(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
+    const { verifyQuietMenus } = await import("./verify-quiet-menus-browser.mjs");
+    await verifyQuietMenus(normalSrv, cdp, waitFor, assert, setViewport, saveShot);
     const normalLeaks = normalRequests.filter((u) => {
       if (u.startsWith("data:") || u.startsWith("blob:")) return false;
       const parsed = new URL(u);
