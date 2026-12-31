@@ -23,6 +23,7 @@ import { localIdeaService } from "./localIdeaService.ts";
 import { localReviewService } from "./localReviewService.ts";
 import { mainException } from "./mainExceptions.ts";
 import { finishedReview, trialReview } from "./trialReview.ts";
+import { assertPrAutomationReady, resolvePrAutomationConfig } from "./prAutomationConfig.ts";
 import { isReviewProject, sameProject } from "./reviewProject.ts";
 
 export function desktopCommands(context:()=>ActionContext, connect=withIdeaResultOwner) {
@@ -84,8 +85,17 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const receipt = pin.get(ws,m.instance,m.generation);
   if (!receipt || receipt.store !== trialStoreIdentity(path, receipt.store) ||
       !sameProject(receipt.project, registry.getWorkstream(ws)?.name)) throw Error("Invalid local trial receipt");
-  const writer = isReviewProject(receipt.project) ? trialReview(m,"verify") : null;
-  if (isReviewProject(receipt.project) && !writer) throw Error("Missing review binding");
+  const prConfig = resolvePrAutomationConfig();
+  const reviewProject = isReviewProject(receipt.project);
+  if (reviewProject && !prConfig.enabled && prConfig.source !== "config") {
+    throw Error(
+      `PR automation is not configured for "${String(receipt.project)}". Enable developer PR automation or explicitly disable it first.`,
+    );
+  }
+  const usePr = prConfig.enabled && reviewProject;
+  if (usePr) assertPrAutomationReady(prConfig);
+  const writer = usePr ? trialReview(m,"verify") : null;
+  if (usePr && !writer) throw Error("Missing review binding");
   const enabledLocal = (id:string) => {
     try {
       const current = pin.get(ws,m.instance,m.generation);
@@ -103,7 +113,7 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   // One watch per workstream. A second one could restart the time that merge answers in Main rely on.
   const mains = new Map(streams.map(({workstream:id}) => [id,watchMain(db,id,main)]));
   // Before the service starts: its owner lookups stop for good when the stored schema changes after that.
-  const binding = mainBinding(db,ws);
+  const binding = writer ? mainBinding(db,ws) : null;
   // The watch keeps a clock time, which can repeat. Count its updates, so that no two bindings of Main are equal.
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS main_changes(workstream TEXT PRIMARY KEY, n INTEGER NOT NULL);
     CREATE TEMP TRIGGER IF NOT EXISTS main_changed AFTER UPDATE ON temp.main_since
@@ -118,21 +128,23 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
     ...desktopCommands(io.context),
-    async review(b,job,current) {
-      if (!review || b.workstream !== ws) throw Error("No review writer");
-      const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
-      if (!current()) throw Error("Owner changed");
-      if (needsMain(job.op,result.opinion?.verdict)) {
-        const item={kind:job.op==="dispute"?"review-dispute" as const:job.op,pr:job.pr,head:job.head};
-        const notice=await mainException(io.context(),{workstream:ws,permits:main},item);
-        return {...result,notice:notice.status};
-      }
-      return result;
-    },
+    ...(writer ? {
+      async review(b,job,current) {
+        if (!review || b.workstream !== ws) throw Error("No review writer");
+        const result=await review.command(b,job,current) as {state:string;opinion?:{verdict:string}};
+        if (!current()) throw Error("Owner changed");
+        if (needsMain(job.op,result.opinion?.verdict)) {
+          const item={kind:job.op==="dispute"?"review-dispute" as const:job.op,pr:job.pr,head:job.head};
+          const notice=await mainException(io.context(),{workstream:ws,permits:main},item);
+          return {...result,notice:notice.status};
+        }
+        return result;
+      },
+      reviewed: finishedReview,
+    } : {}),
     main: currentMain,
     ...io,registry,runtime,path,profile:{...base,enabledLocal},workstream:ws,
     members:m.members?.map(v=>v.workstream), phase:m.phase,machine:m.instance,
-    reviewed: writer ? finishedReview : undefined,
     quota, resume: quota ? resumeSecondary : undefined,
     alert: async (item,workstream=ws) => {
       const r=await mainException(io.context(),{workstream,permits:main},item);
@@ -149,10 +161,10 @@ export function localTrial(reservation: ReturnType<typeof reserveModeAwareServic
     lookup:idea=>service.owners.byIdea(idea),inbox:desktopInbox(io.context),issue:io.issue,
     main:()=>{
       const chat=mains.get(ws)!();
-      return chat && {...chat,binding:binding()};
+      return chat && {...chat,binding:binding!()};
     },
     ask:async (asked,pr,nonce,text)=>{
-      const permits=(id:string,agent:string,thread:string)=>main(id,agent,thread) && binding()===asked;
+      const permits=(id:string,agent:string,thread:string)=>main(id,agent,thread) && binding!()===asked;
       return (await mainException(io.context(),{workstream:ws,permits},{kind:"merge-approval",pr,nonce,text})).status==="recorded";
     },
   });

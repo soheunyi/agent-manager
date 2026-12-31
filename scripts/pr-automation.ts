@@ -21,14 +21,18 @@ try {
     const status = inspectPrAutomation();
     console.log(`PR automation: ${status.enabled ? "enabled" : "disabled"} (${status.source})`);
     console.log(`Config: ${status.configPath} (${status.configExists ? "present" : "absent"})`);
-    console.log(`Review ledger: ${status.ledgerPath} (${status.ledgerExists ? "present" : "absent"})`);
+    const ledgerState = status.ledgerBusy ? "busy" : status.ledgerExists ? "present" : "absent";
+    console.log(`Review ledger: ${status.ledgerPath} (${ledgerState})`);
+    if (status.ledgerBusy && status.ledgerError) {
+      console.log(`Note: ${status.ledgerError}`);
+    }
     if (status.missingTools.length > 0) {
       console.log(`Missing PR tools in ${status.toolsDir}: ${status.missingTools.join(", ")}`);
     } else {
       console.log(`PR tools: ok (${status.toolsDir})`);
     }
     if (!status.ready) {
-      console.error("PR automation is enabled but required tools or review ledger are missing or damaged.");
+      console.error(status.ledgerError ?? "PR automation is enabled but required tools are missing.");
       process.exitCode = 1;
     }
   } else if (command === "enable") {

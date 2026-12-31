@@ -80,6 +80,7 @@ import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { localTrial } from "./localTrial.ts";
+import { assertPrAutomationReady, resolvePrAutomationConfig } from "./prAutomationConfig.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
 import { mainWorkspace, openAgyChat, openOnMac, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
@@ -137,6 +138,10 @@ const MAX_PROMPT_CHARS = 20_000;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WEB_DIR = path.join(ROOT, "dist", "web");
+
+// Fail closed on missing or damaged developer PR config before taking runtime locks.
+const prConfig = resolvePrAutomationConfig();
+assertPrAutomationReady(prConfig);
 
 // Reserve before token creation, registry migrations, watchers or dispatch.
 const reservation = reserveModeAwareService();

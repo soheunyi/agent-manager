@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { LocalMode } from "./registryWriter.ts";
 import { trialStore } from "./localTrial.ts";
+import { resolvePrAutomationConfig } from "./prAutomationConfig.ts";
 import { isReviewProject } from "./reviewProject.ts";
 
 function durable(path:string, digest=false) {
@@ -51,9 +52,12 @@ export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"ac
   const reviews=join(root,"reviews","pr-review.db");
   // Before enrollment the ledger is optional and shared across workstreams.
   // For an active review writer a missing ledger still blocks migration.
-  if (operation==="retire" && m.phase==="staged") {
+  if ((operation==="retire" || operation==="rollback") && m.phase==="staged") {
     if (lstatSync(reviews,{throwIfNoEntry:false})) sources.push(reviews);
-  } else if (isReviewProject(project)) sources.push(reviews);
+  } else if (isReviewProject(project)) {
+    const prConfig = resolvePrAutomationConfig();
+    if (prConfig.enabled || prConfig.source !== "config") sources.push(reviews);
+  }
   const store=trialStore(m.instance);
   if (lstatSync(store,{throwIfNoEntry:false})) sources.push(store);
   const files=sources.map(path=>{

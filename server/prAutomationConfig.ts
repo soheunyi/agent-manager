@@ -3,9 +3,11 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   copyFileSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -40,6 +42,8 @@ export interface PrAutomationStatus {
   readonly configExists: boolean;
   readonly ledgerPath: string;
   readonly ledgerExists: boolean;
+  readonly ledgerBusy: boolean;
+  readonly ledgerError: string | null;
   readonly toolsDir: string;
   readonly missingTools: readonly string[];
   readonly ready: boolean;
@@ -123,17 +127,23 @@ function readConfigFile(home: string, configPath: string): { version: 1; enabled
 function inspectLedgerFile(ledgerPath: string): "absent" | "present" {
   assertSafeDirIfPresent(dirname(ledgerPath), "PR review ledger");
   const st = lstatSync(ledgerPath, { throwIfNoEntry: false });
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    const sidecar = lstatSync(ledgerPath + suffix, { throwIfNoEntry: false });
+    if (!sidecar) continue;
+    if (!st) {
+      throw new Error(
+        `Orphaned PR review ledger sidecar at ${ledgerPath}${suffix} without ${ledgerPath}. Restore the ledger or remove the leftover sidecar before retrying.`,
+      );
+    }
+    if (!sidecar.isFile() || sidecar.nlink !== 1 || sidecar.uid !== currentUid()) {
+      throw new Error(`Invalid PR review ledger sidecar file at ${ledgerPath}${suffix}`);
+    }
+  }
   if (!st) return "absent";
   if (!st.isFile() || st.nlink !== 1 || st.uid !== currentUid() || st.size <= 0) {
     throw new Error(
       `Invalid PR review ledger file at ${ledgerPath} (empty, symlinked, or unexpected owner). Restore a valid backup or remove the broken file before re-initializing.`,
     );
-  }
-  for (const suffix of ["-journal", "-wal", "-shm"]) {
-    const sidecar = lstatSync(ledgerPath + suffix, { throwIfNoEntry: false });
-    if (sidecar && (!sidecar.isFile() || sidecar.nlink !== 1 || sidecar.uid !== currentUid())) {
-      throw new Error(`Invalid PR review ledger sidecar file at ${ledgerPath}${suffix}`);
-    }
   }
   return "present";
 }
@@ -225,15 +235,25 @@ export function inspectPrAutomation(options?: {
   const missingTools = missingPrTools(toolsDir);
   const ledgerExists = inspectLedgerFile(config.ledgerPath) === "present";
   let ledgerValid = false;
+  let ledgerBusy = false;
+  let ledgerError: string | null = null;
   if (ledgerExists) {
     try {
       assertValidLedgerSchema(config.ledgerPath);
       ledgerValid = true;
-    } catch {
-      ledgerValid = false;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/database is locked|SQLITE_BUSY/i.test(msg)) {
+        ledgerBusy = true;
+        ledgerError = `PR review ledger at ${config.ledgerPath} is currently busy (another process holds a write lock).`;
+      } else {
+        ledgerError = msg;
+      }
     }
+  } else if (config.enabled) {
+    ledgerError = `Missing PR review ledger at ${config.ledgerPath}`;
   }
-  const ready = !config.enabled || (ledgerValid && missingTools.length === 0);
+  const ready = !config.enabled || ((ledgerValid || ledgerBusy) && missingTools.length === 0);
   return Object.freeze({
     enabled: config.enabled,
     source: config.source,
@@ -241,6 +261,8 @@ export function inspectPrAutomation(options?: {
     configExists: config.source === "config",
     ledgerPath: config.ledgerPath,
     ledgerExists,
+    ledgerBusy,
+    ledgerError,
     toolsDir,
     missingTools: Object.freeze(missingTools),
     ready,
@@ -384,7 +406,6 @@ with r.ledger():
 
 function initializeLedgerAtomically(ledgerPath: string, toolsDir: string): void {
   const stageHome = mkdtempSync(join(tmpdir(), "am-ledger-init-"));
-  let published = false;
   const reviewsDir = dirname(ledgerPath);
   let stagedTarget = "";
   try {
@@ -408,23 +429,23 @@ function initializeLedgerAtomically(ledgerPath: string, toolsDir: string): void 
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
     assertSafeDirIfPresent(reviewsDir, "PR review ledger");
-    if (lstatSync(ledgerPath, { throwIfNoEntry: false })) {
-      throw new Error(`PR review ledger already exists at ${ledgerPath}`);
-    }
     stagedTarget = join(reviewsDir, `.ledger-init-${randomUUID()}.tmp`);
     copyFileSync(builtPath, stagedTarget);
+    chmodSync(stagedTarget, 0o600);
     const fd = openSync(stagedTarget, "r");
     try {
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    renameSync(stagedTarget, ledgerPath);
-    published = true;
+    // Atomic fail-on-EEXIST publish so a concurrent helper creating the ledger is never overwritten.
+    linkSync(stagedTarget, ledgerPath);
+    unlinkSync(stagedTarget);
+    stagedTarget = "";
     flushDir(reviewsDir);
     assertValidLedgerSchema(ledgerPath);
   } finally {
-    if (!published && stagedTarget) {
+    if (stagedTarget) {
       try {
         unlinkSync(stagedTarget);
       } catch {

@@ -17,6 +17,7 @@ import { initializeMapReceipts } from "./ideaMapRequests.ts";
 import { initializeDecisions } from "./workerDecisions.ts";
 import { enrollWorkstream, initializeIdeaPins, type IdeaOwner } from "./ideaOwnership.ts";
 import { primaryIdeaThread } from "./localIdeaProfile.ts";
+import { resolvePrAutomationConfig } from "./prAutomationConfig.ts";
 import { isReviewProject, sameProject } from "./reviewProject.ts";
 
 type Mode = Readonly<LocalMode>;
@@ -70,6 +71,14 @@ function requireSettled(m:Mode) {
   } finally { store.close(); }
 }
 
+function requireReviewHandover(project: string): boolean {
+  if (!isReviewProject(project)) return false;
+  const prConfig = resolvePrAutomationConfig();
+  if (prConfig.enabled) return true;
+  if (prConfig.source === "config") return false;
+  throw Error(`PR automation is not configured for "${project}". Enable developer PR automation or explicitly disable it first.`);
+}
+
 export function trialOperator(reconciled:Reconcile) {
   return {
     stage(target:ModeTarget, expectedEpoch:number) {
@@ -79,6 +88,7 @@ export function trialOperator(reconciled:Reconcile) {
       return changeLocalMode({op:"activate",expected},mode=>{
         requireState(reconciled(mode,"activate")===true);
         return withRegistry(mode,(db,project)=>{
+          const reviewHandover = requireReviewHandover(project);
           trialBackup(mode,project,"activate");
           tables(db);
           const file = trialStore(mode.instance);
@@ -97,7 +107,7 @@ export function trialOperator(reconciled:Reconcile) {
           }
           const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id) };
           enrollWorkstream(db,policy,mode.workstream,owners);
-          if (isReviewProject(project)) trialReview(mode,"activate");
+          if (reviewHandover) trialReview(mode,"activate");
           return true;
         });
       })!;
@@ -127,7 +137,9 @@ export function trialOperator(reconciled:Reconcile) {
     extend(expected:Mode, member:LocalMember, owners:readonly IdeaOwner[]) {
       return changeLocalMode({op:"extend",expected,member},mode=>{
         const target=mode.members!.at(-1)!;
-        requireState(!isReviewProject(target.project) && reconciled(mode,"extend")===true);
+        const prConfig = resolvePrAutomationConfig();
+        const allowReviewName = prConfig.source === "config" && !prConfig.enabled;
+        requireState((allowReviewName || !isReviewProject(target.project)) && reconciled(mode,"extend")===true);
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
@@ -153,7 +165,7 @@ export function trialOperator(reconciled:Reconcile) {
           try {
             if ([mode,...(mode.members??[])].some(m=>store.openAttempts(m.workstream).some(a=>a.state==="queued"))) return false;
           } finally { store.close(); }
-          if (isReviewProject(project)) trialReview(mode,"drain");
+          if (requireReviewHandover(project)) trialReview(mode,"drain");
           return true;
         });
       })!;
@@ -162,6 +174,9 @@ export function trialOperator(reconciled:Reconcile) {
       return changeLocalMode({op:"rollback",expected},mode=>{
         requireState(reconciled(mode,"rollback")===true);
         return withRegistry(mode,(db,project)=>{
+          const reviewHandover = mode.phase === "staged" && !resolvePrAutomationConfig().enabled
+            ? false
+            : requireReviewHandover(project);
           trialBackup(mode,project,"rollback");
           const receipt=installed(db,"local_trial") && db.prepare("SELECT * FROM local_trial WHERE instance=?")
             .get(mode.instance);
@@ -170,7 +185,7 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
             requireSettled(mode);
           } else requireState(mode.phase==="staged");
-          if (isReviewProject(project)) trialReview(mode,"rollback");
+          if (reviewHandover) trialReview(mode,"rollback");
           if (receipt) {
             db.exec("BEGIN IMMEDIATE");
             try {

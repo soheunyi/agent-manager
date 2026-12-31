@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -16,6 +17,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { localTrial } from "../server/localTrial.ts";
 import {
   REQUIRED_PR_TOOL_FILES,
   assertPrAutomationReady,
@@ -30,6 +32,8 @@ import {
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
+import { workersOn } from "../server/workersOn.ts";
+import { fixture } from "./idleWorkerFixture.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOOLS_DIR = join(REPO_ROOT, "plugin", "skills", "agent-manager");
@@ -102,7 +106,7 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(statusDev.stdout).toContain("PR automation: enabled (legacy-ledger)");
   });
 
-  it("supports explicit opt-in, running-server refusal, guarded disable preserving ledger, and re-enable", () => {
+  it("supports explicit opt-in, running-server refusal, guarded disable preserving ledger, and re-enable", async () => {
     const home = makeHome("p3-cfg-op-");
 
     // Enabling without --init-ledger refuses when no ledger exists.
@@ -112,13 +116,26 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(existsSync(prAutomationConfigPath(home))).toBe(false);
     expect(existsSync(prReviewLedgerPath(home))).toBe(false);
 
-    // Explicit opt-in with --init-ledger creates 0600 config and valid ledger.
+    // Explicit opt-in with --init-ledger creates 0600 config and 0600 valid ledger.
     const enabled = runCli(home, ["enable", "--init-ledger"]);
     expect(enabled.status).toBe(0);
     expect(enabled.stdout).toContain("now enabled");
     expect(enabled.stdout).toContain("Initialized a new PR review ledger");
     expect(lstatSync(prAutomationConfigPath(home)).mode & 0o777).toBe(0o600);
+    expect(lstatSync(prReviewLedgerPath(home)).mode & 0o777).toBe(0o600);
     expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: true, source: "config" });
+
+    // Busy ledger during status is reported as busy, not damaged.
+    const busyLock = new DatabaseSync(prReviewLedgerPath(home));
+    try {
+      busyLock.exec("BEGIN EXCLUSIVE");
+      const busyStatus = runCli(home, ["status"]);
+      expect(busyStatus.status).toBe(0);
+      expect(busyStatus.stdout).toContain("(busy)");
+    } finally {
+      busyLock.exec("ROLLBACK");
+      busyLock.close();
+    }
 
     // Idempotent second enable.
     const enabledAgain = runCli(home, ["enable"]);
@@ -218,13 +235,84 @@ describe("Phase 3 PR automation config and stopped-profile operator", () => {
     expect(existsSync(prReviewLedgerPath(home))).toBe(true);
     expect(resolvePrAutomationConfig(home)).toMatchObject({ enabled: false, source: "config" });
 
-    // Idempotent second disable, then clean re-enable without --init-ledger.
+    // Idempotent second disable.
     expect(runCli(home, ["disable"]).stdout).toContain("already disabled");
+
+    // Enforcement while disabled: activating "Project Atlas" runs as a normal research workstream
+    // without touching review_writer or main_bindings, and re-enable refuses until rolled back.
+    expect(workersOn("Project Atlas")).toEqual({ workstream: "Project Atlas", changed: true });
+    const regCheck = new Registry(join(home, ".config/agent-manager/registry.db"));
+    const resDisabled = reserveModeAwareService();
+    try {
+      const f = fixture();
+      const ctx = { ...f.actionCtx(), registry: regCheck, agents: [], localTrial: resDisabled.mode!, workstreams: [] };
+      const live = localTrial(resDisabled, regCheck, f.runtime, {
+        context: () => ctx,
+        live: async () => [],
+        screen: async () => "",
+        account: () => null,
+        issue: vi.fn(),
+      })!;
+      expect(await live.publish("Project Atlas")).toBe(false);
+      await live.service.close();
+      expect(regCheck.getDatabase().prepare("SELECT 1 FROM sqlite_master WHERE name='main_bindings'").get()).toBeUndefined();
+    } finally {
+      resDisabled.db.close();
+      regCheck.close();
+    }
+    const writerAfterDisabled = new DatabaseSync(prReviewLedgerPath(home), { readOnly: true });
+    try {
+      expect(writerAfterDisabled.prepare("SELECT mode FROM review_writer").get()?.mode).toBe("coordinator");
+    } finally {
+      writerAfterDisabled.close();
+    }
+    expect(runCli(home, ["enable"]).stderr).toContain("without a matching server review writer");
+
+    // Roll back plain local dispatch, then cleanly re-enable without --init-ledger.
+    expect(op.rollback(op.drain(inspectStoppedMode().mode!))).toBeNull();
     const reenabled = runCli(home, ["enable"]);
     expect(reenabled.status).toBe(0);
     expect(reenabled.stdout).toContain("now enabled");
     expect(reenabled.stdout).not.toContain("Initialized");
     expect(inspectStoppedMode().mode).toBeNull();
+  });
+
+  it("enforces fail-closed startup and default refusal for unconfigured review projects", async () => {
+    // Unconfigured profile (no config, no ledger) allows ordinary research workstreams but refuses "Project Atlas".
+    const hDefault = makeHome("p3-cfg-def-");
+    reserveServiceProfile().close();
+    const reg = new Registry(join(hDefault, ".config/agent-manager/registry.db"));
+    const atlas = reg.createWorkstream("Project Atlas", null);
+    reg.createWorkstream("Biology", null);
+    reg.close();
+    const op = trialOperator(() => true);
+    const staged = op.stage({ workstream: atlas.id }, 0);
+    expect(() => op.activate(staged, [])).toThrow("PR automation is not configured");
+    expect(op.rollback(staged)).toBeNull();
+    expect(workersOn("Biology")).toEqual({ workstream: "Biology", changed: true });
+
+    // Enabled config with missing ledger causes server/main.ts to exit non-zero before binding.
+    const hFail = makeHome("p3-cfg-startfail-");
+    mkdirSync(join(hFail, ".config/agent-manager"), { recursive: true, mode: 0o700 });
+    writeFileSync(prAutomationConfigPath(hFail), '{"version":1,"enabled":true}\n', { mode: 0o600 });
+    chmodSync(prAutomationConfigPath(hFail), 0o600);
+    const child = spawn(process.execPath, [join(REPO_ROOT, "server/main.ts")], {
+      cwd: REPO_ROOT,
+      env: { HOME: hFail, PATH: process.env.PATH ?? "", AM_PORT: "0", AM_HERDR_SOCKET: join(hFail, "absent.sock") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", d => { stderr += d; });
+    const [code] = await once(child, "exit") as [number | null];
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("Missing PR review ledger");
+
+    // Orphaned -journal sidecar without pr-review.db fails closed on status and enable --init-ledger.
+    const hOrphan = makeHome("p3-cfg-orphan-");
+    mkdirSync(join(hOrphan, ".config/agent-manager/reviews"), { recursive: true, mode: 0o700 });
+    writeFileSync(prReviewLedgerPath(hOrphan) + "-journal", "leftover");
+    expect(() => resolvePrAutomationConfig(hOrphan)).toThrow("Orphaned PR review ledger sidecar");
+    expect(runCli(hOrphan, ["enable", "--init-ledger"]).stderr).toContain("Orphaned PR review ledger sidecar");
   });
 
   it("fails closed on unsafe or malformed config files, missing/corrupt ledgers, and missing PR tools", () => {
