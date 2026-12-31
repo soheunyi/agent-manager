@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { LocalMode } from "./registryWriter.ts";
-import { trialStore } from "./localTrial.ts";
+import { trialStore } from "./localTrialCore.ts";
 import { isReviewProject } from "./reviewProject.ts";
 
 function durable(path:string, digest=false) {
