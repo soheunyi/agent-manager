@@ -434,7 +434,8 @@ describe("Phase 3 Auto PR server sunset", () => {
     }
   }, 25_000);
 
-  it("removes all active production imports of retired PR runtime modules from server entry points", () => {
+  it("removes unused server/prReviewRuntime.ts and all active production imports of retired PR runtime modules", () => {
+    expect(existsSync(join(REPO_ROOT, "server/prReviewRuntime.ts"))).toBe(false);
     const activeFiles = [
       "server/main.ts",
       "server/localTrialCore.ts",

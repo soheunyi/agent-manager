@@ -1,7 +1,6 @@
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import type { Snapshot } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
 import { agyId } from "./agyIdea.ts";
@@ -11,14 +10,13 @@ import { freshCodexQuota, resumeSecondary } from "./codexWorkerAccounts/fresh.ts
 import { activeDesktopTurn, desktopInbox } from "./desktopTrial.ts";
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import type { HerdrAgent } from "./herdr.ts";
-import type { RequestHost } from "./ideaRequests.ts";
 import { localFileIdentity } from "./localFileIdentity.ts";
 import { localIdeaProfile, primaryIdeaThread } from "./localIdeaProfile.ts";
 import { localIdeaService } from "./localIdeaService.ts";
 import { mainException } from "./mainExceptions.ts";
-import { watchMain, type MainChat } from "./mergeApproval.ts";
+import { watchMain } from "./mergeApproval.ts";
 import type { Registry } from "./registry.ts";
-import type { LocalMode, reserveModeAwareService } from "./registryWriter.ts";
+import type { reserveModeAwareService } from "./registryWriter.ts";
 import { sameProject } from "./reviewProject.ts";
 import type { WorkerLifecycle } from "./workerLifecycle.ts";
 
@@ -31,27 +29,6 @@ export interface LocalTrialIo {
 }
 
 export type MainVerifier = (ws: string, agent: string, thread: string) => boolean;
-
-export interface LocalPrSession {
-  command: NonNullable<RequestHost["review"]>;
-  reconcile(reason: "poll" | "worker"): Promise<void>;
-}
-
-export interface LocalPrPrepared {
-  readonly finishedReview: (agent: string, label: string) => boolean;
-  attach(args: {
-    ws: string;
-    io: LocalTrialIo;
-    runtime: DispatchRuntime;
-    service: ReturnType<typeof localIdeaService>;
-    main: MainVerifier;
-    mains: ReadonlyMap<string, () => MainChat | null>;
-  }): LocalPrSession;
-}
-
-export interface LocalPrRuntime {
-  prepare(args: { mode: Readonly<LocalMode>; db: DatabaseSync; ws: string }): LocalPrPrepared;
-}
 
 export function desktopCommands(context: () => ActionContext, connect = withIdeaResultOwner) {
   const inbox = desktopInbox(context);
