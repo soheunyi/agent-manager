@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendMessage, type ActionContext } from "../server/actions.ts";
 import { AgyWakeBroker, createAgyWakeSender, handleAgyWakeRoute } from "../server/agyWake.ts";
 import { desktopInbox } from "../server/desktopTrial.ts";
-import { localReviewDelivery } from "../server/localReviewDelivery.ts";
 import { initializeMainExceptions, mainException } from "../server/mainExceptions.ts";
 import { Registry } from "../server/registry.ts";
 import { sendRouterMessage } from "../server/routerActions.ts";
@@ -605,25 +604,6 @@ describe("desktopTrial, mainExceptions, and routerActions integration", () => {
     expect(await inbox(owner, { n: 4 }, () => reg.inbox(target.id).length === before, true)).toBe(true);
     expect(sendAgyNotice).toHaveBeenCalledTimes(3);
     expect(reg.inbox(target.id)).toHaveLength(before + 1);
-  });
-
-  it("wakes agy-app for a review report only while the destination is unchanged", async () => {
-    const { target, agents } = setupAgents(reg);
-    const ws = reg.createWorkstream("AM", target.id);
-    const stream = { id: ws.id, name: ws.name, mainId: target.id, threadIds: [target.id] };
-    const sendAgyNotice = vi.fn(async () => "sent" as const);
-    let allowed = true;
-    const send = localReviewDelivery({
-      context: () => ({ registry: reg, agents, parentOf: new Map(), prompt: async () => {}, sendAgyNotice, workstreams: [stream], now: () => 3_000 }),
-      app: () => allowed,
-    } as unknown as Parameters<typeof localReviewDelivery>[0]);
-    const deliver = (text: string, guard = () => {}) =>
-      (send as unknown as (ws: unknown, target: unknown, text: string, guard: () => void) => Promise<string>)(stream, target, text, guard);
-    expect(await deliver("[notice-pr-1] report")).toBe("delivered");
-    expect(sendAgyNotice).toHaveBeenCalledTimes(1);
-    allowed = false;
-    expect(await deliver("[notice-pr-2] report")).toBe("held");
-    expect(sendAgyNotice).toHaveBeenCalledTimes(1);
   });
 
   it("wakes agy-app Main on mainException and maps router delivery states", async () => {

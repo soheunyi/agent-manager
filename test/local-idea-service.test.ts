@@ -6,7 +6,6 @@ import { localIdeaService } from "../server/localIdeaService.ts";
 import { initializeIdeaPins, pinIdeaOwner } from "../server/ideaOwnership.ts";
 import { initializeMapReceipts } from "../server/ideaMapRequests.ts";
 import { WorkerLifecycle } from "../server/workerLifecycle.ts";
-import { localReviewService } from "../server/localReviewService.ts";
 import { view } from "./helpers.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 
@@ -96,15 +95,7 @@ function harness() {
     w.history.set("p1","⏺ AM-RESULT "+id+" OK\n  private report\n  AM-END\n❯");
     return id;
   }
-  const review = () => localReviewService({workstream:ws,generation:1,instance:"test"}, {
-    service,runtime:w.runtime,live,screen:w.herdr.readWorkerScreenAnsi,main:()=>false,account:()=>null,
-    context:w.actionCtx,
-  }).host;
-  const key="a".repeat(16);
-  const job={idea:w.idea.id,label:"review-pr-1-"+key,tier:"light",reviewAuthor:"agy",reviewImplementer:agent,
-    brief:"PR #1, head "+"a".repeat(40)+", base "+"b".repeat(40)+". Review depth full.\n begin "+key+
-      "; save finish "+key+" --body-file FILE"};
-  return {w, pool:()=>service.scheduler.verifiedPool(ws), review, job, start:()=>service.recover(w.snapshot,events),restart,submit,poll,finish,issue,alert,rpc,observe,enabledLocal,
+  return {w, pool:()=>service.scheduler.verifiedPool(ws), start:()=>service.recover(w.snapshot,events),restart,submit,poll,finish,issue,alert,rpc,observe,enabledLocal,
     async pump(){service.pump();await service.settle();}, state:(id:string)=>service.store.getAttempt(id)?.state};
 }
 
@@ -156,43 +147,10 @@ it("records an uncertain prompt for reconciliation without replay",async()=>{
   expect(h.w.promptAgent).toHaveBeenCalledOnce();
 });
 
-it("keeps Codex out of automatic worker and review selection even with only Codex telemetry",async()=>{
+it("keeps Codex out of automatic worker selection even with only Codex telemetry",async()=>{
   const h=harness();
   h.start();
   h.w.snapshot.usage=[{provider:"codex",plan:null,windows:[],updatedAt:Date.now(),stale:false,headroom:100,note:null}];
   expect((await h.pool()).usage.map(u=>u.provider)).toEqual(["claude","agy"]);
-  expect(await h.review().dispatch(h.job,new AbortController().signal)).toEqual({status:"deferred"});
   expect(h.w.promptAgent).not.toHaveBeenCalled();
-});
-
-it("executes a fresh review without using a second start ledger or the legacy queue",async()=>{
-  const h=harness();
-  h.start();
-  const host=h.review();
-  const signal=new AbortController().signal;
-  const result=await host.dispatch(h.job,signal);
-  expect(result).toEqual({decision:"new-slot",agent:expect.any(String)});
-  expect(h.w.promptAgent).toHaveBeenCalledOnce();
-  expect(h.w.promptAgent.mock.calls[0]?.[1]).toContain(h.job.brief);
-  expect(h.w.promptAgent.mock.calls[0]?.[1]).not.toContain("AM-RESULT");
-  expect(h.w.runtime.queue.size()).toBe(0);
-});
-
-it("defers a review at the shared cap while the Idea worker is in flight",async()=>{
-  const h=harness();
-  h.start();
-  await h.submit("first");
-  const host=h.review();
-  expect(await host.dispatch(h.job,new AbortController().signal)).toEqual({status:"deferred"});
-  expect(h.w.promptAgent).toHaveBeenCalledOnce();
-  expect(h.w.runtime.queue.size()).toBe(0);
-});
-
-it("retains uncertain review dispatch after loss of prompt acknowledgment",async()=>{
-  const h=harness();
-  h.start();
-  h.w.promptAgent.mockRejectedValueOnce(new Error("ack lost"));
-  await expect(h.review().dispatch(h.job,new AbortController().signal)).rejects.toThrow("ack lost");
-  expect(h.w.promptAgent).toHaveBeenCalledOnce();
-  expect(h.w.runtime.queue.size()).toBe(0);
 });

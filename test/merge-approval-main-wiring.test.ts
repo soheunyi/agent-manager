@@ -6,15 +6,14 @@ import {expect,it,vi} from "vitest";
 
 import {localTrial} from "../server/localTrial.ts";
 import {primaryIdeaThread} from "../server/localIdeaProfile.ts";
-import {watchMain} from "../server/mergeApproval.ts";
-import {mergeFrame} from "../server/mergeQueue.ts";
+import {approvalEvidence,watchMain} from "../server/mergeApproval.ts";
 import {Registry} from "../server/registry.ts";
 import {reserveModeAwareService,reserveServiceProfile} from "../server/registryWriter.ts";
 import {trialOperator} from "../server/trialOperator.ts";
 import {fixture} from "./idleWorkerFixture.ts";
 import {herdrView,view} from "./helpers.ts";
 
-it("verifies Main approval against the live workstream while localTrial stays decoupled from mergeQueue",async()=>{
+it("verifies Main tracking and live owner wiring against the active workstream",async()=>{
   const home=realpathSync(mkdtempSync(join(tmpdir(),"am-wiring-")));
   vi.stubEnv("HOME",home);
   for(const name of ["CODEX_HOME","AM_REGISTRY","AM_HUB_MODE","AM_HUB_WORKSTREAMS_SHA256"])vi.stubEnv(name,undefined);
@@ -50,27 +49,17 @@ it("verifies Main approval against the live workstream while localTrial stays de
       return id===workstream && registry.getWorkstream(id)?.main_agent_id===mainAgent &&
         !!row && row.ended_at===null && row.external_id===thread && primaryIdeaThread(thread);
     });
-    const binding={instance:mode.instance,workstream,generation:mode.generation};
-    const ready={
-      current:()=>true,
-      lookup:(id:string)=>live.service.owners.byIdea(id),
-      inbox:vi.fn(async()=>true),
-      issue:vi.fn(),
-      main:watched,
-    };
-    expect(ready.main()).toMatchObject({workstream,agent:main,threadId:"main"});
+    expect(watched()).toMatchObject({workstream,agent:main,threadId:"main"});
+    expect(live.service.owners.byIdea(idea)).toMatchObject({agent,threadId:"one"});
     await new Promise(resolve=>setTimeout(resolve,5));
     const issued=Date.now(),nonce="ab1234567890abcd";
     writeFileSync(log("main"),JSON.stringify({type:"response_item",timestamp:new Date(issued).toISOString(),payload:{type:"message",role:"user",id:"m",
       content:[{type:"input_text",text:"approve #17 "+nonce}],internal_chat_message_metadata_passthrough:{content_item_kinds:["user.text"],
         content_item_metadata:[{provenance:{type:"user"}}]}}})+"\n");
-    const owner=await mergeFrame(binding,ready,"owner",{idea});
-    expect(owner).toMatchObject({agent,threadId:"one"});
-    const fields={owner,pr:17,nonce,issued};
-    expect(await mergeFrame(binding,ready,"approval",fields)).toMatchObject({decision:"approved",id:"m"});
+    expect(approvalEvidence("main",17,nonce,issued)).toMatchObject({decision:"approved",id:"m"});
     source.exec("UPDATE threads SET archived=1 WHERE id='main'");
-    expect(ready.main()).toBeNull();
-    expect(await mergeFrame(binding,ready,"approval",fields)).toEqual({});
+    expect(watched()).toBeNull();
+    expect(approvalEvidence("main",17,nonce,issued)).toBeNull();
     await live.service.close();
   }finally{
     if(reservation.db.isOpen)reservation.db.close();
