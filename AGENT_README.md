@@ -24,7 +24,7 @@ Rules that apply to every agent:
 
 - Call only the commands in the skill. Do not call other URLs of the server.
 - Never print the token from `~/.config/agent-manager/token`, never write it to a file and never put it in a URL.
-- A desktop thread (Main or a connected chat) never starts, prompts, waits on or closes workers. In server mode Main sends the brief to the persistent agent's connected chat, which submits a verified request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
+- A desktop thread (Main or a connected chat) never starts, prompts, waits on or closes workers. Main sends a brief to the persistent agent's one connected chat in the same Project, also when Herdr is missing or no worker can run (“Send the brief” in `main.md`). Only that chat can submit a verified worker request. The server derives worker access from the link automatically. See [local routing](docs/local-idea-trial.md).
 - Enrolled persistent agents can submit proposals. The verified current Main can suggest a new top-level persistent agent or move a waiting suggestion to the top level. Only the user approves "done", "dropped" and new persistent agents.
 - Only the user answers approval prompts in worker panes.
 
@@ -47,7 +47,7 @@ herdr is the transport for every agent that runs in a pane. The server reaches d
 
 | From → to | Path |
 |---|---|
-| Main → persistent agent | Send one brief to the verified chat and confirm pickup. |
+| Main → persistent agent | Send one brief to the connected chat, checked against the current link. It needs no worker access. |
 | Persistent agent → server | Use the installed verified request helper (`idea_request.py`). |
 | Worker → persistent agent | The server captures the result and applies the requested completion policy. |
 | Server → Main | Exceptions such as sign-in errors. |

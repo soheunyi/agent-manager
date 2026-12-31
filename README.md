@@ -131,7 +131,7 @@ Each role has one **place** in a project:
 | **Persistent agent** | On the Agents map | A role you can connect to a chat. Its description, findings and linked notes stay with the role when you switch chats. The new chat does not inherit the old conversation. |
 | **Worker** | A herdr pane (tab `workers`) | One-task helper that runs one brief: code, a run, a review. Up to 6 per project. |
 
-Main routes work to a persistent agent with a verified connected chat. That connected chat sends a verified request to the server, which schedules a herdr worker and delivers results back to it. Without herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
+Main passes work to the connected chat of a persistent agent. That chat does the work itself, or sends a verified request to the server, which schedules a herdr worker and delivers results back to it. Without herdr, Main can still pass work to connected chats, but no worker can run. A queued inbox message confirms storage only. Verify pickup before expecting a result.
 
 ### Pull requests for this repository
 
