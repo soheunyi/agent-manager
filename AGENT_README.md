@@ -138,7 +138,7 @@ The server assigns no reviewer, sends no approval code and merges nothing. Befor
 - Open a draft with `gh pr create --draft`. In the description, give the change, the related tests that you ran, and whether it is sensitive (step 4).
 - Would the user notice something that they did not ask for, such as a window, a sound, a message to someone or a cost? Then keep the draft and ask about that effect in one plain sentence.
 - When the work is finished, mark the PR ready. This starts the full check. Send Main one report with the PR number and the full head SHA.
-- For a fix, make the PR a draft again, push, mark it ready and send the new SHA. Otherwise each push starts another full check.
+- Push a finished fix in one go and send the new SHA. Each push to a ready PR starts a new full check. Do not switch between draft and ready to start one.
 
 ### 2. Reviewer: read the exact commit
 
@@ -155,27 +155,32 @@ Main posts the report on the PR, unchanged and with the SHA. A P0, P1 or P2 goes
 
 ### 3. Main: check before the merge
 
-Read the current state immediately before the merge:
+Read the current state immediately before the merge. `HEAD_SHA` is the full SHA that was reviewed.
 
 ```sh
-R=soheunyi/project-atlas
-N=<PR number>
-gh pr view "$N" -R "$R" --json state,isDraft,baseRefName,headRefOid,mergeable,statusCheckRollup
+R=soheunyi/project-atlas; N=<PR number>; HEAD_SHA=<reviewed full SHA>
+gh pr view "$N" -R "$R" --json state,isDraft,baseRefName,headRefOid,mergeable
 gh api "repos/$R/commits/main" --jq .sha
+RUN=$(gh run list -R "$R" --workflow pr-checks.yml --event pull_request --commit "$HEAD_SHA" --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run view "$RUN" -R "$R" --json displayTitle,status,conclusion,jobs --jq '.displayTitle, .status, .conclusion, (.jobs[] | "\(.name): \(.conclusion)")'
+JOB=$(gh run view "$RUN" -R "$R" --json jobs --jq '.jobs[] | select(.name == "Atlas verified candidate") | .databaseId')
+gh run view -R "$R" --job "$JOB" --log | grep -Eo 'Verified PR #[0-9]+: base=[0-9a-f]{40} head=[0-9a-f]{40} merge=[0-9a-f]{40} tree=[0-9a-f]{40}'
 ```
+
+The last line is the result of the full check, and the run summary shows it too. Keep it for step 5. `merge` is the temporary commit that was tested, and `tree` is its content.
 
 **Stop if one of these is true:**
 
 - The PR is a draft, is closed, has a conflict or does not target `main`. If `mergeable` is `UNKNOWN`, GitHub is still checking, so read it again.
 - The review is missing, is for another SHA, has an open P0, P1 or P2, or did not cover the whole change.
-- The job `Atlas verified candidate` of the workflow `Atlas PR checks` is missing, still running, skipped, cancelled or failed.
-- The PR head or the `main` commit in the summary of that run is missing or no longer current.
+- The newest `Atlas PR checks` run for this head, or its job `Atlas verified candidate`, is missing, still running, skipped, cancelled or failed.
+- The `Verified` line is missing, or its PR number, `base` or `head` is not this PR, the current `main` and the current head.
 - A question about the change is still open.
 - The change is sensitive and the user has not approved this SHA.
 
 GitHub can show a PR as mergeable although the review, the full check or the approval is missing. Do not use that label as evidence.
 
-If `main` moved, the check is out of date. Make the PR a draft and mark it ready again. This starts a new check with the current `main` and keeps the reviewed head. Do not rerun the old run, because it tests the old combination again. If the new run cannot use the current `main`, let the author update the branch. That makes a new head, so repeat the review, and the user's decision if one is needed. Do not run the full check on another machine as well.
+**If `main` moved,** the check is out of date. The author merges the current `main` into the PR branch and pushes. The new head needs a new review, a new full check and, for a sensitive change, a new answer from the user. Do not rerun the old run or switch the PR between draft and ready. Neither one is sure to test the current combination.
 
 ### 4. User: decide about sensitive changes
 
@@ -195,16 +200,17 @@ Other changes need no question.
 
 ### 5. Main: merge and confirm
 
-Do step 3 again if anything could have changed. Then merge the PR on GitHub with the reviewed SHA:
+Do step 3 again if anything could have changed. Then merge the PR on GitHub with the reviewed SHA, and read what landed:
 
 ```sh
-gh pr merge "$N" -R "$R" --merge --match-head-commit <reviewed full SHA>
-gh pr view "$N" -R "$R" --json state,mergeCommit
-gh api "repos/$R/commits/<merge commit SHA>" --jq '.parents[].sha'
+gh pr merge "$N" -R "$R" --merge --match-head-commit "$HEAD_SHA"
+MERGED=$(gh pr view "$N" -R "$R" --json state,mergeCommit --jq 'select(.state == "MERGED") | .mergeCommit.oid')
+gh api "repos/$R/git/commits/$MERGED" --jq '"parents=\([.parents[].sha] | join(" ")) tree=\(.tree.sha)"'
 ```
 
 - Do not use `--admin` or `--auto`, and do not push to `main`.
-- The two parents must be the `main` commit that was tested and the reviewed head. GitHub can fix only the head in this command. If the first parent is different, `main` moved at the last moment: tell the user that this exact combination was not tested. The full check of the next PR includes it, so merge nothing else before that check passes.
+- There must be exactly two parents, `base` and then `head` of the `Verified` line, and the same `tree`. The merge commit itself has a new SHA. GitHub can fix only the head in the merge command, so `main` can still move at the last moment.
+- If a value differs, stop. Merge nothing else and do not deploy. Tell the user which value differs, and let them decide.
 - If the reply is lost or unclear, read the PR state first. Do not repeat the merge while the result is unknown.
 - Report the result to the user once. A deployment is a separate request.
 
@@ -216,7 +222,7 @@ The user and all agents share one GitHub account. GitHub cannot tell who wrote a
 
 Only one process may be in use. Never let the server and Main merge in the same period, because each would run its own full check.
 
-**Switch.** The PR that introduces this section still goes through the old server process.
+**Switch.** The PR that introduces this section still goes through the old server process, and only the server runs its full check. The workflow writes `Transition PR` in its summary there and skips `Atlas verified candidate`. For every later PR, a skipped job is a stop.
 
 1. From the merge of that PR until step 3 is done, mark no PR ready. Otherwise both processes test it.
 2. Finish or hold every server review and merge. Settle each merge with the state `sending` or `unknown` (see [recovery](docs/local-idea-trial.md#retired-pr-automation)).
