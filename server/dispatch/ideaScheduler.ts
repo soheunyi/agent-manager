@@ -26,7 +26,10 @@ export interface PoolAuthority {
   codex?: "fresh" | "off";
   resume?: ResumeSecondary;
   enabled(ws: string): boolean;
+  /** Gates starting new queued launches without aborting an already-verified in-flight launch on a transient poll glitch. */
+  canDrain?(ws: string): boolean;
   permits(owner: DeliveryTarget): boolean;
+  permitsCancel?(owner: DeliveryTarget): boolean;
   account(agent: string, session: string): "primary" | "second" | null;
   live(): Promise<HerdrAgent[]>;
 }
@@ -76,6 +79,9 @@ export class IdeaScheduler {
       resume: quota && policy.codex === "fresh" && policy.resume
         ? (owner, prior, cwd) => this.resumeClosed(owner, prior, cwd) : undefined,
       permits: owner => policy.enabled(owner.workstream) && policy.permits(owner),
+      permitsCancel: policy.permitsCancel
+        ? owner => policy.enabled(owner.workstream) && policy.permitsCancel!(owner)
+        : undefined,
       verify: async (owner, agent, session, pane, phase, resume) => {
         const placement = await this.verify(owner, agent, session, pane, phase, resume?.prior);
         if (!placement) return null;
@@ -261,7 +267,7 @@ export class IdeaScheduler {
           this.dirty.delete(ws);
           const skipped = new DispatchSkips();
           this.skippedByDrain.set(next, skipped);
-          while (this.policy.enabled(ws) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
+          while (this.policy.enabled(ws) && (this.policy.canDrain?.(ws) ?? true) && this.store.openAttempts(ws).some(a => a.state === "queued")) {
             const started = await this.local.dispatchNext(ws, () => this.verifiedPool(ws), skipped).finally(() => this.runtime.releaseLocalReservations(ws)).catch(err => {
               if (err instanceof DispatchError && err.code === "local_deferred") return null;
               throw err;

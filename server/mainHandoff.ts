@@ -23,7 +23,7 @@ export interface MainHandoffWorker {
 }
 
 export interface MainHandoffInput {
-  workstream: Pick<WorkstreamView, "id" | "name" | "workerRouting">;
+  workstream: Pick<WorkstreamView, "id" | "name" | "workerRouting" | "workerStatus">;
   main: Pick<AgentView, "title" | "source" | "task"> | null;
   rootFinding: FindingView | null;
   ideas: readonly IdeaView[];
@@ -57,7 +57,7 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
     headerLines.push(`- Previous Main: ${input.main.title} (${input.main.source})`);
     if (input.main.task?.text) headerLines.push(`- Current focus: ${clip(input.main.task.text, 220)}`);
   }
-  const managed = input.workstream.workerRouting?.mode === "server";
+  const managed = input.workstream.workerStatus?.managed ?? input.workstream.workerRouting?.mode === "server";
   if (managed) {
     headerLines.push("- Server dispatch: ask the enrolled Idea chat to request workers.");
   }

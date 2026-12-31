@@ -67,7 +67,7 @@ If the full check is still running, do not wait in the turn. Check it again when
 
 You can suggest a new top-level persistent agent on the Agents map of your own Project. It waits there until the user accepts or rejects it. Do this only when the user asks for it or agrees to it in this chat. A light discussion is not a request. Never accept, reject or delete a suggestion for the user, and do not start work on one that still waits.
 
-`workerRouting.state` in `whoami` must be `active` or `no-eligible-idea`. The Project needs no persistent agent and no connected chat. Run one of these commands alone in one foreground tool call, with compact JSON on one line. Write an apostrophe inside a value as `\u0027`.
+Any verified primary Codex Desktop, Claude Desktop Code or Antigravity Desktop Main chat of an active single-machine local Project can use these commands, including without Herdr, without workers enabled, or while Herdr is disconnected (draining and Hub-mounted Projects are refused). The Project needs no persistent agent and no connected chat. Run one of these commands alone in one foreground tool call, with compact JSON on one line. Write an apostrophe inside a value as `\u0027`.
 
 ```sh
 python3 -I -B ~/.agents/skills/agent-manager/idea_request.py '{"op":"propose-idea","key":"idea-soil-1","name":"Soil moisture","description":"Test whether soil moisture improves the yield forecast.","why":"No open Idea covers water as a cause."}'

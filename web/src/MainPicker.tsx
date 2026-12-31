@@ -9,9 +9,11 @@ export function MainPicker({ ws, agents, workstreams = [ws], run }: {
   run: (p: Promise<unknown>, ok: string) => void;
 }) {
   const managed = ws.workerRouting?.mode === "server";
-  // The first Main of a project is never taken from another project.
-  const taken = ws.mainId ? null : new Set(workstreams.filter(w => w.id !== ws.id).flatMap(w => [w.mainId, ...w.threadIds]));
-  const candidates = eligibleThreadCandidates(null, ws.mainId, ws, taken ? agents.filter(a => !taken.has(a.id)) : agents, workstreams);
+  // Never offer another project's Main or threads when setting or changing Main.
+  const taken = new Set(
+    workstreams.filter(w => w.id !== ws.id).flatMap(w => [w.mainId, ...w.threadIds]).filter((id): id is string => Boolean(id)),
+  );
+  const candidates = eligibleThreadCandidates(null, ws.mainId, ws, agents.filter(a => !taken.has(a.id)), workstreams);
   function select(id: string) {
     const thread = candidates.find(a => a.id === id);
     if (!thread) return;
