@@ -109,6 +109,33 @@ class SettledMergesHandoverTests(unittest.TestCase):
         with r.ledger() as db:
             self.assertEqual(r._review_writer(db), ("coordinator", self.instance, self.workstream, 2))
 
+    def test_batch_refuses_unsettled_merge_before_reading_pr_and_unblocks_once_settled(self):
+        class ReachedPullRead(Exception):
+            pass
+
+        def fake_api(path, pages=False):
+            if path == "user":
+                return {"login": r.OWNER}
+            raise ReachedPullRead(path)
+
+        with patch.object(r, "api", side_effect=fake_api):
+            for state in ("unknown", "sending"):
+                with self.subTest(state=state):
+                    self._set_server_merge(1, state)
+                    with r.ledger() as db:
+                        with self.assertRaisesRegex(ValueError, "outstanding server merge"):
+                            r.batch(db, "coordinator", [1], [], "")
+                        # An unsettled row on PR #1 does not block an unrelated PR #2 at the settlement gate.
+                        with self.assertRaises(ReachedPullRead) as reached:
+                            r.batch(db, "coordinator", [2], [], "")
+                        self.assertEqual(str(reached.exception), f"repos/{r.REPO}/pulls/2")
+
+            self._set_server_merge(1, "merged")
+            with r.ledger() as db:
+                with self.assertRaises(ReachedPullRead) as reached:
+                    r.batch(db, "coordinator", [1], [], "")
+                self.assertEqual(str(reached.exception), f"repos/{r.REPO}/pulls/1")
+
 
 if __name__ == "__main__":
     unittest.main()
