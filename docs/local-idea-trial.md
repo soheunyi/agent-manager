@@ -12,6 +12,19 @@ With the server stopped, run `node scripts/workers-on.ts "Workstream name"`, the
 
 It refuses a running server, workers left open by an earlier setup, and busy workers or undelivered results in the active profile. Turning workers off remains an operator step.
 
+## Clear one job with an unknown outcome
+
+If a worker disappears before its result arrives, the server marks its job `unknown` and starts no other job of that project. It never decides by itself that the worker ended, because the work may have run. Only a person can close such a job, one at a time:
+
+1. Start the server once with Herdr running, so it records which workers ended. Then stop it with Ctrl-C. Keep Herdr running.
+2. Run `node scripts/clear-unknown.ts` to list the unknown jobs, then `node scripts/clear-unknown.ts <job ID>` for a preview. Both change no job.
+3. Check what the worker did: its files, branches, pull requests and messages. Read the effects in the preview. A later result is not recorded, and waiting jobs of the project can start with the server. Cancel unwanted ones first.
+4. If the worker ended, run the command that the preview prints, with a short note on how you checked. Then run `npm start`.
+
+An agent may show the preview. The decision and the note come from the user.
+
+The command refuses a job that is queued, starting, running or finished. It also refuses while Herdr cannot be read, while the worker's session or pane still exists, while a pane of the same kind shows no session, and after any change since the preview. It never closes a pane, ends a worker or sends work. The task, the old reason and all results stay in the ledger, and a private backup is made first.
+
 ## Extend an active profile
 
 One machine writer, one execution store and one rollback boundary cover the enrolled workstreams. Each local workstream keeps its own queues, Main notices and Idea recipients. Mounted workstreams cannot join.
