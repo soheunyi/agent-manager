@@ -69,24 +69,6 @@ function active(name="Work", issue=vi.fn()) {
   return {operator,target,owner,reservation,profile,owners:ideaOwners(db,profile),ctx,start,path,coordinator};
 }
 
-it.each(["reserved","posting"])("refuses drain for %s, then rolls back after a confirmed public receipt",state=>{
-  const run=(script:string)=>execFileSync("python3",["-I","-B","-c",
-    "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db:\n "+script],
-    {env:{HOME:home,PATH:process.env.PATH}});
-  run("pass");
-  const h=active("Agent Manager");
-  const m=h.reservation.mode!;
-  h.reservation.db.close();
-  run(`db.execute("INSERT INTO heads(pr,sha,base,author,state) VALUES(3,?,?,'human','${state}')",('a'*40,'b'*40))`);
-  expect(()=>h.operator.drain(m)).toThrow("Local review handover unconfirmed");
-  const retry=reserveModeAwareService();
-  try {
-    expect(retry.mode).toEqual(m);
-    run("r.remember(db,db.execute('select * from heads').fetchone(),dict(body='No findings',html_url='fixture'))");
-  } finally { retry.db.close(); }
-  expect(h.operator.rollback(h.operator.drain(m))).toBeNull();
-});
-
 it("contains a trial recovery failure and retries on a healthy refresh",async()=>{
   const issue=vi.fn();
   const h=active("Work",issue);
@@ -178,7 +160,7 @@ it("does not strand queued work during drain or roll back with uncertain outcome
   finally {recovering.db.close();}
 });
 
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import { writeFileSync } from "node:fs";

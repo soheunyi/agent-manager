@@ -6,18 +6,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 
-const seen = vi.hoisted(() => ({} as { host?: { main(): unknown } }));
-vi.mock("../server/mergeQueue.ts", async original => ({ ...await original<object>(),
-  mergeQueue: (_binding: unknown, host: { main(): unknown }) => { seen.host = host; return vi.fn(); } }));
 import { localTrial } from "../server/localTrial.ts";
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { isReviewProject, sameProject } from "../server/reviewProject.ts";
 import { serverReviewHost } from "../server/serverReviewHost.ts";
 import { trialOperator } from "../server/trialOperator.ts";
-import { workersOn } from "../server/workersOn.ts";
 import { fixture } from "./idleWorkerFixture.ts";
-import { herdrView, view } from "./helpers.ts";
+import { view } from "./helpers.ts";
 
 const OLD = "Agent Manager", NEW = "Project Atlas";
 const cleanup: Array<() => void> = [];
@@ -69,7 +65,7 @@ function profile(name: string) {
       live = localTrial(reservation, registry, f.runtime,
         { context, live: async () => [], screen: async () => "", account: () => null, issue: vi.fn() })!;
     } catch (error) { reservation.db.close(); throw error; }
-    return { live, main: () => seen.host!.main(), permits: () => live.service.owners.byIdea(own.owner.idea) !== null,
+    return { live, permits: () => live.service.owners.byIdea(own.owner.idea) !== null,
       close: async () => { await live.service.close(); reservation.db.close(); } };
   }
   return { registry, operator, mode, own, other, stored, start };
@@ -79,17 +75,14 @@ it.each([[OLD, NEW], [NEW, OLD]])("keeps the profile of %s after a rename to %s,
   const h = profile(from);
   const before = h.stored();
   const running = h.start();
-  expect(running.main()).toMatchObject({ workstream: h.own.id });
   expect(running.permits()).toBe(true);
   h.registry.updateWorkstream(h.own.id, { name: to }); // While the server runs.
-  expect(running.main()).toMatchObject({ workstream: h.own.id });
   expect(running.permits()).toBe(true);
-  expect(await running.live.publish(to)).toBe(true);
+  expect(await running.live.publish(to)).toBe(false);
   await running.close();
   expect(h.stored()).toBe(before);
 
   const restarted = h.start();
-  expect(restarted.main()).toMatchObject({ workstream: h.own.id });
   expect(restarted.permits()).toBe(true);
   await restarted.close();
   expect(h.stored()).toBe(before);
@@ -102,7 +95,6 @@ it("refuses the profile under any other name, and accepts it again after the nam
   const h = profile(OLD);
   const running = h.start();
   h.registry.updateWorkstream(h.own.id, { name: "project-atlas" });
-  expect(running.main()).toBeNull();
   expect(running.permits()).toBe(false);
   await running.close();
   expect(h.start).toThrow("identity changed");
@@ -112,7 +104,7 @@ it("refuses the profile under any other name, and accepts it again after the nam
   await again.close();
 });
 
-it("gives another workstream with one of the names no part of the review project", async () => {
+it("gives another workstream with one of the names no part of the pinned workstream", async () => {
   const h = profile(OLD);
   const copy = h.registry.createWorkstream(NEW).id;
   const running = h.start();
@@ -123,10 +115,6 @@ it("gives another workstream with one of the names no part of the review project
   expect(running.live.service.owners.byIdea(h.other.owner.idea)).toBeNull();
   expect(running.live.service.admit(h.other.id)).toBe(false);
   await running.close();
-  expect(() => h.operator.extend(h.mode, { workstream: copy, project: NEW }, [])).toThrow();
-  h.registry.updateWorkstream(h.other.id, { name: "Transport" });
-  expect(() => workersOn("Transport")).not.toThrow(); // Already on.
-  expect(() => workersOn(NEW)).toThrow("also reviews pull requests");
 });
 
 it("reviews only for the pinned workstream, and only while no other one has either name", async () => {

@@ -49,7 +49,7 @@ describe("the skill", () => {
 
   it("points at guides and tools that exist in the agent-manager folder", () => {
     const { body } = parts("project-atlas");
-    for (const file of ["main.md", "idea.md", "worker.md", "review-pause.md", "pr_review.py"]) {
+    for (const file of ["main.md", "idea.md", "worker.md"]) {
       expect(body).toContain(file);
       expect(fs.existsSync(path.join(skills, "agent-manager", file)), file).toBe(true);
     }

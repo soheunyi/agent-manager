@@ -76,10 +76,10 @@ it("explains a missing profile, a running server and an unknown name", () => {
   expect(mode()).toBeNull();
 });
 
-it("leaves the pull request review workstream to the operator guide", () => {
-  profile("Agent Manager", "Work");
-  expect(() => workersOn("Agent Manager")).toThrow("docs/local-idea-trial.md");
-  expect(mode()).toBeNull();
+it("enables the Agent Manager workstream without requiring PR review setup", () => {
+  const [id] = profile("Agent Manager", "Work");
+  expect(workersOn("Agent Manager")).toEqual({ workstream: "Agent Manager", changed: true });
+  expect(mode()).toMatchObject({ workstream: id, phase: "active" });
 });
 
 it("refuses old open workers and leaves workers off", () => {
@@ -177,17 +177,20 @@ it("asks to rename one of two workstreams with the same name", () => {
   expect(mode()).toBeNull();
 });
 
-it("never changes a profile that also reviews pull requests", () => {
-  const [review] = profile("Agent Manager", "Work");
+it("extends an Agent Manager profile without modifying an existing review ledger", () => {
+  const [review, work] = profile("Agent Manager", "Work");
   execFileSync("python3", ["-I", "-B", "-c",
     "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db:\n pass"],
     { env: { HOME: home, PATH: process.env.PATH } });
   const operator = trialOperator(() => true);
   operator.activate(operator.stage({ workstream: review! }, 0), []);
-  const before = mode();
   expect(workersOn("Agent Manager").changed).toBe(false);
-  expect(() => workersOn("Work")).toThrow("docs/local-idea-trial.md");
-  expect(mode()).toEqual(before);
+  expect(workersOn("Work")).toEqual({ workstream: "Work", changed: true });
+  expect(mode()).toMatchObject({ workstream: review, phase: "active", members: [{ workstream: work, project: "Work" }] });
+  const ledger = new DatabaseSync(join(home, ".config/agent-manager/reviews/pr-review.db"), { readOnly: true });
+  try {
+    expect(ledger.prepare("SELECT 1 FROM sqlite_master WHERE name='review_writer'").get()).toBeUndefined();
+  } finally { ledger.close(); }
 });
 
 it("prints one clear line and an exit code from the command", () => {
