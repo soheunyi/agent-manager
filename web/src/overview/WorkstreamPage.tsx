@@ -571,7 +571,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       ) : idea && proposed ? (
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
-        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place} logs={logs}
+        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place} logs={logs.sources}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} links={{ onNode: (id) => go(id), onEdge: (edge) => setExchange({ edge }) }} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
@@ -627,7 +627,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       )}
       {(sheet === "logs" || sheet === "newLog") && (
         <Sheet title="Experiment logs" onClose={() => setSheet(null)}>
-          <ExperimentLogs ws={ws} ideas={ideas} flash={flash} startAdding={sheet === "newLog"} onSources={logs.onSources} />
+          <ExperimentLogs ws={ws} ideas={ideas} flash={flash} startAdding={sheet === "newLog"} />
         </Sheet>
       )}
       {sheet === "timeline" && (
@@ -686,21 +686,25 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   openLink: ReactNode;
   /** How the user came here. A way in can ask for a tab, and asking again opens it again. */
   request: Place | null;
-  logs: { sources: LogSources; onSources: (next: LogSources) => void };
+  /** The logs registered in the project. */
+  logs: LogSources;
   nameOf: (id: string) => string;
   now: number;
   flash: Flash;
   conversation: ReactNode;
   details: ReactNode;
 }) {
-  const [picked, setPicked] = useState<{ tab: Tab; from: Place | null } | null>(null);
-  const hasLogs = mayHaveLogs(logs.sources, idea.id);
-  // Logs chosen on this visit stay open when the last one is removed, so another can be added at once.
-  const tab: Tab = picked && picked.from === request ? picked.tab : request?.tab === "logs" && !hasLogs ? "chat" : request?.tab ?? "chat";
+  const hasLogs = mayHaveLogs(logs, idea.id);
+  const landing = (): { tab: Tab; from: Place | null } => ({ tab: request?.tab === "logs" && !hasLogs ? "chat" : request?.tab ?? "chat", from: request });
+  /** Decided once on the way in. After that only the user changes it: logs that come or go later do not. */
+  const [shown, setShown] = useState(landing);
+  const visit = shown.from === request ? shown : landing();
+  if (visit !== shown) setShown(visit);
+  const tab = visit.tab;
   const pick = (next: Tab) => {
     // What is only proposed always opens at its reasons.
     if (idea.pending !== "new") lastTab.set(idea.id, next);
-    setPicked({ tab: next, from: request });
+    setShown({ tab: next, from: request });
   };
   const found = useFindings(idea);
   const [choosing, setChoosing] = useState(false);
@@ -826,7 +830,7 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         <ScrollPane key={tab} place={tabPlace(idea.id, tab)} role="tabpanel" aria-label={tabs.find((t) => t.id === tab)!.label}>
           <div className="ov-chat-col">
             {tab === "findings" && <Findings {...found} nameOf={nameOf} now={now} />}
-            {tab === "logs" && <div className="ov-logs"><ExperimentLogs ws={ws} ideas={ideas} flash={flash} onlyIdeaId={idea.id} onSources={logs.onSources} /></div>}
+            {tab === "logs" && <div className="ov-logs"><ExperimentLogs ws={ws} ideas={ideas} flash={flash} onlyIdeaId={idea.id} /></div>}
             {tab === "details" && <div className="ov-inspector is-details">{details}</div>}
           </div>
         </ScrollPane>

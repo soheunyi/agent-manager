@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MessageDetailView } from "../../shared/types.ts";
 import { getMessage } from "./api.ts";
+import { useEscape } from "./useEscape.ts";
 
 function when(ms: number): string {
   return new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -36,12 +37,8 @@ export function InboxMessage({ id, onClose }: { id: number; onClose: () => void 
 
   useEffect(() => {
     closeRef.current?.focus();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, []);
+  useEscape(true, onClose);
 
   return (
     <div className="inbox-message-backdrop" role="presentation" onClick={onClose}>

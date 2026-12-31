@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { NARROW_VIEWPORT_MAX } from "../shellLayout.ts";
+import { useEscape } from "../useEscape.ts";
 import { IconButton, ToolGroup } from "./controls.tsx";
 
 /** From this width the map stands beside the conversation. Below it one of them takes the page. */
@@ -49,15 +50,7 @@ export function FrameView({ frame, rail, tabs, side, children }: {
 }) {
   const { narrow, sideOpen, closeDrawer } = frame;
   const drawer = narrow && sideOpen;
-  useEffect(() => {
-    if (!drawer) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
-      closeDrawer();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  useEscape(drawer, closeDrawer);
   return (
     <div className="ov">
       {narrow
@@ -88,13 +81,7 @@ export function SideToggle({ frame }: { frame: Frame }) {
 
 /** A wide surface over the page for things opened from a menu, such as logs. */
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  useEscape(true, onClose);
   return (
     <div className="ov-sheet-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="ov-sheet" role="dialog" aria-modal="true" aria-label={title}>
