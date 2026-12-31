@@ -10,14 +10,13 @@ import { join } from "node:path";
 import { matchesMember, type LocalMember, changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
 import { trialStore, trialStoreIdentity } from "./localTrialCore.ts";
 import { trialBackup } from "./trialBackup.ts";
-import { trialReview } from "./trialReview.ts";
 import { ExecutionStore } from "./executionStore.ts";
 import { initializeMainExceptions } from "./mainExceptions.ts";
 import { initializeMapReceipts } from "./ideaMapRequests.ts";
 import { initializeDecisions } from "./workerDecisions.ts";
 import { enrollWorkstream, initializeIdeaPins, type IdeaOwner } from "./ideaOwnership.ts";
 import { primaryIdeaThread } from "./localIdeaProfile.ts";
-import { isReviewProject, sameProject } from "./reviewProject.ts";
+import { sameProject } from "./reviewProject.ts";
 
 type Mode = Readonly<LocalMode>;
 type Reconcile = (mode: Mode, operation: "stage" | "activate" | "enroll" | "extend" | "drain" | "rollback") => boolean;
@@ -97,7 +96,6 @@ export function trialOperator(reconciled:Reconcile) {
           }
           const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id) };
           enrollWorkstream(db,policy,mode.workstream,owners);
-          if (isReviewProject(project)) trialReview(mode,"activate");
           return true;
         });
       })!;
@@ -127,7 +125,7 @@ export function trialOperator(reconciled:Reconcile) {
     extend(expected:Mode, member:LocalMember, owners:readonly IdeaOwner[]) {
       return changeLocalMode({op:"extend",expected,member},mode=>{
         const target=mode.members!.at(-1)!;
-        requireState(!isReviewProject(target.project) && reconciled(mode,"extend")===true);
+        requireState(reconciled(mode,"extend")===true);
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
@@ -153,7 +151,6 @@ export function trialOperator(reconciled:Reconcile) {
           try {
             if ([mode,...(mode.members??[])].some(m=>store.openAttempts(m.workstream).some(a=>a.state==="queued"))) return false;
           } finally { store.close(); }
-          if (isReviewProject(project)) trialReview(mode,"drain");
           return true;
         });
       })!;
@@ -170,7 +167,6 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
             requireSettled(mode);
           } else requireState(mode.phase==="staged");
-          if (isReviewProject(project)) trialReview(mode,"rollback");
           if (receipt) {
             db.exec("BEGIN IMMEDIATE");
             try {

@@ -19,7 +19,7 @@ import { mainException } from "./mainExceptions.ts";
 import { watchMain, type MainChat } from "./mergeApproval.ts";
 import type { Registry } from "./registry.ts";
 import type { LocalMode, reserveModeAwareService } from "./registryWriter.ts";
-import { isReviewProject, sameProject } from "./reviewProject.ts";
+import { sameProject } from "./reviewProject.ts";
 import type { WorkerLifecycle } from "./workerLifecycle.ts";
 
 export interface LocalTrialIo {
@@ -99,7 +99,6 @@ export function createLocalTrial(
   registry: Registry,
   runtime: DispatchRuntime,
   io: LocalTrialIo,
-  prRuntime?: LocalPrRuntime | null,
 ) {
   const m = reservation.mode;
   if (!m) return;
@@ -113,8 +112,6 @@ export function createLocalTrial(
   const receipt = pin.get(ws, m.instance, m.generation);
   if (!receipt || receipt.store !== trialStoreIdentity(path, receipt.store) ||
       !sameProject(receipt.project, registry.getWorkstream(ws)?.name)) throw Error("Invalid local trial receipt");
-  const reviewProject = isReviewProject(receipt.project);
-  if (reviewProject && !prRuntime) throw Error("Missing PR review runtime");
   const enabledLocal = (id: string) => {
     try {
       const current = pin.get(ws, m.instance, m.generation);
@@ -129,10 +126,8 @@ export function createLocalTrial(
     return !!row && row.ended_at === null && row.external_id === thread && !row.parent_id &&
       (row.source === "codex-app" ? primaryIdeaThread(thread) : ["claude-app", "agy-app"].includes(row.source));
   };
-  // One watch per workstream. A second one could restart the time that merge answers in Main rely on.
+  // One watch per workstream so Main-change generations stay strictly monotonic.
   const mains = new Map(streams.map(({ workstream: id }) => [id, watchMain(db, id, main)]));
-  // Install PR review binding and main_bindings triggers only for the review project, before localIdeaService starts.
-  const prPrepared = reviewProject ? prRuntime!.prepare({ mode: m, db, ws }) : null;
   // The watch keeps a clock time, which can repeat. Count its updates, so that no two bindings of Main are equal.
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS main_changes(workstream TEXT PRIMARY KEY, n INTEGER NOT NULL);
     CREATE TEMP TRIGGER IF NOT EXISTS main_changed AFTER UPDATE ON temp.main_since
@@ -143,17 +138,9 @@ export function createLocalTrial(
     const chat = mains.get(id)?.(); // Read this first. It can record a change itself.
     return chat ? { agent: chat.agent, threadId: chat.threadId, generation: Number(changes.get(id)!.n) } : null;
   };
-  let prSession: LocalPrSession | null = null;
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
     ...desktopCommands(io.context),
-    ...(prPrepared ? {
-      review(b, job, current) {
-        if (!prSession) throw Error("No review writer");
-        return prSession.command(b, job, current);
-      },
-      reviewed: prPrepared.finishedReview,
-    } : {}),
     main: currentMain,
     ...io, registry, runtime, path, profile: { ...base, enabledLocal }, workstream: ws,
     members: m.members?.map(v => v.workstream), phase: m.phase, machine: m.instance,
@@ -167,14 +154,7 @@ export function createLocalTrial(
         .run(m.instance, row.channel, row.id, JSON.stringify(row), Date.now());
     },
   });
-  prSession = prPrepared ? prPrepared.attach({ ws, io, runtime, service, main, mains }) : null;
   const next = new Map<string, number>();
-  async function reconcile(reason: "poll" | "worker") {
-    if (!next.has(ws) || !prSession || !service.admit()) return;
-    try {
-      await prSession.reconcile(reason);
-    } catch { io.issue("review-reconciliation"); }
-  }
   return {
     ws, service,
     poll(s: Snapshot, lifecycle: WorkerLifecycle, now: number) {
@@ -191,15 +171,9 @@ export function createLocalTrial(
           if (now >= next.get(id)!) {
             next.set(id, now + 60_000);
             service.pump(id);
-            if (id === ws && prSession) void reconcile("poll");
           }
         } catch { io.issue("trial-poll"); }
       }
-    },
-    async publish(name: string, label?: string | null) {
-      if (!prSession || !isReviewProject(name)) return false;
-      if (label?.startsWith("review-pr-")) await reconcile("worker");
-      return true;
     },
   };
 }

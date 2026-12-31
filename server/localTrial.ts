@@ -1,11 +1,9 @@
-// Backward-compatible synchronous entry point for callers and tests that invoke localTrial directly.
-// server/main.ts uses localTrialCore.ts and loads prReviewRuntime.ts only for the review project.
+// Backward-compatible synchronous entry point for tests that invoke localTrial directly.
+// Auto PR runtime is retired; both server/main.ts and localTrial() run only core local worker services.
 import type { DispatchRuntime } from "./dispatch/runtime.ts";
 import { createLocalTrial, type LocalTrialIo } from "./localTrialCore.ts";
-import { createLocalPrRuntime } from "./prReviewRuntime.ts";
 import type { Registry } from "./registry.ts";
 import type { reserveModeAwareService } from "./registryWriter.ts";
-import { isReviewProject } from "./reviewProject.ts";
 
 export { desktopCommands, trialQuota, trialStore, trialStoreIdentity } from "./localTrialCore.ts";
 
@@ -15,8 +13,6 @@ export function localTrial(
   runtime: DispatchRuntime,
   io: LocalTrialIo,
 ) {
-  const prRuntime = reservation.mode && isReviewProject(reservation.mode.project)
-    ? createLocalPrRuntime()
-    : null;
-  return createLocalTrial(reservation, registry, runtime, io, prRuntime);
+  const trial = createLocalTrial(reservation, registry, runtime, io);
+  return trial ? { ...trial, publish: async (_name: string, _label?: string | null) => false } : undefined;
 }
