@@ -917,6 +917,7 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-filter input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--ov-ink); font-size: 13px; }
 .ov .ov-filter input:focus-visible { box-shadow: none; }
 .ov-sessions > .ov-mark-all { display: block; margin-top: 12px; }
+.ov-sessions > .ov-unmarkable { padding-top: 8px; }
 .ov-session-extras { display: grid; gap: 12px; margin-top: 28px; }
 
 /* One session. */

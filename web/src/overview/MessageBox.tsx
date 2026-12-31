@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { EligibleDestination } from "../../../shared/router.ts";
+import type { RouterSendRequest } from "../../../shared/types.ts";
 import { sendRouterMessage } from "../api.ts";
 import { leftOf } from "../leftOf.ts";
 import { Icon } from "../icons.tsx";
@@ -16,8 +17,19 @@ export const targetName = (t: EligibleDestination): string =>
 /** A new value, or how to get it from the latest one. */
 export type Change<T> = T | ((now: T) => T);
 const NO_MENTIONS: readonly Mention[] = [];
+export interface BoxNote {
+  text: string;
+  bad: boolean;
+}
+/** Sending that outlives the box. */
+export interface Outgoing {
+  busy: boolean;
+  note: BoxNote | null;
+  onNote: (note: BoxNote | null) => void;
+  send: (request: Omit<RouterSendRequest, "draftId">) => Promise<void>;
+}
 
-export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent, focus = null, onFocused, cursor, onCursor, mentions = NO_MENTIONS, onMentions, noteNow }: {
+export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null, about = null, draft, onDraft, onSent, focus = null, onFocused, cursor, onCursor, mentions = NO_MENTIONS, onMentions, noteNow, outgoing }: {
   targets: EligibleDestination[];
   /** An Idea, or null when Main or nothing is selected. */
   selectedIdeaId: string | null;
@@ -40,15 +52,20 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
   mentions?: readonly Mention[];
   onMentions?: (change: (now: readonly Mention[]) => readonly Mention[]) => void;
   noteNow?: NoteNow;
+  /** Set where the box can close while a message is on its way. */
+  outgoing?: Outgoing;
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  const [ownBusy, setBusy] = useState(false);
+  const [ownNote, setOwnNote] = useState<BoxNote | null>(null);
+  const busy = outgoing?.busy ?? ownBusy;
+  const note = outgoing ? outgoing.note : ownNote;
+  const setNote = outgoing?.onNote ?? setOwnNote;
   // Selecting another Idea moves the message there. The draft stays.
   useEffect(() => {
     setPicked(null);
-    setNote(null);
+    setOwnNote(null);
   }, [selectedIdeaId]);
   // A second try with the same text and target keeps its ID, so the server never delivers it twice.
   const attempt = useRef<{ id: string; what: string } | null>(null);
@@ -84,24 +101,25 @@ export function MessageBox({ targets, selectedIdeaId, chatId = null, only = null
 
   const send = async () => {
     if (!target || !text || tooLong || busy) return;
+    const request: Omit<RouterSendRequest, "draftId"> = {
+      targetAgentId: target.agent.id,
+      expectedWorkstreamId: target.workstreamId,
+      expectedIdeaId: target.ideaId,
+      expectedProvider: target.agent.source,
+      expectedKind: target.agent.kind,
+      expectedSessionId: target.liveSessionId,
+      expectedPaneId: target.livePaneId,
+      text: sentText,
+      mode: "send",
+      confirmed: true,
+    };
+    if (outgoing) return outgoing.send(request);
     const what = JSON.stringify([target.agent.id, sentText]);
     if (attempt.current?.what !== what) attempt.current = { id: crypto.randomUUID(), what };
     setBusy(true);
     setNote(null);
     try {
-      const sent = await sendRouterMessage({
-        draftId: attempt.current.id,
-        targetAgentId: target.agent.id,
-        expectedWorkstreamId: target.workstreamId,
-        expectedIdeaId: target.ideaId,
-        expectedProvider: target.agent.source,
-        expectedKind: target.agent.kind,
-        expectedSessionId: target.liveSessionId,
-        expectedPaneId: target.livePaneId,
-        text: sentText,
-        mode: "send",
-        confirmed: true,
-      });
+      const sent = await sendRouterMessage({ ...request, draftId: attempt.current.id });
       attempt.current = null;
       onDraft((now) => leftOf(now, draft));
       // One that got new words meanwhile was not sent with them.

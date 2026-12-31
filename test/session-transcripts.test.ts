@@ -67,7 +67,7 @@ vi.mock("react", async () => ({ ...(await vi.importActual<object>("react")), use
 const api = vi.hoisted(() => ({ readTranscriptHistory: vi.fn(), markTriageRead: vi.fn(), readTriage: vi.fn(), sendRouterMessage: vi.fn() }));
 vi.mock("../web/src/api.ts", async () => ({ ...(await vi.importActual<object>("../web/src/api.ts")), ...api }));
 
-import { MessageBox } from "../web/src/overview/MessageBox.tsx";
+import { ChatBox } from "../web/src/overview/ChatBox.tsx";
 import { shortIds } from "../web/src/overview/sessions.ts";
 import { collectText, find, finished, openDetails, SessionsPageProbe, sessionRow, setAllSessions, sideRows, unread, type SessionsProbeProps } from "./sessionsPageProbe.ts";
 
@@ -113,7 +113,7 @@ const history = (id: string, body = `Said in ${id}`, seq = 7): TranscriptHistory
 } as unknown as TranscriptHistoryResponse);
 const said = (tree: ReactNode): string[] => ((find(tree, (el) => Array.isArray(el.props.messages))?.props.messages ?? []) as TranscriptMessageView[]).map((m) => m.body);
 const button = (tree: ReactNode, text: string) => find(tree, (el) => typeof el.props.onClick === "function" && el.props.children === text);
-const box = (tree: ReactNode) => find(tree, (el) => el.type === MessageBox);
+const box = (tree: ReactNode) => find(tree, (el) => el.type === ChatBox);
 const inState = (view: { tree: ReactNode }, key: string): string[] => {
   const pick = () => sideRows(view.tree).find((r) => r.key === key)!.onSelect();
   pick();
@@ -221,7 +221,7 @@ describe("the transcript of one session", () => {
     view.render(propsOf({ drafts, onDraft, agents: agents.slice(1), triage: triageOf([{ ...sessions[0]!, agentKey: null }, ...sessions.slice(1)], "two") }));
     await settle();
     expect(said(view.tree)).toEqual(["Said in main"]);
-    expect(collectText(view.tree)).toContain("Only its transcript is left.");
+    expect(collectText(view.tree)).toContain("This transcript is linked to no chat in the list");
     expect(box(view.tree)).toBeNull();
     expect(button(view.tree, "Mark as read")).toBeNull();
     expect(onDraft).not.toHaveBeenCalled();
@@ -232,8 +232,8 @@ describe("the transcript of one session", () => {
     const view = mount({ drafts: { "chat:main": "Half a thought", ws: "For the project" }, onDraft });
     openDetails(view.tree, "codex:main");
     await settle();
-    const props = box(view.tree)!.props as unknown as Parameters<typeof MessageBox>[0];
-    expect([props.draft, props.only!.agent.id, props.targets.map((t) => t.agent.id)]).toEqual(["Half a thought", "main", ["main"]]);
+    const props = box(view.tree)!.props as unknown as Parameters<typeof ChatBox>[0];
+    expect([props.draft, props.target.agent.id]).toEqual(["Half a thought", "main"]);
     props.onDraft("Half a thought, and more");
     expect(onDraft).toHaveBeenCalledExactlyOnceWith("chat:main", "Half a thought, and more");
     expect(api.sendRouterMessage).not.toHaveBeenCalled();
@@ -245,6 +245,32 @@ describe("the transcript of one session", () => {
     await settle();
     expect(said(view.tree)).toEqual(["Said in loose"]);
     expect(box(view.tree)).toBeNull();
+  });
+});
+
+describe("a chat without a linked transcript", () => {
+  const pane = { ...chat("pane"), source: "herdr", app: undefined, status: "done", herdr: { paneId: "w1:p1" } } as unknown as AgentView;
+  const more = { agents: [...agents, pane], workstreams: [{ ...workstreams[0]!, threadIds: [...workstreams[0]!.threadIds, "pane"] }] };
+
+  it("stays under New reply and is not said to be read by Mark all as read", async () => {
+    const view = mount(more);
+    expect(unread(view.tree)).toBe(3);
+    sideRows(view.tree).find((r) => r.key === "reply")!.onSelect();
+    expect(collectText(view.tree)).toContain("One of these has no linked transcript. Read it in its own chat, because it cannot be marked here.");
+    (button(view.tree, "Mark all as read")!.props.onClick as () => void)();
+    await settle();
+    expect((api.markTriageRead.mock.calls[0]![0] as { items: MarkReadItem[] }).items.map((i) => i.sessionId).sort()).toEqual(["codex:main", "codex:old"]);
+  });
+
+  it("leads to Transcripts only, without a guess which one is its own", () => {
+    const ended = { ...pane, status: "idle", stopped: { paneId: "w1:p1", stoppedAt: NOW - DAY } } as unknown as AgentView;
+    const view = mount({ ...more, agents: [...agents, ended] });
+    sideRows(view.tree).find((r) => r.key === "older")!.onSelect();
+    const details = find(view.tree, (el) => el.props.label === "Details of Chat pane");
+    (details!.props.onClick as () => void)();
+    const status = find(view.tree, (el) => "messages" in el.props)!.props.status;
+    expect(status).toBe("No transcript is linked to this chat now. If there is one, look for it under Transcripts only.");
+    expect(api.readTranscriptHistory).not.toHaveBeenCalled();
   });
 });
 

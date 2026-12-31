@@ -20,7 +20,7 @@ export function sessionsWorld() {
     // The last reply of each, and how far it was read. The last two chats are gone.
     said: { main: 7, noise: 4, old: 9, asks: 3, loose: 5, gone1: 6, gone2: 2 },
     seen: { main: 5, noise: 4, old: 1, asks: 3, loose: 5, gone1: 1, gone2: 2 },
-    revision: 1, asked: [], posts: [], hold: false, held: [],
+    revision: 1, asked: [], posts: [], sends: [], hold: false, held: [],
   };
   const at = (id) => world.agents.find((a) => a.id === id)?.lastActivityAt ?? agents.find((a) => a.id === id)?.lastActivityAt ?? now - 3 * DAY;
   world.triage = () => {
@@ -61,6 +61,8 @@ export function sessionsWorld() {
       req.on("end", () => {
         const body = JSON.parse(raw || "{}");
         world.posts.push({ path: url.pathname, body });
+        // Nothing is delivered. The check says when the answer comes, and what it is.
+        if (url.pathname === "/api/router/send") return void world.sends.push((data, status) => reply(data, status));
         if (url.pathname !== "/api/triage/mark-read") return reply({ error: "not in this check" }, 500);
         for (const i of body.items) world.seen[i.sessionId.slice("codex:".length)] = Math.max(world.seen[i.sessionId.slice("codex:".length)], i.displayedHighWaterSeq);
         world.revision++;
@@ -166,7 +168,7 @@ export async function verifySessions(server, cdp, waitFor, assert, setViewport, 
   world.agents = all.filter((a) => a.id !== "main");
   world.revision++;
   show();
-  await waitFor(() => has(".ov-reader", "Only its transcript is left."), "Read-only once the chat is gone");
+  await waitFor(() => has(".ov-reader", "This transcript is linked to no chat in the list"), "Read-only once the chat is gone");
   assert(!(await has(".ov-sheet textarea")) && (await has(".ov-reader-body li", "Turn 9 of main")), "A chat that is gone can still be written to, or not be read");
   world.agents = all;
   world.revision++;
@@ -178,6 +180,43 @@ export async function verifySessions(server, cdp, waitFor, assert, setViewport, 
   await click("button", "Mark all as read");
   await waitFor(async () => (await rows()).length === 0, "Everything read");
   same(marks().slice(2), ["codex:old:9"], "Marked all");
+
+  // The details close while a message is on its way. It is not sent twice, and its result is told once.
+  world.posts.length = 0;
+  await side("Now");
+  const box = ".ov-sheet .ov-composer textarea", sendable = () => cdp.evalJs(`!__ui.all(".ov-sheet .ov-send")[0].disabled`);
+  const note = () => cdp.evalJs(`__ui.all(".ov-sheet .ov-composer-note")[0]?.textContent ?? ""`);
+  const sentIds = () => world.posts.filter((p) => p.path === "/api/router/send").map((p) => p.body.draftId);
+  await details("Main", "Turn 9 of main");
+  same(await value(box), "Half a thought", "Draft before it is sent");
+  await click(".ov-sheet .ov-send");
+  await waitFor(() => world.sends.length === 1, "Message on its way");
+  await close();
+  await details("Noise labels", "Turn 4 of noise");
+  same([await value(box), await note()], ["", ""], "Another chat");
+  await write(box, "For the labels");
+  assert(await sendable(), "Another chat is locked by a message that is not its own");
+  await close();
+  await details("Main", "Turn 9 of main");
+  assert(!(await sendable()) && (await note()).startsWith("Sending to"), "A message on its way can be sent again after closing the details");
+  await saveShot(cdp, "sessions-still-sending");
+  await close();
+  world.sends.shift()({ error: "synthetic gateway failure" }, 502);
+  await waitFor(() => has(".toast", "It is not known whether this arrived"), "The result after closing");
+  await details("Main", "Turn 9 of main");
+  same([await value(box), await note(), await sendable()], ["Half a thought", "", true], "Words after an unclear try");
+  await click(".ov-sheet .ov-send");
+  await waitFor(() => world.sends.length === 1, "Second try");
+  same(sentIds()[1], sentIds()[0], "ID of the second try");
+  await write(box, "A later thought");
+  world.sends.shift()({ deliveryState: "submitted", deliveryNote: "Accepted." }, 200);
+  await waitFor(async () => (await note()).startsWith("Sent to"), "Second try arrived");
+  same(await value(box), "A later thought", "Words written meanwhile");
+  await close();
+  await details("Noise labels", "Turn 4 of noise");
+  same(await value(box), "For the labels", "Draft of the other chat");
+  await close();
+  same(sentIds().length, 2, "Messages sent");
 
   // Back at the agent: the words and who gets them are as they were.
   await go("Projects");
@@ -220,11 +259,19 @@ export async function verifySessions(server, cdp, waitFor, assert, setViewport, 
     await details("Noise labels", "Turn 6 of noise");
     assert((await overflow()) <= 1, say("a chat is wider than the page"));
     await saveShot(cdp, "sessions-transcript-360");
+    // The foot of the details, also above an open keyboard.
+    for (const height of [800, 420]) {
+      await setViewport(cdp, width, height);
+      const reach = await cdp.evalJs(`["Close", "Save"].map((name) => { const b = [...document.querySelectorAll(".ov-sheet .editor .actions button")].find((e) => e.textContent === name); b.scrollIntoView({ block: "nearest" }); const r = b.getBoundingClientRect(); return r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })`);
+      same(reach, [true, true], say(`Close and Save in ${height}px`));
+      await saveShot(cdp, `sessions-foot-360-${height}`);
+    }
+    await setViewport(cdp, width, 800);
     await click(".ov-reader button", "Mark as read");
     await waitFor(async () => !(await has(".ov-reader button", "Mark as read")), say("marked as read"));
     await close();
     same(await count("New reply"), 0, say("nothing left"));
   }
-  assert(world.posts.every((p) => p.path === "/api/triage/mark-read"), `Something else was sent: ${JSON.stringify(world.posts.map((p) => p.path))}`);
-  console.log("PASS sessions: what waits, transcripts, a reply that arrives with the click, drafts, chats that are gone, wide and phone");
+  assert(world.posts.every((p) => ["/api/triage/mark-read", "/api/router/send"].includes(p.path)) && sentIds().length === 2, `Something else was sent: ${JSON.stringify(world.posts.map((p) => p.path))}`);
+  console.log("PASS sessions: what waits, transcripts, a reply that arrives with the click, drafts, a message on its way while the details close, chats that are gone, wide and phone");
 }

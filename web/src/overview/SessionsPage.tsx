@@ -12,7 +12,8 @@ import { RemoteHosts } from "../RemoteHosts.tsx";
 import { useHistory, useMarkRead, useTriage } from "../useTriage.ts";
 import { GlyphMark, IconButton, PushButton } from "./controls.tsx";
 import { FrameView, Sheet, SideToggle, type Frame } from "./Frame.tsx";
-import { MessageBox, type Change } from "./MessageBox.tsx";
+import { ChatBox } from "./ChatBox.tsx";
+import type { Change } from "./MessageBox.tsx";
 import { Messages } from "./Messages.tsx";
 import { chatState, kindName, since, type World } from "./model.ts";
 import { SectionSide } from "./SectionSide.tsx";
@@ -90,6 +91,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world: live, flash
     .map((g) => ({ ...g, rows: g.rows.filter((r) => host === null || r.host === host) }))
     .filter((g) => g.rows.length > 0);
   const unread = state === "reply" ? shown.flatMap((g) => g.rows.flatMap((r) => r.unread ?? [])) : [];
+  const unmarkable = state === "reply" ? shown.reduce((n, g) => n + g.rows.filter((r) => r.unread === null).length, 0) : 0;
   const count = (old: boolean) => every.flatMap((g) => g.rows).filter((r) => !r.helper && r.older === old).length;
   const readOnly = new Set((snapshot.remoteInventory?.machines ?? []).map((m) => m.label));
   const problems = [
@@ -99,6 +101,10 @@ export function SessionsPage({ frame, rail, banner, snapshot, world: live, flash
   const open = (id: string) => {
     openAgent(id).then((r) => flash(`Opened: ${r.opened}`), (err: unknown) => flash(err instanceof Error ? err.message : String(err), true));
   };
+  const noRecord = (agent: AgentView): string =>
+    !triage ? "What was said here cannot be read right now."
+      : triage.byAgentKey[agent.key]?.coverage === "metadata_only" ? "What was said here cannot be read in this app."
+      : "No transcript is linked to this chat now. If there is one, look for it under Transcripts only.";
   /** What was said, with what can be done about it. */
   const sheetOf = (agent: AgentView | undefined) => {
     const place = agent && world.places.of(agent), wsId = place && place.kind !== "unlinked" ? place.ws?.id : undefined;
@@ -109,7 +115,7 @@ export function SessionsPage({ frame, rail, banner, snapshot, world: live, flash
     const said = (
       <section className="ov-reader" aria-label="Transcript">
         <header>
-          <p>{agent ? chatState(agent, world) : `${chat}. Only its transcript is left.`}</p>
+          <p>{agent ? chatState(agent, world) : `${chat}. This transcript is linked to no chat in the list, so it is only to be read.`}</p>
           {history && isUnread && <PushButton disabled={marking} onClick={() => void mark([readUpTo(history.sessionId, history.latestAssistantSeq, history.latestAssistantUid, now)])}>Mark as read</PushButton>}
           {wsId ? <PushButton onClick={() => onPlace(wsId, place!.kind === "main" ? null : agent!.ideaId ?? null)}>{place!.kind === "main" ? "Open Main" : "Open agent"}</PushButton>
             : agent?.id && <PushButton onClick={() => open(agent.id)}>Open chat</PushButton>}
@@ -121,17 +127,16 @@ export function SessionsPage({ frame, rail, banner, snapshot, world: live, flash
           chat={chat}
           by={agent?.id || null}
           now={now}
-          status={!sessionId ? "What was said here cannot be read in this app." : !loaded ? "Loading…" : !history ? "This chat could not be read." : history.messages.length === 0 ? "Nothing recent has been said here." : null}
+          status={!sessionId ? noRecord(agent!) : !loaded ? "Loading…" : !history ? "This chat could not be read." : history.messages.length === 0 ? "Nothing recent has been said here." : null}
         />
         {target && (
-          <MessageBox key={target.agent.id} targets={[target]} only={target} selectedIdeaId={target.ideaId}
-            draft={drafts[`chat:${target.agent.id}`] ?? ""} onDraft={(text) => onDraft(`chat:${target.agent.id}`, text)} onSent={() => {}} />
+          <ChatBox key={target.agent.id} target={target} draft={drafts[`chat:${target.agent.id}`] ?? ""} onDraft={(text) => onDraft(`chat:${target.agent.id}`, text)} flash={flash} />
         )}
       </section>
     );
     return agent?.id
       ? <SessionSheet key={agent.key} agent={agent} world={world} machine={snapshot.localMachine} projects={snapshot.hubMailWorkstreams ? null : world.workstreams} flash={flash} onClose={close}>{said}</SessionSheet>
-      : <Sheet key={agent?.key ?? sessionId} title={agent?.title || `${chat} chat that is no longer listed`} onClose={close}>{said}</Sheet>;
+      : <Sheet key={agent?.key ?? sessionId} title={agent?.title || `${chat} transcript`} onClose={close}>{said}</Sheet>;
   };
   const show = (next: View) => {
     setView(next);
@@ -194,12 +199,13 @@ export function SessionsPage({ frame, rail, banner, snapshot, world: live, flash
             <input value={query} placeholder="Find a session by its title, agent or app" aria-label="Find a session" onChange={(e) => setQuery(e.target.value)} />
             {query && <IconButton icon="close" label="Clear" onClick={() => setQuery("")} />}
           </label>
-          {view === "records" && !waits(state) && <p className="ov-quiet">These chats are no longer listed. Only what was said is left, to read.</p>}
+          {view === "records" && !waits(state) && <p className="ov-quiet">These transcripts are linked to no chat in the list, for example because the chat ended. They are only to be read.</p>}
           {unread.length > 0 && <button type="button" className="ov-link ov-mark-all" disabled={marking} onClick={() => void mark(unread)}>Mark all as read</button>}
+          {unmarkable > 0 && <p className="ov-quiet ov-unmarkable">{unmarkable === 1 ? "One of these has no linked transcript. Read it in its own chat, because it" : `${unmarkable} of these have no linked transcript. Read them in their own chats, because they`} cannot be marked here.</p>}
           {shown.length === 0 && <p className="ov-quiet">{view === "records" && !waits(state) && !complete ? "Loading…" : query.trim() ? `No session matches “${query.trim()}”.` : "No session matches this filter."}</p>}
           {shown.map((g, i) => (
             <section key={g.ws?.id ?? g.host ?? "none"}>
-              <h2>{g.ws?.name ?? g.host ?? (g.rows[0]!.agent ? "In no project" : "Without a chat")}</h2>
+              <h2>{g.ws?.name ?? g.host ?? (g.rows[0]!.agent ? "In no project" : "Linked to no chat")}</h2>
               <table className="ov-table">
                 <colgroup><col /><col /><col /><col /><col /><col /></colgroup>
                 <thead className={i > 0 ? "is-hidden" : ""}>
