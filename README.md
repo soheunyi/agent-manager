@@ -25,7 +25,7 @@ Each project has **Main** (the orchestrator) and, when you want them, **persiste
 - **A message is not a running worker.** A persistent agent is not always running, and connecting a chat does not grant automatic worker access. A message waits in a connected chat's inbox and can wake the chat. A worker starts only when workers are enabled for the project, the server has verified the connected chat, and that chat submits a checked request.
 - **The home hub is optional.** It is a separate install for your phone. Everything else runs on one Mac.
 
-**Changes to this repository use ordinary GitHub pull requests.** GitHub runs the full check once, a separate agent reviews the change, and Main merges it. Main asks you first when the change is sensitive. See [Pull requests for this repository](#pull-requests-for-this-repository). Your own projects are not affected.
+**Changes to this repository use ordinary GitHub pull requests.** GitHub runs the full check once, Main runs an optional independent review when you ask or when risk calls for one, and Main merges it. Main asks you first when the change is sensitive. See [Pull requests for this repository](#pull-requests-for-this-repository). Your own projects are not affected.
 
 > Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name; in them, a project is a `workstream` and a persistent agent is an `idea`.
 
@@ -141,8 +141,8 @@ You do not need to read diffs or follow the details:
 
 1. A persistent agent's connected chat makes the change and opens a pull request.
 2. GitHub Actions runs the full check once, on the change combined with `main`.
-3. A separate Claude or Codex session reviews that exact commit. If it finds a problem, the fix gets a new review.
-4. Main confirms that the check and the review are current, then merges the pull request on GitHub.
+3. Independent review by a separate Claude or Codex session is optional by default: it runs only when you ask or when Main selects one for a risky change (if selected, a fix gets a new review).
+4. Main confirms that the full check (and any selected review) is current, then merges the pull request on GitHub.
 
 Main asks you first, in the Main chat, when a change:
 

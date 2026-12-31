@@ -50,4 +50,31 @@ describe("the pull request procedure", () => {
       expect(commands, file).not.toMatch(/pr_review\.py|review-plan|merge-request|deployment-request|"dispute"/);
     }
   });
+
+  it("consistently describes optional post-transition independent review and Switch/Return safeguards", () => {
+    const agentReadme = read("AGENT_README.md");
+    const readme = read("README.md");
+    const skill = read("plugin/skills/project-atlas/SKILL.md");
+    const idea = read("plugin/skills/agent-manager/idea.md");
+    const main = read("plugin/skills/agent-manager/main.md");
+    const trialDoc = read("docs/local-idea-trial.md");
+
+    // Optional independent review after transition across procedure docs and role guides.
+    expect(agentReadme).toContain("independent review is skipped by default");
+    expect(agentReadme).toContain("do not block the merge for lacking a review");
+    expect(readme).toContain("optional by default");
+    expect(skill).toContain("optional by default");
+    expect(idea).toContain("skipped by default for ordinary PRs");
+    expect(main).toContain("Skip independent review by default for ordinary PRs");
+    expect(main).toContain("do not block because there is no review");
+
+    // Switch leftover-pane guidance, Return pre-flight check, reserved prefixes, and earlier-release scope.
+    expect(agentReadme).toContain("review-pr-*");
+    expect(agentReadme).toContain("inspectLegacyReturn()");
+    expect(agentReadme).toContain("blocked-stale-review-writer");
+    expect(idea).toContain("review-pr-");
+    expect(idea).toContain("fix-pr-");
+    expect(trialDoc).toContain("Only the earlier release");
+    expect(trialDoc).toContain("inspectLegacyReturn()");
+  });
 });

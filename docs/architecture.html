@@ -259,7 +259,7 @@ dl.words dd{margin:0}
 <g class="edge" data-f="result"><path id="e17" d="M350,338 H300 V397 H225"/><text class="el" x="262" y="389">pickup</text></g>
 <g class="edge" data-f="approve"><path id="e18" d="M350,300 H262 V259 H225"/><text class="el" x="300" y="290">alert</text></g>
 <g class="edge" data-f="review"><path id="e19" d="M36,336 H8 V668 H894 V505 H945"/><text class="el" x="560" y="682">opens the PR</text></g>
-<g class="edge" data-f="review"><path id="e20" d="M224,240 H252 V32 H1172 V366 H1145"/><text class="el" x="640" y="24">asks for the review · checks both results · merges the PR</text></g>
+<g class="edge" data-f="review"><path id="e20" d="M224,240 H252 V32 H1172 V366 H1145"/><text class="el" x="640" y="24">optional review · checks full check · merges the PR</text></g>
 <g class="edge" data-f="review"><path id="e21" d="M1045,450 V397"/><text class="el st" x="1053" y="428">exact commit</text></g>
 <g class="edge" data-f="review approve"><path id="e23" d="M224,240 H252 V32 H1172 V489 H1145"/></g>
 <g class="edge" data-f="suggest"><path id="e25" d="M224,246 H276 V214 H349"/></g>
@@ -332,10 +332,10 @@ dl.words dd{margin:0}
 <ol>
 <li><b>Open.</b> The persistent agent that owns the area makes the change, runs the related tests and opens a pull request.</li>
 <li><b>Check once.</b> GitHub Actions runs the full check on the change combined with <code>main</code>.</li>
-<li><b>Review.</b> Main asks a separate Claude or Codex session, which did not plan or write the change, to read the exact commit without changing anything. A new commit needs a new review.</li>
-<li><b>Stop or ask.</b> Main stops if a result is missing, old or failed, or if a problem is open. For a sensitive change it asks you first (see Approve).</li>
-<li><b>Merge.</b> Main merges the pull request with the reviewed commit, then confirms what landed on <code>main</code>. Nobody pushes to <code>main</code> directly. Deployment is separate.</li>
-<li><b>Limit.</b> You and the agents share one GitHub account, so GitHub does not enforce the review or your approval. Main follows the written procedure in AGENT_README.md.</li>
+<li><b>Review (optional).</b> Skipped by default for ordinary PRs. When you ask or Main selects one for risk, a separate Claude or Codex session that did not plan or write the change reads the exact commit without changing anything. A new commit needs a new review when one was selected.</li>
+<li><b>Stop or ask.</b> Main stops if the full check (or any selected review) is missing, old or failed, or if a review finding is open. It does not block an unselected PR for lacking a review. For a sensitive change it asks you first (see Approve).</li>
+<li><b>Merge.</b> Main merges the pull request with the checked commit, then confirms what landed on <code>main</code>. Nobody pushes to <code>main</code> directly. Deployment is separate.</li>
+<li><b>Limit.</b> You and the agents share one GitHub account, so GitHub does not enforce an optional review or your approval. Main follows the written procedure in AGENT_README.md.</li>
 </ol>
 </section>
 <section class="flow" id="s-suggest" hidden>

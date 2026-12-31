@@ -52,10 +52,10 @@ Name the responsible persistent agent to the user. Its verified connected chat c
 
 Only the Main of the Project that develops `soheunyi/project-atlas` does this. Follow “Change this repository through a pull request” in its `AGENT_README.md` on `main`. The server assigns no reviewer and merges nothing. In short:
 
-1. When the author reports a ready PR, send one review brief to a Claude or Codex chat that did not plan or write the change. Then end the turn. The full check runs on GitHub Actions at the same time.
-2. When the review arrives, check it and the full check against the current head and the current `main`. Stop if anything is missing, old, failed or still open. Send findings to the author.
+1. When the author reports a ready PR, the full check runs on GitHub Actions. Skip independent review by default for ordinary PRs; send one review brief to a Claude or Codex chat that did not plan or write the change only when the user asks or when you judge the change risky. Then end the turn.
+2. Check the full check against the current head and the current `main`. If a review was selected for this PR, check that its report matches the current head with no open P0, P1 or P2; if no review was selected, do not block because there is no review. Stop if any required check or selected review is missing, old, failed or still open. Send findings to the author.
 3. If the change is sensitive, tell the user here what they would notice or could lose, and ask about this exact commit. Only their own answer in this chat counts, and a new commit needs a new question. Never write the approval for them.
-4. Merge the PR on GitHub with the reviewed SHA, confirm the merge commit and its parents, and tell the user once. Never push to `main`. Deployment is a separate request.
+4. Merge the PR on GitHub with the checked SHA, confirm the merge commit and its parents, and tell the user once. Never push to `main`. Deployment is a separate request.
 
 If the full check is still running, do not wait in the turn. Check it again when the next report arrives or the user writes, or let a background command of your app wake you when it ends.
 

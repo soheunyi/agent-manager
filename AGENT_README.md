@@ -124,11 +124,11 @@ The server assigns no reviewer, sends no approval code and merges nothing. Befor
 
 | Role | Work |
 |---|---|
-| **Author**: the persistent agent that owns the area | Makes the change, runs related tests, opens the PR, fixes findings |
-| **Reviewer**: a Claude or Codex session that did not plan or write the change | Reads the whole change, read-only |
+| **Author**: the persistent agent that owns the area | Makes the change, runs related tests, opens the PR, fixes findings if reviewed |
+| **Reviewer (optional)**: when the user asks or Main selects a review for risk, a Claude or Codex session that did not plan or write the change | Reads the whole change, read-only |
 | **GitHub Actions** | Runs the full check once, on the PR combined with `main` |
-| **Main** | Arranges the review, asks the user when needed, merges the PR, confirms the result |
-| **User** | Decides about sensitive changes |
+| **Main** | Decides whether to request an independent review, checks GitHub Actions, asks the user for sensitive changes, merges the PR, confirms the result |
+| **User** | Decides about sensitive changes, and may ask for an independent review |
 
 ### 1. Author: open the PR
 
@@ -140,9 +140,11 @@ The server assigns no reviewer, sends no approval code and merges nothing. Befor
 - When the work is finished, mark the PR ready. This starts the full check. Send Main one report with the PR number and the full head SHA.
 - Push a finished fix in one go and send the new SHA. Each push to a ready PR starts a new full check. Do not switch between draft and ready to start one.
 
-### 2. Reviewer: read the exact commit
+### 2. Reviewer (optional): read the exact commit
 
-Main chooses the reviewer. Use the connected chat of another persistent agent on Claude or Codex. If none fits, start one new Claude or Codex session in the read-only mode of that tool. A session that planned or wrote the change, or a subagent of it, is not independent.
+For ordinary PRs after the transition, independent review is skipped by default. Main requests one only when the user asks for it or when Main judges the change risky enough to warrant a second pair of eyes (for example complex server, storage or security changes). When no review is selected, skip this step and do not block the merge for lacking a review.
+
+When Main selects a review, use the connected chat of another persistent agent on Claude or Codex. If none fits, start one new Claude or Codex session in the read-only mode of that tool. A session that planned or wrote the change, or a subagent of it, is not independent.
 
 Give the reviewer the PR number, the full head SHA and this section. Leave out the author's conclusions and other findings.
 
@@ -151,14 +153,14 @@ Give the reviewer the PR number, the full head SHA and this section. Leave out t
 - Grade each problem from P0 (worst) to P3 (minor). Losing something that the user wrote, a security or permission fault, and a feature that cannot be used are P2 or higher.
 - Start with one line: `Actionable findings` (a P0, P1 or P2 is open), `Follow-ups only` (only P3s are open) or `No findings`.
 
-Main posts the report on the PR, unchanged and with the SHA. A P0, P1 or P2 goes back to the author. P3s do not block, and the author keeps them for later work. A new commit needs a new review of the whole change. If the third review still has a P2 or higher, stop. The user then decides to split the PR or to allow one more round.
+Main posts the report on the PR, unchanged and with the SHA. A P0, P1 or P2 goes back to the author. P3s do not block, and the author keeps them for later work. Once a review is selected for a PR, a new commit needs a new review of the whole change. If the third review still has a P2 or higher, stop. The user then decides to split the PR or to allow one more round.
 
 ### 3. Main: check before the merge
 
-Read the current state immediately before the merge. `HEAD_SHA` is the full SHA that was reviewed.
+Read the current state immediately before the merge. `HEAD_SHA` is the full head SHA (and the reviewed SHA when a review was selected).
 
 ```sh
-R=soheunyi/project-atlas; N=<PR number>; HEAD_SHA=<reviewed full SHA>
+R=soheunyi/project-atlas; N=<PR number>; HEAD_SHA=<current full SHA>
 gh pr view "$N" -R "$R" --json state,isDraft,baseRefName,headRefOid,mergeable
 gh api "repos/$R/commits/main" --jq .sha
 RUN=$(gh run list -R "$R" --workflow pr-checks.yml --event pull_request --commit "$HEAD_SHA" --limit 1 --json databaseId --jq '.[0].databaseId')
@@ -172,15 +174,15 @@ The last line is the result of the full check, and the run summary shows it too.
 **Stop if one of these is true:**
 
 - The PR is a draft, is closed, has a conflict or does not target `main`. If `mergeable` is `UNKNOWN`, GitHub is still checking, so read it again.
-- The review is missing, is for another SHA, has an open P0, P1 or P2, or did not cover the whole change.
+- A review was requested by the user or selected by Main for this PR, and it is missing, is for another SHA, has an open P0, P1 or P2, or did not cover the whole change. (If no review was selected, do not stop because there is no review.)
 - The newest `Atlas PR checks` run for this head, or its job `Atlas verified candidate`, is missing, still running, skipped, cancelled or failed.
 - The `Verified` line is missing, or its PR number, `base` or `head` is not this PR, the current `main` and the current head.
 - A question about the change is still open.
 - The change is sensitive and the user has not approved this SHA.
 
-GitHub can show a PR as mergeable although the review, the full check or the approval is missing. Do not use that label as evidence.
+GitHub can show a PR as mergeable although the full check, a selected review or the approval is missing. Do not use that label as evidence.
 
-**If `main` moved,** the check is out of date. The author merges the current `main` into the PR branch and pushes. The new head needs a new review, a new full check and, for a sensitive change, a new answer from the user. Do not rerun the old run or switch the PR between draft and ready. Neither one is sure to test the current combination.
+**If `main` moved,** the check is out of date. The author merges the current `main` into the PR branch and pushes. The new head needs a new full check, a new review if a review was selected for this PR, and, for a sensitive change, a new answer from the user. Do not rerun the old run or switch the PR between draft and ready. Neither one is sure to test the current combination.
 
 ### 4. User: decide about sensitive changes
 
@@ -190,7 +192,7 @@ A change is sensitive if one of these is true. If you are not sure, treat it as 
 - It changes the rules for review, approval or merging. This includes this section, the role guides and the GitHub Actions workflow of the full check.
 - The whole difference cannot be read, for example because GitHub cuts it off.
 
-Main asks last, after the review and the full check pass. In the current Main chat, say in plain words what the user would notice or could lose, what the change covers and what you recommend. Name the PR and the commit.
+Main asks last, after the full check (and any selected review) passes. In the current Main chat, say in plain words what the user would notice or could lose, what the change covers and what you recommend. Name the PR and the commit.
 
 - Only an answer that the user types in the Main chat, to this question, counts. A relayed message, an agent's report, an earlier general "go ahead" and a comment or approval on GitHub do not count.
 - An answer covers one head SHA. After a new commit, ask again. A refusal holds for that commit.
@@ -200,7 +202,7 @@ Other changes need no question.
 
 ### 5. Main: merge and confirm
 
-Do step 3 again if anything could have changed. Then merge the PR on GitHub with the reviewed SHA, and read what landed:
+Do step 3 again if anything could have changed. Then merge the PR on GitHub with the checked SHA, and read what landed:
 
 ```sh
 gh pr merge "$N" -R "$R" --merge --match-head-commit "$HEAD_SHA"
@@ -216,24 +218,28 @@ gh api "repos/$R/git/commits/$MERGED" --jq '"parents=\([.parents[].sha] | join("
 
 ### What one GitHub account cannot do
 
-The user and all agents share one GitHub account. GitHub cannot tell who wrote a comment or pressed merge, and an author cannot approve their own PR there. So GitHub does not enforce the independent review or the user's approval. Both depend on Main following this section. Do not describe them as technically blocked, and do not add accounts, approval bots or another merge tool to imitate this.
+The user and all agents share one GitHub account. GitHub cannot tell who wrote a comment or pressed merge, and an author cannot approve their own PR there. So GitHub does not enforce an optional independent review or the user's approval. Both depend on Main following this section. Do not describe them as technically blocked, and do not add accounts, approval bots or another merge tool to imitate this.
 
 ### Switch and return
 
 Only one process may be in use. Never let the server and Main merge in the same period, because each would run its own full check.
 
-**Switch.** The PR that introduces this section still goes through the old server process, and only the server runs its full check. The workflow writes `Transition PR` in its summary there and skips `Atlas verified candidate`. For every later PR, a skipped job is a stop.
+**Switch.** The transition PR that introduces this section still goes through the old server process (full/heavy independent review, server integration and user approval), and only the server runs its full check. The workflow writes `Transition PR` in its summary there and skips `Atlas verified candidate`. For every later PR, a skipped job is a stop.
 
 1. From the merge of that PR until step 3 is done, mark no PR ready. Otherwise both processes test it.
-2. Finish or hold every server review and merge. Settle each merge with the state `sending` or `unknown` (see [recovery](docs/local-idea-trial.md#retired-pr-automation)).
-3. With the user's approval for the deployment, restart the server on this release (`scripts/restart-server.sh`). There is no toggle or setting: this release stops PR automation unconditionally (`server/main.ts` no longer loads `prReviewRuntime.ts` or publishes worker completions to PR reconciliation, `server/localTrialCore.ts` never attaches PR review/merge runtime or `main_bindings`, and `server/trialOperator.ts` never invokes `pr_trial.py`). Verify it is off before marking any PR ready: `/api/act/idea-worker` rejects `review-plan` (and `dispute`, `merge-request`, `deployment-request`) with HTTP `403` before issuing a proof challenge, no `pr_(merge|runtime|trial|integration|review).py` process runs across refreshes or restarts, `~/.config/agent-manager/reviews/pr-review.db` stays unchanged, and ordinary `whoami`, `send`/`inbox` and `dispatch` keep working (`npx vitest run test/phase3-auto-pr-sunset.test.ts` checks this automatically). Run `npm run skill:install` from the checkout that the skill links point to.
-4. Use this section from then on. An open PR needs a new review and a new full check here. Old verdicts and `approve #N CODE` lines do not carry over. A PR on hold stays on hold.
+2. Finish or hold every server review and merge. Settle each merge with the state `sending` or `unknown` while still on the earlier release (see [recovery](docs/local-idea-trial.md#retired-pr-automation)). Inspect the `workers` tab in Herdr for leftover `review-pr-*` panes: never interrupt a running worker or close a pane with an unsent draft, and safely close finished `review-pr-*` panes before switching so they do not occupy slots at the 6-worker cap.
+3. With the user's approval for the deployment, restart the server on this release (`scripts/restart-server.sh`). There is no toggle or setting: this release stops PR automation unconditionally (`server/main.ts` no longer loads `prReviewRuntime.ts` or publishes worker completions to PR reconciliation, `server/localTrialCore.ts` never attaches PR review/merge runtime or `main_bindings`, and `server/trialOperator.ts` never invokes `pr_trial.py`; `server/localTrialCore.ts` keeps only a read-only `completedLegacyReview` check so any missed finished single-PR `review-pr-*` pane can still retire cleanly at the worker cap without running automation or touching a missing ledger). Verify it is off before marking any PR ready: `/api/act/idea-worker` rejects `review-plan` (and `dispute`, `merge-request`, `deployment-request`) with HTTP `403` before issuing a proof challenge, no `pr_(merge|runtime|trial|integration|review).py` process runs across refreshes or restarts, `~/.config/agent-manager/reviews/pr-review.db` stays unchanged, no finished `review-pr-*` pane blocks ordinary worker slots, and ordinary `whoami`, `send`/`inbox` and `dispatch` keep working (`npx vitest run test/phase3-auto-pr-sunset.test.ts` checks this automatically). Run `npm run skill:install` from the checkout that the skill links point to.
+4. Use this section from then on. For ordinary PRs after the switch, independent review is optional by default (only when the user asks or Main selects it for risk), while GitHub Actions full checks, candidate verification, direct user approval for sensitive changes and post-merge confirmation apply to every PR. An open PR needs a new full check here (and a new review if selected). Old verdicts and `approve #N CODE` lines do not carry over. A PR on hold stays on hold.
 
-**Return.** Use this if the new process fails in practice.
+**Return.** Use this if the new process fails in practice. Returning to `11515d86` without profile re-activation works **only** when the pre-transition active profile (`instance` and `epoch` in `authority.db`) was not rolled back, re-activated or newly created on this release.
 
 1. Stop merging. Let a merge that is in progress finish, and confirm its result.
-2. Restore the earlier server automation wiring and rules (for example from pre-transition commit `11515d86`, which needs no stored-data migration) with a PR through this section. It is a sensitive change. Keep the workflow file in this PR, because GitHub cannot check the PR without it.
-3. With the user's approval, disable the workflow `Atlas PR checks` on GitHub. Then deploy the restored server, and confirm PR automation is active before a PR is marked ready.
+2. With the server stopped, run the read-only pre-flight check `inspectLegacyReturn()` from `server/trialOperator.ts` (compares `authority.db` against `~/.config/agent-manager/reviews/pr-review.db` without writing anything):
+   - **`direct-return`**: `pr-review.db` has `review_writer.mode='server'` and `review_trial(instance, epoch)` matching `authority.db`. Restoring `11515d86` starts directly with no stored-data change.
+   - **`rollback-and-reactivate`**: no `pr-review.db` exists yet (fresh profile enabled on this release) or `review_writer` is in `coordinator` mode. Drain and roll back the local mode on this release while stopped (`trialOperator.drain` then `rollback`), restore `11515d86`, initialize the ledger offline if absent (`python3 -I -B -c "import sys; sys.path.insert(0, 'plugin/skills/agent-manager'); import pr_review as r; r.ledger().__enter__().__exit__(None, None, None)"`), then stage and activate under `11515d86`.
+   - **`blocked-stale-review-writer`**: the profile was rolled back or re-activated on this release while `pr-review.db` still records an older `(instance, epoch)` in `mode='server'` (or the ledger/workstream is mismatched). **Stop Return before deploying `11515d86`** (`pr_trial.py` refuses mismatched `instance`/`epoch` on verify, drain and activate). Keep this release running and escalate to the user; never overwrite live databases or hand-edit `pr-review.db`.
+3. Restore the earlier server automation wiring and rules (for example from pre-transition commit `11515d86`) with a PR through this section. It is a sensitive change. Keep `.github/workflows/pr-checks.yml` in this PR, because GitHub cannot check the PR without it.
+4. With the user's approval, disable the workflow `Atlas PR checks` on GitHub. Then deploy the restored server (following the pre-flight path from step 2), and confirm PR automation is active before a PR is marked ready.
 
 Both directions preserve `~/.config/agent-manager/reviews/pr-review.db` (included automatically in stopped-profile backups by `server/trialBackup.ts` whenever present), existing `main_bindings` rows in `registry.db`, `registry.db`, `authority.db`, `local-*.db`, `writer/backups/` and read-only `pr_review.py status`/`plan` inspection. Never delete or edit them by hand.
 
@@ -290,7 +296,7 @@ Authors and workers run the related tests while they develop and after each fix.
 
 GitHub Actions runs the full check once for the PR. Do not run the full suite locally only to repeat it. Run it early when it helps to find a problem, for example with shared code, database changes, shared fixtures, test configuration or an uncertain impact, and give the reason. If you change `package.json` or `package-lock.json`, say so in the PR, because a deployment needs the matching dependencies.
 
-A green check does not replace the review of the whole change or the user's decision about a sensitive one.
+A green check does not replace any selected review or the user's decision about a sensitive one.
 
 ### Rules
 

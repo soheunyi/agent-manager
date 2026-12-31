@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Snapshot } from "../shared/types.ts";
 import type { ActionContext } from "./actions.ts";
 import { agyId } from "./agyIdea.ts";
@@ -71,6 +72,25 @@ export function trialQuota(phase: "active" | "draining") {
     ? freshCodexQuota() : undefined;
 }
 
+// Read-only check so a finished pre-sunset single-PR review-pr-* pane can still
+// retire at the worker cap without loading any retired PR module or creating a ledger.
+export function completedLegacyReview(agent: string, label: string): boolean {
+  const match = /^review-pr-(\d+)-([0-9a-f]{16})$/.exec(label);
+  if (!match) return false;
+  const ledger = join(homedir(), ".config", "agent-manager", "reviews", "pr-review.db");
+  try {
+    const st = lstatSync(ledger);
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid?.() || st.size === 0) return false;
+    const db = new DatabaseSync(ledger, { readOnly: true });
+    try {
+      db.exec("PRAGMA trusted_schema=OFF");
+      return !!db.prepare(`SELECT 1 FROM heads h JOIN reviews r USING(pr,sha) JOIN reviewers w USING(pr)
+        WHERE h.pr=? AND h.ticket=? AND w.agent=? AND h.state='done' AND r.result IN ('clean','actionable')`)
+        .get(Number(match[1]), match[2]!, agent);
+    } finally { db.close(); }
+  } catch { return false; }
+}
+
 export function createLocalTrial(
   reservation: ReturnType<typeof reserveModeAwareService>,
   registry: Registry,
@@ -118,6 +138,7 @@ export function createLocalTrial(
   const quota = trialQuota(m.phase);
   const service = localIdeaService({
     ...desktopCommands(io.context),
+    reviewed: completedLegacyReview,
     main: currentMain,
     ...io, registry, runtime, path, profile: { ...base, enabledLocal }, workstream: ws,
     members: m.members?.map(v => v.workstream), phase: m.phase, machine: m.instance,

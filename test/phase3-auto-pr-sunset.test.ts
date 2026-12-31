@@ -17,11 +17,16 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { IdeaScheduler } from "../server/dispatch/ideaScheduler.ts";
+import { ExecutionStore, ideaScope } from "../server/executionStore.ts";
+import { completedLegacyReview } from "../server/localTrialCore.ts";
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
-import { trialOperator } from "../server/trialOperator.ts";
+import { inspectLegacyReturn, trialOperator } from "../server/trialOperator.ts";
+import { trialReview } from "../server/trialReview.ts";
 import { workersOn } from "../server/workersOn.ts";
 import { view } from "./helpers.ts";
+import { emptyBox, fixture } from "./idleWorkerFixture.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOOLS_DIR = join(REPO_ROOT, "plugin", "skills", "agent-manager");
@@ -459,6 +464,189 @@ describe("Phase 3 Auto PR server sunset", () => {
       for (const mod of forbidden) {
         expect(content, `${rel} must not reference ${mod}`).not.toContain(mod);
       }
+    }
+  });
+
+  it("retires only verified finished legacy reviewer panes at the 6-worker cap while protecting unfinished panes and unsent drafts", async () => {
+    const home = makeHome("p3s-cap-");
+    const reviewsDir = join(home, ".config", "agent-manager", "reviews");
+    mkdirSync(reviewsDir, { recursive: true, mode: 0o700 });
+    const ledger = new DatabaseSync(join(reviewsDir, "pr-review.db"));
+    cleanups.push(() => ledger.close());
+    ledger.exec(
+      "CREATE TABLE heads(pr INTEGER, sha TEXT, ticket TEXT, state TEXT);" +
+      "CREATE TABLE reviewers(pr INTEGER, agent TEXT);" +
+      "CREATE TABLE reviews(pr INTEGER, sha TEXT, result TEXT);",
+    );
+
+    const w = fixture(6);
+    const ws = w.ws.id;
+    w.snapshot.workstreams![0]!.coordinatorId = null;
+    w.snapshot.health = [
+      { source: "herdr", ok: true, count: 0, error: null },
+      { source: "registry", ok: true, count: 0, error: null },
+    ];
+    w.snapshot.ideas = [{ id: w.idea.id, name: "job", workstreamId: ws } as NonNullable<typeof w.snapshot.ideas>[number]];
+    const owner = { workstream: ws, agent: "owner", generation: 1, scope: ideaScope(w.idea.id) };
+    const store = new ExecutionStore(join(home, "jobs.db"), { deliveryTarget: () => owner });
+    cleanups.push(() => store.close());
+    const scheduler = new IdeaScheduler(store, w.registry, w.runtime, {
+      retireCompleted: true,
+      reviewed: completedLegacyReview,
+      machine: "local",
+      enabled: () => true,
+      permits: () => true,
+      account: () => null,
+      live: async () => [...w.occupants.values()],
+    });
+
+    // Fill all 6 worker slots with leftover pre-sunset review-pr-* panes (no ExecutionStore assignments).
+    await w.idleWorkers(6);
+    const workers = w.registry.dispatchedWorkers(ws);
+    expect(workers).toHaveLength(6);
+    for (let i = 0; i < 6; i++) {
+      const pr = 370 + i;
+      const ticket = `1234567890abcd0${i}`;
+      const label = `review-pr-${pr}-${ticket}`;
+      const agentId = workers[i]!.agent_id;
+      w.registry.markDispatched(agentId, ws, label, "legacy review", 1000 + i);
+      ledger.prepare("INSERT INTO heads VALUES(?,?,?,?)").run(pr, `sha${i}`, ticket, "running");
+      ledger.prepare("INSERT INTO reviews VALUES(?,?,?)").run(pr, `sha${i}`, "clean");
+      ledger.prepare("INSERT INTO reviewers VALUES(?,?)").run(pr, agentId);
+    }
+
+    const queued = scheduler.local.submit(
+      owner,
+      "after-switch-job",
+      { idea: w.idea.id, label: "core-task", brief: "Run ordinary job", kind: "claude" },
+      "individual",
+    );
+
+    // 1. All 6 legacy reviewers still running -> 0 resets, waiting job stays queued.
+    expect(await scheduler.drain(ws)).toBe(0);
+    expect(w.resetPaneToShell).not.toHaveBeenCalled();
+    expect(store.getAttempt(queued.attemptId)?.state).toBe("queued");
+
+    // 2. Mark slot p1's review done, but put an unsent draft in p1 -> must NOT retire p1.
+    ledger.exec("UPDATE heads SET state='done' WHERE pr=370");
+    w.screens.set("p1", "──────\n❯ unsent text\n──────");
+    expect(await scheduler.drain(ws)).toBe(0);
+    expect(w.resetPaneToShell).not.toHaveBeenCalled();
+    expect(w.occupants.has("p1")).toBe(true);
+
+    // 3. Clear the draft on p1 -> completed legacy reviewer retires at cap, freeing a slot for the waiting job.
+    w.screens.set("p1", emptyBox);
+    expect(await scheduler.drain(ws)).toBe(0);
+    expect(w.resetPaneToShell).toHaveBeenCalledOnce();
+    expect(w.occupants.has("p1")).toBe(false);
+    await w.refresh();
+    expect(await scheduler.drain(ws)).toBe(1);
+    expect(store.getAttempt(queued.attemptId)?.state).toBe("running");
+    expect(w.promptAgent).toHaveBeenCalledOnce();
+  });
+
+  it("pre-detects Return readiness against pr_trial.py for direct-return, fresh rollback-and-reactivate, and blocked stale-writer cases", () => {
+    // Case 1: Unchanged pre-transition active profile -> direct-return passes pr_trial.py verify.
+    {
+      const home = makeHome("p3s-ret-direct-");
+      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
+      execFileSync("python3", [
+        "-I", "-B", "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
+      ], { env: { HOME: home, PATH: process.env.PATH } });
+      reserveServiceProfile().close();
+      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
+      const atlas = reg.createWorkstream("Project Atlas", null);
+      reg.close();
+
+      // Simulate pre-transition activation (authority.db + pr_trial.py in lockstep).
+      const op = trialOperator(() => true);
+      const staged = op.stage({ workstream: atlas.id }, 0);
+      const active = op.activate(staged, []);
+      // Install matching pre-transition review_writer/review_trial via pr_trial.py at staged?
+      // Simulate the exact 11515d86 handover sequence by rolling back and activating with trialReview.
+      op.rollback(op.drain(active));
+      const nextStaged = op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch);
+      const receipt = trialReview(nextStaged, "activate");
+      expect(receipt).toBeTruthy();
+      const legacyActive = op.activate(nextStaged, []);
+
+      expect(inspectLegacyReturn()).toEqual({
+        status: "direct-return",
+        instance: legacyActive.instance,
+        epoch: legacyActive.generation,
+        workstream: atlas.id,
+      });
+      expect(trialReview(legacyActive, "verify")).toMatchObject({ workstream: atlas.id });
+    }
+
+    // Case 2A: Fresh Project Atlas enabled on sunset release (no pr-review.db) -> rollback-and-reactivate works cleanly.
+    {
+      const home = makeHome("p3s-ret-fresh-");
+      reserveServiceProfile().close();
+      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
+      const atlas = reg.createWorkstream("Project Atlas", null);
+      reg.close();
+      expect(workersOn("Project Atlas")).toEqual({ workstream: "Project Atlas", changed: true });
+      const active = inspectStoppedMode().mode!;
+
+      expect(inspectLegacyReturn()).toEqual({
+        status: "rollback-and-reactivate",
+        reason: "no-ledger",
+        hasActiveMode: true,
+      });
+      expect(() => trialReview(active, "verify")).toThrow("Local review handover unconfirmed");
+
+      // Supported recovery path: drain + rollback on this release, initialize ledger offline, re-stage & activate with pr_trial.py.
+      const op = trialOperator(() => true);
+      expect(op.rollback(op.drain(active))).toBeNull();
+      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
+      execFileSync("python3", [
+        "-I", "-B", "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
+      ], { env: { HOME: home, PATH: process.env.PATH } });
+      const staged = op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch);
+      expect(trialReview(staged, "activate")).toBeTruthy();
+      const restored = op.activate(staged, []);
+      expect(inspectLegacyReturn()).toMatchObject({ status: "direct-return", instance: restored.instance });
+      expect(trialReview(restored, "verify")).toMatchObject({ workstream: atlas.id });
+    }
+
+    // Case 2B: Pre-transition active profile rolled back & re-activated on sunset release -> blocked-stale-review-writer.
+    {
+      const home = makeHome("p3s-ret-stale-");
+      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
+      execFileSync("python3", [
+        "-I", "-B", "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
+      ], { env: { HOME: home, PATH: process.env.PATH } });
+      reserveServiceProfile().close();
+      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
+      const atlas = reg.createWorkstream("Project Atlas", null);
+      reg.close();
+
+      // Establish pre-transition server writer binding.
+      const op = trialOperator(() => true);
+      const staged1 = op.stage({ workstream: atlas.id }, 0);
+      expect(trialReview(staged1, "activate")).toBeTruthy();
+      const active1 = op.activate(staged1, []);
+
+      // On this release, operator rolls back and re-activates (new instance & epoch; pr-review.db untouched).
+      expect(op.rollback(op.drain(active1))).toBeNull();
+      const active2 = op.activate(op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch), []);
+
+      const ledgerPath = join(home, ".config/agent-manager/reviews/pr-review.db");
+      const beforeLedger = readFileSync(ledgerPath);
+      const check = inspectLegacyReturn();
+      expect(check).toEqual({
+        status: "blocked-stale-review-writer",
+        reason: "instance-epoch-mismatch",
+        stored: { mode: "server", instance: active1.instance, epoch: active1.generation, workstream: atlas.id },
+        current: { instance: active2.instance, epoch: active2.generation, workstream: atlas.id },
+      });
+      // Restored 11515d86 would refuse startup verify; pre-flight check left ledger completely untouched.
+      expect(() => trialReview(active2, "verify")).toThrow("Local review handover unconfirmed");
+      expect(readFileSync(ledgerPath).equals(beforeLedger)).toBe(true);
     }
   });
 });
