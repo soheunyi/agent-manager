@@ -1,14 +1,12 @@
-import {execFileSync} from "node:child_process";
 import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {expect,it,vi} from "vitest";
 
-const seen=vi.hoisted(()=>({} as {binding?:unknown;host?:unknown}));
-vi.mock("../server/mergeQueue.ts",async original=>({...await original<object>(),
-  mergeQueue:(binding:unknown,host:unknown)=>{Object.assign(seen,{binding,host});return vi.fn();}}));
 import {localTrial} from "../server/localTrial.ts";
+import {primaryIdeaThread} from "../server/localIdeaProfile.ts";
+import {watchMain} from "../server/mergeApproval.ts";
 import {mergeFrame} from "../server/mergeQueue.ts";
 import {Registry} from "../server/registry.ts";
 import {reserveModeAwareService,reserveServiceProfile} from "../server/registryWriter.ts";
@@ -16,7 +14,7 @@ import {trialOperator} from "../server/trialOperator.ts";
 import {fixture} from "./idleWorkerFixture.ts";
 import {herdrView,view} from "./helpers.ts";
 
-it("gives the merge queue the verified Main of a real active workstream",async()=>{
+it("verifies Main approval against the live workstream while localTrial stays decoupled from mergeQueue",async()=>{
   const home=realpathSync(mkdtempSync(join(tmpdir(),"am-wiring-")));
   vi.stubEnv("HOME",home);
   for(const name of ["CODEX_HOME","AM_REGISTRY","AM_HUB_MODE","AM_HUB_WORKSTREAMS_SHA256"])vi.stubEnv(name,undefined);
@@ -29,8 +27,6 @@ it("gives the merge queue the verified Main of a real active workstream",async()
     writeFileSync(log(id),"\n");
   }
   reserveServiceProfile().close();
-  execFileSync("python3",["-I","-B","-c","import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db: pass"],
-    {env:{HOME:home,PATH:process.env.PATH}});
   const registry=new Registry(join(home,".config/agent-manager/registry.db"));
   const pane=herdrView("p","claude","original");
   const chat=(id:string)=>view({key:"codex-app:"+id,source:"codex-app",kind:"codex"});
@@ -49,20 +45,31 @@ it("gives the merge queue the verified Main of a real active workstream",async()
     const ctx={...f.actionCtx(),registry,agents:[{...pane,id:coordinator}],localTrial:mode,
       workstreams:[{id:workstream,name:"Agent Manager",coordinatorId:coordinator,mainId:main,threadIds:[agent,main]}]};
     const live=localTrial(reservation,registry,f.runtime,{context:()=>ctx,live:async()=>[],screen:async()=>"",account:()=>null,issue:vi.fn()})!;
-    const [binding,host]=[seen.binding,seen.host] as unknown as [Parameters<typeof mergeFrame>[0],Parameters<typeof mergeFrame>[1]];
-    expect(host.main!()).toMatchObject({workstream,agent:main,threadId:"main"});
+    const watched=watchMain(registry.getDatabase(),workstream,(id,mainAgent,thread)=>{
+      const row=registry.get(mainAgent);
+      return id===workstream && registry.getWorkstream(id)?.main_agent_id===mainAgent &&
+        !!row && row.ended_at===null && row.external_id===thread && primaryIdeaThread(thread);
+    });
+    const binding={instance:mode.instance,workstream,generation:mode.generation};
+    const ready={
+      current:()=>true,
+      lookup:(id:string)=>live.service.owners.byIdea(id),
+      inbox:vi.fn(async()=>true),
+      issue:vi.fn(),
+      main:watched,
+    };
+    expect(ready.main()).toMatchObject({workstream,agent:main,threadId:"main"});
     await new Promise(resolve=>setTimeout(resolve,5));
     const issued=Date.now(),nonce="ab1234567890abcd";
     writeFileSync(log("main"),JSON.stringify({type:"response_item",timestamp:new Date(issued).toISOString(),payload:{type:"message",role:"user",id:"m",
       content:[{type:"input_text",text:"approve #17 "+nonce}],internal_chat_message_metadata_passthrough:{content_item_kinds:["user.text"],
         content_item_metadata:[{provenance:{type:"user"}}]}}})+"\n");
-    const ready={...host,current:()=>true}; // Admission needs a live worker pool, which this fixture does not have.
     const owner=await mergeFrame(binding,ready,"owner",{idea});
     expect(owner).toMatchObject({agent,threadId:"one"});
     const fields={owner,pr:17,nonce,issued};
     expect(await mergeFrame(binding,ready,"approval",fields)).toMatchObject({decision:"approved",id:"m"});
     source.exec("UPDATE threads SET archived=1 WHERE id='main'");
-    expect(host.main!()).toBeNull();
+    expect(ready.main()).toBeNull();
     expect(await mergeFrame(binding,ready,"approval",fields)).toEqual({});
     await live.service.close();
   }finally{

@@ -1,0 +1,113 @@
+name: Atlas PR checks
+run-name: "PR #${{ github.event.number }} · base ${{ github.event.pull_request.base.sha }} · head ${{ github.event.pull_request.head.sha }}"
+"on":
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atlas-pr-${{ github.event.number }}
+  cancel-in-progress: true
+
+env:
+  BASE: ${{ github.event.pull_request.base.sha }}
+  TIP: ${{ github.event.pull_request.head.sha }}
+
+jobs:
+  route:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      active: ${{ steps.base.outputs.active }}
+    steps:
+      # The PR introducing this file still belongs to the existing server.
+      - id: base
+        name: Check whether main already runs this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$BASE"
+          active=$(gh api "$repo/git/trees/$BASE?recursive=1" |
+            jq -er 'if .truncated != false then error("incomplete tree")
+                    else any(.tree[]; .path == ".github/workflows/pr-checks.yml" and .type == "blob") | tostring end')
+          echo "active=$active" >> "$GITHUB_OUTPUT"
+          if [[ "$active" == false ]]; then
+            echo "Transition PR. Only the existing server runs integration." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  checks:
+    name: Test the merge candidate
+    needs: route
+    if: needs.route.outputs.active == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      tree: ${{ steps.pin.outputs.tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          show-progress: false
+      - id: pin
+        name: Verify both parents before executing the candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $TIP"
+          git diff --quiet HEAD --
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "Testing $GITHUB_SHA ($BASE + $TIP), tree $tree"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Typecheck, build, Vitest, standalone Python and authenticated startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d /private/tmp/atlaspr.XXXXXXXX)
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir "$root/home" "$root/tmp" "$root/smoke"
+          env -i HOME="$root/home" TMPDIR="$root/tmp/" PATH="$PATH" CI=1 LANG=en_US.UTF-8 \
+            GIT_CONFIG_NOSYSTEM=1 AM_HERDR_SOCKET="$root/absent.sock" \
+            python3 -IB .github/scripts/check_candidate.py "$root/smoke"
+
+  verify:
+    name: Atlas verified candidate
+    needs: [route, checks]
+    if: ${{ always() && needs.route.outputs.active == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # Never run candidate code in the job that reads the live PR.
+      - name: Confirm current main, PR head and tested tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.checks.result }}
+          TREE: ${{ needs.checks.outputs.tree }}
+          NUMBER: ${{ github.event.number }}
+        run: |
+          set -euo pipefail
+          test "$RESULT" = success
+          repo="repos/$GITHUB_REPOSITORY"
+          current_head=$(gh api "$repo/pulls/$NUMBER" --jq 'select(.state=="open" and .draft==false and .base.ref=="main") | .head.sha')
+          remote_tree=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          current_main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          for s in "$current_main" "$current_head" "$remote_tree" "$GITHUB_SHA"; do
+            [[ "$s" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          done
+          test "$current_main $current_head $remote_tree" = "$BASE $TIP $TREE"
+          echo "Verified PR #$NUMBER: base=$current_main head=$current_head merge=$GITHUB_SHA tree=$remote_tree" | tee -a "$GITHUB_STEP_SUMMARY"

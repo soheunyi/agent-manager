@@ -80,7 +80,6 @@ import { changeServerMain, renameServerProject } from "./changeMain.ts";
 import { describeRouting } from "./workerRouting.ts";
 import { claudeRefusal } from "./claudePeer.ts";
 import { createLocalTrial } from "./localTrialCore.ts";
-import { isReviewProject } from "./reviewProject.ts";
 import { Registry, RegistryError, REGISTRY_FILE, applyRegistry, type MessageRow } from "./registry.ts";
 import { mainWorkspace, openAgyChat, openOnMac, raiseHerdrTerminal, resumeStopped, snapshotOpenTarget, type WorkstreamPlace } from "./open.ts";
 import { placeIndex, type PlaceIndex } from "../shared/places.ts";
@@ -533,9 +532,7 @@ const lifecycle = new WorkerLifecycle({
     await dispatchRuntime.onWorkerTurnEvents(s,ws,events,now,tails);
     if (trialIds.has(ws)) trial?.service.pump(ws);
   },
-  publish: async (name,e) => {
-    await trial?.publish(name,e.label);
-  },
+  publish: async () => {},
   blocked: (s, ws, e) => alertMain(s, ws, userAlertText(ws.name, e.ref, `worker${e.label ? ` "${e.label}"` : ""}`)),
   error: (operation, err) => console.error(`${operation} failed:`, err),
 });
@@ -629,11 +626,6 @@ function serveStatic(url: URL, res: http.ServerResponse): void {
 
 const ALLOWED_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
 
-// Load PR review runtime only when the pinned local workstream is the repository's review project.
-const prRuntime = reservation.mode && isReviewProject(reservation.mode.project)
-  ? (await import("./prReviewRuntime.ts")).createLocalPrRuntime()
-  : null;
-
 // The mode pin is installed only through the stopped-profile operation.
 const trial = createLocalTrial(reservation, registry, dispatchRuntime, {
   context: actionContext,
@@ -641,7 +633,7 @@ const trial = createLocalTrial(reservation, registry, dispatchRuntime, {
   screen: pane => readWorkerScreenAnsi(pane, HERDR_SOCKET),
   account: (id, session) => registry.codexWorkerAccount(id, session),
   issue: reason => console.error("Local trial requires reconciliation", reason),
-}, prRuntime);
+});
 function workerRouting(ws: import("../shared/types.ts").WorkstreamView, s:Snapshot) {
   return describeRouting(ws,s,trialIds.has(ws.id) ? trial?.service : undefined,
     reservation.mode?.phase==="draining");

@@ -7,10 +7,9 @@ import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { matchesMember, type LocalMember, changeLocalMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
+import { matchesMember, type LocalMember, changeLocalMode, inspectStoppedMode, type ModeTarget, type LocalMode } from "./registryWriter.ts";
 import { trialStore, trialStoreIdentity } from "./localTrialCore.ts";
 import { trialBackup } from "./trialBackup.ts";
-import { trialReview } from "./trialReview.ts";
 import { ExecutionStore } from "./executionStore.ts";
 import { initializeMainExceptions } from "./mainExceptions.ts";
 import { initializeMapReceipts } from "./ideaMapRequests.ts";
@@ -60,6 +59,103 @@ function tables(db:DatabaseSync) {
 // Separate wording, so a caller can tell unfinished work from a damaged or changed profile.
 export const UNSETTLED = "Incomplete local trial reconciliation: unfinished work or undelivered results";
 
+export type LegacyReturnCheck =
+  | { status: "direct-return"; instance: string; epoch: number; workstream: string }
+  | { status: "rollback-and-reactivate"; reason: "no-ledger" | "coordinator-mode" | "no-active-mode"; hasActiveMode: boolean }
+  | {
+      status: "blocked-stale-review-writer";
+      reason: "instance-epoch-mismatch" | "missing-review-trial" | "workstream-mismatch" | "server-writer-without-active-mode" | "invalid-ledger";
+      stored: { mode: string; instance: string | null; epoch: number | null; workstream: string | null } | null;
+      current: { instance: string; epoch: number; workstream: string } | null;
+    };
+
+/**
+ * Read-only pre-flight check before returning to the pre-transition release (11515d86).
+ * Never creates, modifies or overwrites authority.db, registry.db or pr-review.db.
+ */
+export function inspectLegacyReturn(): LegacyReturnCheck {
+  const { mode, epoch } = inspectStoppedMode();
+  const activeReview = mode && (mode.phase === "active" || mode.phase === "draining") && isReviewProject(mode.project)
+    ? { instance: mode.instance, epoch: mode.generation, workstream: mode.workstream }
+    : null;
+  const ledger = join(homedir(), ".config", "agent-manager", "reviews", "pr-review.db");
+  const stat = lstatSync(ledger, { throwIfNoEntry: false });
+  if (!stat) {
+    return { status: "rollback-and-reactivate", reason: "no-ledger", hasActiveMode: mode !== null };
+  }
+  if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.size === 0) {
+    return { status: "blocked-stale-review-writer", reason: "invalid-ledger", stored: null, current: activeReview };
+  }
+  const db = new DatabaseSync(ledger, { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF");
+    const hasTable = (name: string) =>
+      !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    if (!["heads", "reviews", "deliveries", "round_holds"].every(hasTable)) {
+      return { status: "blocked-stale-review-writer", reason: "invalid-ledger", stored: null, current: activeReview };
+    }
+    const writer = hasTable("review_writer")
+      ? (db.prepare("SELECT mode, instance, workstream, generation FROM review_writer LIMIT 2").all() as Array<{
+          mode: string; instance: string; workstream: string; generation: number;
+        }>)
+      : [];
+    const trial = hasTable("review_trial")
+      ? (db.prepare("SELECT instance, epoch, mode, generation FROM review_trial LIMIT 2").all() as Array<{
+          instance: string; epoch: number; mode: string; generation: number;
+        }>)
+      : [];
+    if (writer.length > 1 || trial.length > 1) {
+      return { status: "blocked-stale-review-writer", reason: "invalid-ledger", stored: null, current: activeReview };
+    }
+    const w = writer[0];
+    const t = trial[0];
+    if (!w) {
+      return {
+        status: "rollback-and-reactivate",
+        reason: activeReview ? "coordinator-mode" : "no-active-mode",
+        hasActiveMode: mode !== null,
+      };
+    }
+    const stored = {
+      mode: w.mode,
+      instance: t?.instance ?? null,
+      epoch: t?.epoch ?? null,
+      workstream: w.workstream ?? null,
+    };
+    if (t && (t.mode !== w.mode || t.generation !== w.generation)) {
+      return { status: "blocked-stale-review-writer", reason: "invalid-ledger", stored, current: activeReview };
+    }
+    if (w.mode === "coordinator") {
+      if (w.generation > 0 && activeReview && w.workstream !== activeReview.workstream) {
+        return { status: "blocked-stale-review-writer", reason: "workstream-mismatch", stored, current: activeReview };
+      }
+      if (t && t.epoch >= epoch) {
+        return { status: "blocked-stale-review-writer", reason: "instance-epoch-mismatch", stored, current: activeReview };
+      }
+      return {
+        status: "rollback-and-reactivate",
+        reason: activeReview ? "coordinator-mode" : "no-active-mode",
+        hasActiveMode: mode !== null,
+      };
+    }
+    if (!activeReview) {
+      return { status: "blocked-stale-review-writer", reason: "server-writer-without-active-mode", stored, current: null };
+    }
+    if (!t) {
+      return { status: "blocked-stale-review-writer", reason: "missing-review-trial", stored, current: activeReview };
+    }
+    if (w.workstream !== activeReview.workstream) {
+      return { status: "blocked-stale-review-writer", reason: "workstream-mismatch", stored, current: activeReview };
+    }
+    if (t.instance !== activeReview.instance || t.epoch !== activeReview.epoch || epoch !== activeReview.epoch) {
+      return { status: "blocked-stale-review-writer", reason: "instance-epoch-mismatch", stored, current: activeReview };
+    }
+    return { status: "direct-return", ...activeReview };
+  } finally {
+    db.close();
+  }
+}
+
 function requireSettled(m:Mode) {
   const store = new ExecutionStore(trialStore(m.instance));
   try {
@@ -97,7 +193,6 @@ export function trialOperator(reconciled:Reconcile) {
           }
           const policy = { instance:mode.instance,enabledLocal:(ws:string)=>ws===mode.workstream,primary:primaryIdeaThread,agy:agySession,claude:(id:string)=>!!claudeSession(id) };
           enrollWorkstream(db,policy,mode.workstream,owners);
-          if (isReviewProject(project)) trialReview(mode,"activate");
           return true;
         });
       })!;
@@ -127,7 +222,7 @@ export function trialOperator(reconciled:Reconcile) {
     extend(expected:Mode, member:LocalMember, owners:readonly IdeaOwner[]) {
       return changeLocalMode({op:"extend",expected,member},mode=>{
         const target=mode.members!.at(-1)!;
-        requireState(!isReviewProject(target.project) && reconciled(mode,"extend")===true);
+        requireState(reconciled(mode,"extend")===true);
         return withRegistry(mode,(db,project)=>{
           const receipt=db.prepare("SELECT * FROM local_trial WHERE instance=?").get(mode.instance);
           requireState(receipt && receipt.workstream===mode.workstream && receipt.generation===mode.generation &&
@@ -153,7 +248,6 @@ export function trialOperator(reconciled:Reconcile) {
           try {
             if ([mode,...(mode.members??[])].some(m=>store.openAttempts(m.workstream).some(a=>a.state==="queued"))) return false;
           } finally { store.close(); }
-          if (isReviewProject(project)) trialReview(mode,"drain");
           return true;
         });
       })!;
@@ -170,7 +264,6 @@ export function trialOperator(reconciled:Reconcile) {
               receipt.project===project && receipt.store===trialStoreIdentity(trialStore(mode.instance),receipt.store));
             requireSettled(mode);
           } else requireState(mode.phase==="staged");
-          if (isReviewProject(project)) trialReview(mode,"rollback");
           if (receipt) {
             db.exec("BEGIN IMMEDIATE");
             try {

@@ -25,7 +25,7 @@ Each project has **Main** (the orchestrator) and, when you want them, **persiste
 - **A message is not a running worker.** A persistent agent is not always running, and connecting a chat does not grant automatic worker access. A message waits in a connected chat's inbox and can wake the chat. A worker starts only when workers are enabled for the project, the server has verified the connected chat, and that chat submits a checked request.
 - **The home hub is optional.** It is a separate install for your phone. Everything else runs on one Mac.
 
-**Finished work merges itself.** When an agent marks a pull request ready, a separate agent reviews it, the server tests it together with the current `main`, and then merges it. You are asked only when something is really yours to decide. See [Automatic pull requests](#automatic-pull-requests). For now this works only for this repository.
+**Changes to this repository use ordinary GitHub pull requests.** GitHub runs the full check once, Main runs an optional independent review when you ask or when risk calls for one, and Main merges it. Main asks you first when the change is sensitive. See [Pull requests for this repository](#pull-requests-for-this-repository). Your own projects are not affected.
 
 > Project Atlas was called Agent Manager. Commands, settings and file paths keep the old name; in them, a project is a `workstream` and a persistent agent is an `idea`.
 
@@ -133,42 +133,30 @@ Each role has one **place** in a project:
 
 Main routes work to a persistent agent with a verified connected chat. That connected chat sends a verified request to the server, which schedules a herdr worker and delivers results back to it. Without herdr you can still browse desktop chats. A queued inbox message confirms storage only. Verify pickup before expecting a result.
 
-### Automatic pull requests
+### Pull requests for this repository
 
-You do not need to read diffs or follow the details. **Merging is the default:**
+This part is about changes to Project Atlas itself. Pull requests in your own projects follow the rules of those projects.
 
-1. A persistent agent's connected chat opens a draft pull request and marks it ready when the work is done.
-2. A separate agent reviews that exact commit. If it finds a problem, the fix goes back to the owning persistent agent's connected chat and the new commit gets its own review.
-3. The server merges the commit onto the current `main` in a test copy and runs the type check, build and tests.
-4. If everything passes, the server merges it.
+You do not need to read diffs or follow the details:
 
-The server stops and asks you, with a message in the owning agent's connected chat, only when a pull request:
+1. A persistent agent's connected chat makes the change and opens a pull request.
+2. GitHub Actions runs the full check once, on the change combined with `main`.
+3. Independent review by a separate Claude or Codex session is optional by default: it runs only when you ask or when Main selects one for a risky change (if selected, a fix gets a new review).
+4. Main confirms that the full check (and any selected review) is current, then merges the pull request on GitHub.
+
+Main asks you first, in the Main chat, when a change:
 
 - can change or delete data that is already stored,
-- changes how pull requests are reviewed or when you are asked, or
-- has code that GitHub does not show in full.
+- changes the rules for review, approval or merging, or
+- cannot be read in full.
 
-The question says what you would notice or could lose. You answer with one of these lines, alone in a message.
+Main says what you would notice or could lose. Answer in your own words in that chat. Your answer covers only that commit, so a later commit needs a new answer. There is no approval code to copy. A merge does not restart the running server.
 
-To approve:
-
-```text
-approve #N CODE
-```
-
-To decline:
-
-```text
-decline #N CODE
-```
-
-Type the line in the owning persistent agent's connected chat or in the current Main chat, in the desktop app itself. If you decline in either chat, the pull request does not merge. A code keeps working after a server restart. When another chat becomes Main, both chats get a new code and the old one stops working. After a decline the server does not ask again for the same commit. The server does not accept an agent's answer or a line sent through the Project Atlas page.
-
-Agents are also told to ask first when a change would do something you did not request, such as opening a window. That relies on the agent noticing it, and the data check reads only the text of the change. A merge does not restart the running server.
+**Limit:** you and your agents share one GitHub account, so GitHub cannot check who approved a change. Main follows these rules, but GitHub does not enforce them. The full procedure is in [AGENT_README.md](AGENT_README.md#change-this-repository-through-a-pull-request).
 
 ### What needs you
 
-- **A few merges.** Most pull requests merge without you. See the three cases above.
+- **Sensitive changes to this repository.** Main asks you before it merges one. See the three cases above.
 - **Approvals in a worker pane.** If a worker stops at a permission prompt, nobody answers it for you. You get an alert in Main, and the page lists it under **Needs you** with **Go to pane**.
 - **Agent changes.** New persistent agents suggested by Main or a persistent agent wait for your Accept or Reject under **Needs you** and appear with a dashed outline on the Agents map. Proposed `done` and `dropped` status changes also wait under **Needs you**, without a dashed outline. Findings show at once.
 - **Sign-in problems.** When a provider needs a new sign-in, Main gets an alert and no new workers start on that provider until you sign in.

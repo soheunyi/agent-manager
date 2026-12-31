@@ -284,13 +284,13 @@ describe("Phase 3 research runtime PR decoupling", () => {
     const regCheck = new DatabaseSync(regPath, { readOnly: true });
     try {
       expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE name='main_bindings'").get()).toBeUndefined();
-      expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name LIKE 'main_bindings_%'").get()).toBeUndefined();
+      expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name LIKE 'main_binding_%'").get()).toBeUndefined();
     } finally {
       regCheck.close();
     }
   }, 25_000);
 
-  it("preserves the existing Project Atlas development review runtime and main_bindings path", async () => {
+  it("keeps Project Atlas and Transport active without loading retired PR runtime modules or creating main_bindings", async () => {
     const home = makeHome("p3d-dev-");
     mkdirSync(join(home, ".config"), { recursive: true, mode: 0o700 });
     mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
@@ -330,14 +330,14 @@ describe("Phase 3 research runtime PR decoupling", () => {
     }
 
     const devLoaded = readFileSync(devTrace.traceLog, "utf8");
-    expect(devLoaded).toContain("server/prReviewRuntime.ts");
-    expect(devLoaded).toContain("server/mainBinding.ts");
-    expect(devLoaded).toContain("server/mergeQueue.ts");
-    expect(devLoaded).toContain("server/localReviewService.ts");
+    for (const mod of PR_ONLY_MODULES) {
+      expect(devLoaded, `unexpected retired PR module on Project Atlas startup: ${mod}`).not.toContain(mod);
+    }
 
     const regCheck = new DatabaseSync(regPath, { readOnly: true });
     try {
-      expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE name='main_bindings'").get()).toBeDefined();
+      expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE name='main_bindings'").get()).toBeUndefined();
+      expect(regCheck.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name LIKE 'main_binding_%'").get()).toBeUndefined();
     } finally {
       regCheck.close();
     }

@@ -239,15 +239,11 @@ it("executes one verified request in the added workstream and delivers only to i
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { IdeaInspector } from "../web/src/IdeaMap.tsx";
-import { PR_REVIEW_WORKSTREAM } from "../server/health.ts";
 
-it("admits an unregistered coordinator only when actually absent and excludes the review workstream",async()=>{
-  const {db,op,mode,b,member}=setup();
+it("admits an unregistered coordinator only when actually absent",async()=>{
+  const {op,mode,b,member}=setup();
   const empty={...member,coordinator:null,session:null,pane:null,ended:null};
   expect(()=>op.extend(mode,{...empty,project:"mismatch"},[b.owner])).toThrow();
-  db.prepare("UPDATE workstreams SET coordinator_id=NULL,name=? WHERE id=?").run(PR_REVIEW_WORKSTREAM,b.stream.id);
-  expect(()=>op.extend(mode,{...empty,project:PR_REVIEW_WORKSTREAM},[b.owner])).toThrow();
-  db.prepare("UPDATE workstreams SET name=? WHERE id=?").run(member.project,b.stream.id);
   expect(op.extend(mode,empty,[b.owner]).members).toEqual([{workstream:member.workstream,project:member.project}]);
 });
 

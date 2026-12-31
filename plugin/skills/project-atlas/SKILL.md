@@ -20,7 +20,7 @@ Use only commands in this skill and the guide for your role (§5). Keep the toke
 
 Before routing work, check the latest context header for server dispatch and enrollment. If uncertain, read whoami in idea.md. Linking a primary Codex Desktop, Claude Desktop Code or Antigravity Desktop chat to a persistent agent automatically enables worker requests once verified in its active local Project. No separate enrollment is needed. If there is no eligible owner, tell the user and leave the work unassigned.
 
-In an active server-managed Project, the server handles eligible ready PRs. Keep review-only changes in draft. Only the user can answer a protected approval, in the connected chat that the PR came from or in the current Main chat. See the review section of `idea.md`. The server sends that question to both chats. Leave Main asleep for ordinary merges, unless Main explicitly asked for this result.
+Pull requests of this app's own repository (`soheunyi/project-atlas`, earlier `soheunyi/agent-manager`) follow one procedure: “Change this repository through a pull request” in its `AGENT_README.md` on `main`. The persistent agent that owns the change opens the PR. Independent Claude or Codex review is optional by default (skipped for ordinary PRs unless the user asks or Main selects it for risk). Main alone merges it on GitHub after verifying the GitHub Actions full check (and any selected review), and asks the user first if the change is sensitive. PRs of other projects follow the rules of that project.
 
 When the user mentions leaving with work in progress or closing the laptop, use the companion `relay` skill for a read-only preview. Transfer only the task they ask to continue. A status question, travel mention or disconnect alone authorizes no move.
 
@@ -42,8 +42,6 @@ echo "me: ${ME:-unknown}"
 - Codex always uses `codex-thread:<thread id>`. `HERDR_PANE_ID` can point to another agent. If a reply requests a pane ID, use the one from your first prompt as `ME`.
 - Empty `ME` means skip §§3–4 and the `whoami` and `inbox` calls. Tell the user Project Atlas cannot identify you and they can set the task on the page.
 - Use `localhost`. Antigravity app and CLI must add `--noproxy localhost` to Project Atlas curl calls. If another app blocks localhost or Herdr, request approval to retry only the blocked command outside the sandbox. For that approved retry you may also use `--noproxy localhost`. Never bypass other hosts or change proxy variables. If curl still fails, tell the user and leave the server alone.
-
-For PRs in this app's repository (`soheunyi/project-atlas`, earlier `soheunyi/agent-manager`), record the opener and assignment with `python3 <the agent-manager folder>/pr_review.py open [--idea ID] KIND -- <gh pr create flags>`. KIND is your provider (`claude`, `codex`, `agy`). See `AGENT_README.md` for recovery.
 
 ## 2. See the agents of your Project (read only)
 
@@ -73,7 +71,7 @@ curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/
 - `queued` means the desktop inbox holds it, even if a notice is unconfirmed. Never resend.
 - `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
-Only the current Main of the Project that reviews this app's repository, named `Agent Manager` or `Project Atlas`, can pause or resume PR reviews (`review-pause.md`) from its own session. A pause persists across heads and worker changes. Resume never releases a separate round hold.
+The earlier PR automation (`pr_review.py`, `review-pause.md`) is retired. The server assigns no reviewer and merges nothing. Do not use these files for a new PR. They stay only for recovery.
 
 ## 5. Read your role guide
 

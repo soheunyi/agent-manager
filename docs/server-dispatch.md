@@ -11,11 +11,7 @@ A local service owns the writer lock. Each enrolled workstream is identified by 
 
 ## PR review
 
-An enrolled owner sends [review-plan](../plugin/skills/agent-manager/idea.md) on the draft. The server checks the verified chat, opener, PR, current commit and stage. The first accepted choice fixes the PR's review depth (light or full) and requested worker tier (light or heavy). Provider headroom may reduce model effort. An identical request returns the same receipt. A conflicting plan or late first choice is rejected.
-
-Existing PRs without a choice retain file-based defaults, including full review for protected changes. Each new head gets its own claim and verdict. Public evidence, holds, protected approval and integration checks are independent of the requested effort. The server rechecks the head and base before merging. Ordinary PRs do not require a Main wake.
-
-Every review covers the entire change. A report with only P3s does not block the merge. A first review of more than 800 changed lines outside tests gets a second independent reviewer. If the third review still has a P2 or higher, the server stops fixes and reviews until the user decides. See [review instructions](../AGENT_README.md#follow-up-reviews).
+The server no longer reviews or merges pull requests. Changes to this repository follow [one procedure on GitHub](../AGENT_README.md#change-this-repository-through-a-pull-request), which also describes the switch and the return. For old reviews and merges that did not finish, see [recovery](local-idea-trial.md#retired-pr-automation).
 
 ## Keep a laptop profile valid across macOS reboots
 

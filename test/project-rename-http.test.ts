@@ -79,7 +79,8 @@ async function setup() {
     registry.getDatabase().prepare("SELECT * FROM local_trial").all(),
     registry.getDatabase().prepare("SELECT id,main_agent_id FROM workstreams ORDER BY id").all(),
     registry.getDatabase().prepare("SELECT * FROM agent_ideas ORDER BY agent_id").all(),
-    ledger.prepare("SELECT * FROM review_writer").all(),
+    ledger.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all(),
+    ledger.prepare("SELECT * FROM heads ORDER BY pr").all(),
   ]);
 
   const token = "fixture".repeat(6);
@@ -105,7 +106,7 @@ async function setup() {
   return { registry, own, other, authority, serve };
 }
 
-it("renames the active review project from the page and keeps its workers, owners and review writer", async () => {
+it("renames the active project from the page and keeps its workers, owners and existing ledger untouched", async () => {
   const h = await setup();
   const { own, other, registry } = h;
   const before = h.authority();

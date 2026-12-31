@@ -182,7 +182,7 @@ dl.words dd{margin:0}
 </ul></div>
 <div><h3>Good to know</h3><ul class="dot">
 <li>The server listens only on your Mac. The agents still use their own providers and your existing plans.</li>
-<li>Automatic pull request review and merge works only for this app's own repository. Workers can work on any project.</li>
+<li>Workers can work on any project. Changes to this app's own repository use ordinary GitHub pull requests.</li>
 </ul></div>
 </div>
 </div>
@@ -208,7 +208,7 @@ dl.words dd{margin:0}
 
 <figure>
 <div class="scroll">
-<svg id="dia" viewBox="0 0 1180 690" role="img" aria-label="System diagram. Left: desktop apps with Main, persistent agents (with optional connected chats) and prompt hooks, the apps' data files, and you. Center: the Project Atlas server on the laptop with readers, refresh loop, registry, request check, execution ledger, scheduler, result delivery, review writer, merge queue and the page stream. Right: herdr panes for workers and independent reviewers, GitHub, and a separate home hub for the phone. Arrows show watching, routing, requesting, running, results, review, suggestions, approvals and the hub.">
+<svg id="dia" viewBox="0 0 1180 690" role="img" aria-label="System diagram. Left: desktop apps with Main, persistent agents (with optional connected chats) and prompt hooks, the apps' data files, and you. Center: the Project Atlas server on the laptop with readers, refresh loop, registry, request check, execution ledger, scheduler, result delivery and the page stream. Right: herdr panes for workers, an independent reviewer outside the server, GitHub with the full check, and a separate home hub for the phone. Arrows show watching, routing, requesting, running, results, review, suggestions, approvals and the hub.">
 <defs>
 <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--line)"/></marker>
 <marker id="ahon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--acc)"/></marker>
@@ -216,30 +216,28 @@ dl.words dd{margin:0}
 
 <g class="ctr"><rect x="20" y="184" width="220" height="256" rx="14"/><text class="h" x="36" y="207">Desktop apps</text><text class="hs" x="36" y="224">Claude · Codex · Antigravity</text></g>
 <g class="ctr"><rect x="330" y="52" width="510" height="492" rx="16"/><text class="h" x="350" y="79">Project Atlas server</text><text class="hs" x="350" y="97">laptop · one Node 24 process · 127.0.0.1:7777</text></g>
-<g class="ctr"><rect x="930" y="52" width="230" height="378" rx="16"/><text class="h" x="950" y="79">herdr</text><text class="hs" x="950" y="97">panes · Unix socket</text></g>
+<g class="ctr"><rect x="930" y="52" width="230" height="254" rx="16"/><text class="h" x="950" y="79">herdr</text><text class="hs" x="950" y="97">panes · Unix socket</text></g>
 
 <g class="node" data-f="watch"><rect class="b" x="20" y="110" width="220" height="54" rx="8"/><text class="t" x="130" y="133">App data files</text><text class="s" x="130" y="152">private formats, read-only</text></g>
-<g class="node" data-f="route suggest approve"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main ★</text><text class="s" x="130" y="273">plans · passes work on</text></g>
+<g class="node" data-f="route review suggest approve"><rect class="b" x="36" y="234" width="188" height="50" rx="8"/><text class="t" x="130" y="255">Main ★</text><text class="s" x="130" y="273">plans · passes work on</text></g>
 <g class="node" data-f="route request result review suggest approve"><rect class="b" x="36" y="294" width="188" height="50" rx="8"/><text class="t" x="130" y="315">Persistent agents</text><text class="s" x="130" y="333">roles · chat optional</text></g>
 <g class="node" data-f="route result"><rect class="b" x="36" y="372" width="188" height="50" rx="8"/><text class="t" x="130" y="393">Prompt hooks</text><text class="s" x="130" y="411">inbox pickup</text></g>
 <g class="node" data-f="watch route suggest approve hub"><rect class="b" x="50" y="578" width="160" height="44" rx="22"/><text class="t" x="130" y="605">You</text></g>
 
 <g class="node" data-f="watch"><rect class="b" x="350" y="110" width="160" height="54" rx="8"/><text class="t" x="430" y="133">Readers</text><text class="s" x="430" y="152">server/sources/</text></g>
-<g class="node" data-f="request review suggest"><rect class="b" x="350" y="200" width="160" height="54" rx="8"/><text class="t" x="430" y="223">Request check</text><text class="s" x="430" y="242">proof of the native turn</text></g>
+<g class="node" data-f="request suggest"><rect class="b" x="350" y="200" width="160" height="54" rx="8"/><text class="t" x="430" y="223">Request check</text><text class="s" x="430" y="242">proof of the native turn</text></g>
 <g class="node" data-f="result approve"><rect class="b" x="350" y="290" width="160" height="54" rx="8"/><text class="t" x="430" y="313">Result delivery</text><text class="s" x="430" y="332">owner only · batches</text></g>
 <g class="node dash" data-f=""><rect class="b" x="350" y="380" width="160" height="54" rx="8"/><text class="t" x="430" y="403">Feature modules</text><text class="s" x="430" y="422">notes, search, peer mail</text></g>
 <g class="node" data-f="watch suggest"><rect class="b" x="350" y="470" width="160" height="54" rx="8"/><text class="t" x="430" y="493">SSE + page API</text><text class="s" x="430" y="512">/api/events</text></g>
 <g class="node" data-f="watch approve"><rect class="b" x="660" y="110" width="160" height="54" rx="8"/><text class="t" x="740" y="133">Refresh loop</text><text class="s" x="740" y="152">main.ts · every 5 s</text></g>
 <g class="node db" data-f="request run result"><rect class="b" x="660" y="200" width="160" height="54" rx="8"/><text class="t" x="740" y="223">Execution ledger</text><text class="s" x="740" y="242">tasks · attempts · outbox</text></g>
 <g class="node" data-f="run"><rect class="b" x="660" y="290" width="160" height="54" rx="8"/><text class="t" x="740" y="313">Scheduler</text><text class="s" x="740" y="332">dispatch/ · usage · cap 6</text></g>
-<g class="node" data-f="review"><rect class="b" x="660" y="380" width="160" height="54" rx="8"/><text class="t" x="740" y="403">Review writer</text><text class="s" x="740" y="422">pr_review.py ledger</text></g>
-<g class="node" data-f="review approve"><rect class="b" x="660" y="470" width="160" height="54" rx="8"/><text class="t" x="740" y="493">Merge queue</text><text class="s" x="740" y="512">integration checks</text></g>
 <g class="node db" data-f="watch suggest"><path class="b" d="M530,300 a55,12 0 0 1 110,0 v214 a55,12 0 0 1 -110,0 z"/><path class="rim" d="M530,300 a55,12 0 0 0 110,0"/><text class="t" x="585" y="390">Registry</text><text class="s" x="585" y="410">roles · places</text><text class="s" x="585" y="428">inbox · SQLite</text></g>
 <g class="node" data-f="watch suggest"><rect class="b" x="350" y="572" width="160" height="56" rx="8"/><text class="t" x="430" y="595">Web page</text><text class="s" x="430" y="614">React · React Flow</text></g>
 
 <g class="node" data-f="run result approve"><rect class="b" x="946" y="140" width="198" height="150" rx="8"/><text class="t" x="1045" y="166">Workers</text><text class="s" x="1045" y="185">up to 6 per project</text><text class="s" x="1045" y="203">Claude · Antigravity · Codex</text><rect class="cell" x="965" y="220" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="220" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="220" width="48" height="18" rx="3"/><rect class="cell" x="965" y="246" width="48" height="18" rx="3"/><rect class="cell" x="1021" y="246" width="48" height="18" rx="3"/><rect class="cell" x="1077" y="246" width="48" height="18" rx="3"/></g>
-<g class="node" data-f="review"><rect class="b" x="946" y="330" width="198" height="70" rx="8"/><text class="t" x="1045" y="358">Reviewers</text><text class="s" x="1045" y="378">independent, same pool</text></g>
-<g class="node" data-f="review"><rect class="b" x="946" y="466" width="198" height="62" rx="8"/><text class="t" x="1045" y="492">GitHub</text><text class="s" x="1045" y="512">PRs · comments · merge</text></g>
+<g class="node" data-f="review"><rect class="b" x="946" y="336" width="198" height="60" rx="8"/><text class="t" x="1045" y="361">Reviewer</text><text class="s" x="1045" y="380">separate Claude or Codex</text></g>
+<g class="node" data-f="review approve"><rect class="b" x="946" y="450" width="198" height="78" rx="8"/><text class="t" x="1045" y="477">GitHub</text><text class="s" x="1045" y="496">PR · Actions full check</text><text class="s" x="1045" y="514">merge into main</text></g>
 <g class="node dash" data-f="hub"><rect class="b" x="930" y="560" width="230" height="66" rx="8"/><text class="t" x="1045" y="585">Home hub</text><text class="s" x="1045" y="605">separate install · phone · relay</text></g>
 
 <g class="edge" data-f="watch"><path id="e1" d="M240,137 H349"/><text class="el" x="295" y="129">reads files</text></g>
@@ -251,7 +249,7 @@ dl.words dd{margin:0}
 <g class="edge" data-f="watch suggest"><path id="e7" d="M210,600 H349"/><text class="el" x="280" y="592">watch · act</text></g>
 <g class="edge" data-f="route approve"><path id="e8" d="M130,578 V441"/><text class="el st" x="138" y="512">chat</text></g>
 <g class="edge" data-f="route"><path id="e9" d="M36,259 H18 V319 H35"/><text class="el" x="16" y="250">brief</text></g>
-<g class="edge" data-f="request review suggest"><path id="e10" d="M224,306 H290 V227 H349"/><text class="el" x="290" y="196">idea_request.py</text></g>
+<g class="edge" data-f="request suggest"><path id="e10" d="M224,306 H290 V227 H349"/><text class="el" x="290" y="196">idea_request.py</text></g>
 <g class="edge" data-f="request"><path id="e11" d="M510,227 H659"/><text class="el" x="585" y="219">verified task</text></g>
 <g class="edge" data-f="run"><path id="e12" d="M740,254 V289"/><text class="el st" x="748" y="276">attempt</text></g>
 <g class="edge" data-f="run"><path id="e13" d="M820,317 H880 V265 H945"/><text class="el" x="880" y="336">types brief</text></g>
@@ -260,11 +258,10 @@ dl.words dd{margin:0}
 <g class="edge" data-f="result"><path id="e16" d="M350,326 H225"/><text class="el" x="287" y="344">result · wake</text></g>
 <g class="edge" data-f="result"><path id="e17" d="M350,338 H300 V397 H225"/><text class="el" x="262" y="389">pickup</text></g>
 <g class="edge" data-f="approve"><path id="e18" d="M350,300 H262 V259 H225"/><text class="el" x="300" y="290">alert</text></g>
-<g class="edge" data-f="review"><path id="e19" d="M36,336 H8 V668 H1045 V529"/><text class="el" x="640" y="682">draft PR · pr_review.py open · review-plan picks depth and tier</text></g>
-<g class="edge" data-f="review"><path id="e20" d="M946,480 H885 V410 H821"/><text class="el" x="885" y="462">ready head</text></g>
-<g class="edge" data-f="review"><path id="e21" d="M820,392 H945"/><text class="el" x="883" y="384">reviewer</text></g>
-<g class="edge" data-f="review"><path id="e22" d="M740,434 V469"/><text class="el st" x="748" y="456">clean</text></g>
-<g class="edge" data-f="review"><path id="e23" d="M820,512 H945"/><text class="el" x="883" y="530">merge head</text></g>
+<g class="edge" data-f="review"><path id="e19" d="M36,336 H8 V668 H894 V505 H945"/><text class="el" x="560" y="682">opens the PR</text></g>
+<g class="edge" data-f="review"><path id="e20" d="M224,240 H252 V32 H1172 V366 H1145"/><text class="el" x="640" y="24">optional review · checks full check · merges the PR</text></g>
+<g class="edge" data-f="review"><path id="e21" d="M1045,450 V397"/><text class="el st" x="1053" y="428">exact commit</text></g>
+<g class="edge" data-f="review approve"><path id="e23" d="M224,240 H252 V32 H1172 V489 H1145"/></g>
 <g class="edge" data-f="suggest"><path id="e25" d="M224,246 H276 V214 H349"/></g>
 <g class="edge" data-f="suggest"><path id="e26" d="M510,240 H548 V290"/><text class="el" x="456" y="274">suggestion waits</text></g>
 <g class="edge" data-f="hub"><path id="e24" d="M130,622 V648 H1045 V627"/><text class="el" x="640" y="642">phone over Tailscale · relay one task</text></g>
@@ -306,7 +303,7 @@ dl.words dd{margin:0}
 <div><h3>Request: a persistent agent's connected chat asks the server for a worker</h3><p class="sum">Only a verified Desktop chat connected to a persistent agent can request workers, and the server checks that the request came from its own completed turn.</p></div>
 <ol>
 <li><b>Connect and verify.</b> Connecting a Desktop chat (Codex, Claude Code or Antigravity) to an open or active persistent agent is optional and grants no automatic access. When server dispatch is active for that project, the server verifies that connected chat before allowing worker requests. Replacing or removing the connected chat ends the old chat's access immediately while keeping the persistent agent's role, findings and linked notes on the map. CLI sessions, child chats, workers and Main cannot hold worker access for a persistent agent.</li>
-<li><b>Command.</b> The connected chat runs <code>idea_request.py</code> with one compact JSON operation: <code>dispatch</code>, <code>status</code>, <code>cancel</code> (queued only) or <code>review-plan</code>. When map requests are on, it can also record a finding or suggest a map change (see Suggest). Each request carries a key that is unique within that persistent agent.</li>
+<li><b>Command.</b> The connected chat runs <code>idea_request.py</code> with one compact JSON operation: <code>dispatch</code>, <code>status</code> or <code>cancel</code> (queued only). When map requests are on, it can also record a finding or suggest a map change (see Suggest). Each request carries a key that is unique within that persistent agent.</li>
 <li><b>Proof.</b> The helper prints a marker, and the server confirms it from the provider's own records of that completed command: the exact command for Codex, the Desktop process and Bash result for Claude, a challenge confirmed by the <code>run_command</code> hook for Antigravity. Anything ambiguous fails closed.</li>
 <li><b>Record.</b> The verified request becomes a task in the execution ledger, deduplicated by project and key. The same key returns the same receipt, so a retry never starts a second worker.</li>
 </ol>
@@ -331,14 +328,14 @@ dl.words dd{margin:0}
 </ol>
 </section>
 <section class="flow" id="s-review" hidden>
-<div><h3>Review: a persistent agent's pull request is reviewed and merged</h3><p class="sum">The persistent agent chooses how much review a PR gets. The server runs an independent reviewer, checks the merge and writes it. Main stays idle. This works only for the <code>soheunyi/project-atlas</code> repository, which the review tools find by its permanent GitHub number.</p></div>
+<div><h3>Review: a change to this app is reviewed and merged on GitHub</h3><p class="sum">This path is only for the <code>soheunyi/project-atlas</code> repository. The server has no part in it. Your own projects follow their own rules.</p></div>
 <ol>
-<li><b>Open.</b> The persistent agent's connected chat opens a draft PR with <code>pr_review.py open --idea ID</code>, which records the agent opener and the originating role.</li>
-<li><b>Choose effort.</b> The connected chat sends <code>review-plan</code> with the exact head: depth <code>light</code> or <code>full</code>, and tier <code>light</code> or <code>heavy</code>. The first accepted choice is fixed for that PR. Low provider headroom can still reduce model effort. Without a plan, file-based defaults apply, including full review for protected changes.</li>
-<li><b>Review.</b> When the PR is marked ready, the review writer (a Python ledger under one lock) claims that head and starts a fresh independent reviewer from the same worker pool, on Claude or Antigravity. The verdict is published as a PR comment. Each new head needs its own verdict.</li>
-<li><b>Fix.</b> Actionable findings go back to the originating persistent agent. Its connected chat can ask for one more opinion with <code>dispute</code>; a clean second opinion goes to Main and never cancels the first.</li>
-<li><b>Integrate.</b> After a clean review, the merge queue merges the PR head onto the current tip of <code>main</code> and tests the result in a sandbox: typecheck, build, Vitest, the Python suites and a startup check. A failure goes back to the owning persistent agent. If <code>main</code> moves meanwhile, the server tests again later.</li>
-<li><b>Merge.</b> The server rechecks head, base, holds and pauses, records its intent, then merges the exact head. If the outcome of a merge is unclear, the server later checks GitHub and records it only when that exact head landed on <code>main</code> and was tested. It never deploys. Main can pause or resume reviews.</li>
+<li><b>Open.</b> The persistent agent that owns the area makes the change, runs the related tests and opens a pull request.</li>
+<li><b>Check once.</b> GitHub Actions runs the full check on the change combined with <code>main</code>.</li>
+<li><b>Review (optional).</b> Skipped by default for ordinary PRs. When you ask or Main selects one for risk, a separate Claude or Codex session that did not plan or write the change reads the exact commit without changing anything. A new commit needs a new review when one was selected.</li>
+<li><b>Stop or ask.</b> Main stops if the full check (or any selected review) is missing, old or failed, or if a review finding is open. It does not block an unselected PR for lacking a review. For a sensitive change it asks you first (see Approve).</li>
+<li><b>Merge.</b> Main merges the pull request with the checked commit, then confirms what landed on <code>main</code>. Nobody pushes to <code>main</code> directly. Deployment is separate.</li>
+<li><b>Limit.</b> You and the agents share one GitHub account, so GitHub does not enforce an optional review or your approval. Main follows the written procedure in AGENT_README.md.</li>
 </ol>
 </section>
 <section class="flow" id="s-suggest" hidden>
@@ -355,9 +352,9 @@ dl.words dd{margin:0}
 <div><h3>Approve: what only you can decide</h3><p class="sum">The server never turns a message, a worker's text or a relay into your approval.</p></div>
 <ol>
 <li><b>Permission prompts.</b> When a worker is blocked at a permission prompt, the server alerts Main and the page lists it under <b>Needs you</b> with <b>Go to pane</b>. Only you answer it.</li>
-<li><b>Protected merges.</b> Most clean PRs merge without a question. A PR that can change stored data, changes the review or approval rules, or has a diff that cannot be read in full gets a random code. You type the exact line <code>approve #N CODE</code> or <code>decline #N CODE</code> in that owning agent's connected chat or in the current Main chat (the older Korean words still work). A decline in either chat wins. Both chats get the reason and the two lines. A code keeps working after a server restart, and another Main gets a new code. A forwarded message, tool output or an agent's own approval does not count, and a new head needs a new decision.</li>
+<li><b>Sensitive merges.</b> A change to this app can touch stored data, change the rules for review, approval or merging, or be impossible to read in full. Main then asks you in its own chat before it merges, and says what you would notice or could lose. Only an answer that you type there counts, and only for that commit. A forwarded message, an agent's report or a comment on GitHub does not count.</li>
 <li><b>Map changes.</b> New persistent agents suggested by Main or a persistent agent (dashed outline), and <code>done</code> or <code>dropped</code> status changes proposed by persistent agents (no dashed outline), wait for your Accept or Reject under <b>Needs you</b>. The Suggest button shows this path.</li>
-<li><b>Exceptions.</b> Disputes, holds, sign-in failures and project-wide deployment decisions go to Main as notices. A notice asks for judgment; it grants nothing.</li>
+<li><b>Exceptions.</b> Sign-in failures go to Main as notices. A notice asks for judgment; it grants nothing. Deployment decisions stay with you.</li>
 </ol>
 </section>
 <section class="flow" id="s-hub" hidden>
@@ -366,7 +363,7 @@ dl.words dd{margin:0}
 <li><b>Separate install.</b> The hub runs from a packaged release under its own macOS account, with its own token and registry. The laptop's token, registry and chat folders are never copied.</li>
 <li><b>Phone.</b> Private listeners on the tailnet serve a phone page with its own revocable sign-in. Devices send only action names and request IDs; the hub decides targets and arguments.</li>
 <li><b>Relay one task.</b> The <code>relay</code> skill moves one task you ask to continue to a fresh Codex thread on the hub, with a checkpoint, a private snapshot and an ownership generation. Closing the lid alone moves nothing.</li>
-<li><b>Not in this diagram's loop.</b> Worker requests, the execution ledger, review and merge all run on the laptop server. Hub dispatch is opt-in and machine-scoped. See docs/hub-plan.md for its phases.</li>
+<li><b>Not in this diagram's loop.</b> Worker requests and the execution ledger run on the laptop server. Hub dispatch is opt-in and machine-scoped. See docs/hub-plan.md for its phases.</li>
 </ol>
 </section>
 <section class="flow" id="s-all" hidden>
@@ -386,20 +383,19 @@ dl.words dd{margin:0}
 <li>Orchestrator for the whole project: plans, questions and results.</li>
 <li>When you ask, finds the persistent agent that owns a task and sends its connected chat one brief.</li>
 <li>Can suggest a new top-level persistent agent when you ask or agree.</li>
-<li>Handles exceptions: disputes, holds, sign-in problems and deployment decisions.</li>
-<li>Never submits worker requests and stays asleep for ordinary merges.</li>
+<li>Handles exceptions such as sign-in problems, and brings deployment decisions to you.</li>
+<li>Never submits worker requests. For this app's own repository, it checks and merges pull requests on GitHub.</li>
 </ul></div>
 <div><h3>Persistent agent</h3><ul class="dot">
 <li>Durable role on the Agents map that keeps its description, findings and linked notes across chat switches; a newly connected chat does not inherit the earlier conversation.</li>
 <li>Its connected desktop chat is optional, not always running, and gains worker access only when workers are enabled and the server verifies the link.</li>
-<li>Once verified, its connected chat requests workers, receives their results, chooses PR review depth and tier, and fixes findings.</li>
+<li>Once verified, its connected chat requests workers and receives their results.</li>
 <li>Adds findings to the map, and can suggest new sub-agents or propose <code>done</code>/<code>dropped</code> status changes for you to accept or reject.</li>
 </ul></div>
 <div><h3>Server</h3><ul class="dot">
 <li>Verifies each request against the connected chat's own completed turn.</li>
 <li>Owns starts, attempts and results in a durable ledger.</li>
 <li>Picks providers, panes and models; delivers each result once.</li>
-<li>Runs review, integration checks and merges for this app's own repository.</li>
 </ul></div>
 <div><h3>Worker</h3><ul class="dot">
 <li>A herdr pane running one brief as a one-task helper.</li>
@@ -422,7 +418,7 @@ dl.words dd{margin:0}
 <div class="grp"><h3>Persistent agent requests and ownership</h3><p class="note">verify the native turn, connected chat pins, Main routing</p><p class="files"><span>ideaRequests.ts</span><span>ideaOwnership.ts</span><span>localIdeaService.ts</span><span>mainHandoff.ts</span><span>ideaCaller.ts</span><span>agyIdea.ts</span><span>desktopTrial.ts</span><span>mainExceptions.ts</span><span>claudeIdea.ts</span><span>ideaMapRequests.ts</span><span>ideaWake.ts</span><span>localIdeaProfile.ts</span><span>claudePeer.ts</span><span>codexIdeaReader.ts</span><span>changeMain.ts</span><span>workerRouting.ts</span><span>idea_request.py</span></p></div>
 <div class="grp"><h3>Execution and workers</h3><p class="note">ledger, scheduler, slots, readiness, result parsers, usage</p><p class="files"><span>dispatch/runtime.ts</span><span>health.ts</span><span>dispatch/coordinator.ts</span><span>executionStore.ts</span><span>dispatch/decide.ts</span><span>usage.ts</span><span>dispatch/placement.ts</span><span>dispatch/ideaScheduler.ts</span><span>dispatch/localExecution.ts</span><span>workerMetrics.ts</span><span>dispatch/localAdmission.ts</span><span>providerAuth.ts</span><span>workerReadiness.ts</span><span>dispatch/slots.ts</span><span>workerLifecycle.ts</span><span>slurmWatcher.ts</span><span>codexWorkerAccounts/probe.ts</span><span>dispatch/agySession.ts</span><span>dispatch/localCapacityObserver.ts</span><span>workerDecisions.ts</span><span>roleUsage.ts</span><span>dispatch.ts</span><span>roleDefaults.ts</span><span>dispatch/claudeReport.ts</span><span>dispatch/queue.ts</span><span>codexWorkerAccounts/accounts.ts</span><span>codexWorkerAccounts/fresh.ts</span><span>dispatch/codexReport.ts</span><span>dispatch/agyReport.ts</span><span>dispatch/resultProfile.ts</span></p></div>
 <div class="grp"><h3>Result delivery and messages</h3><p class="note">route results to the owning connected chat, inbox, wake notices</p><p class="files"><span>routerActions.ts</span><span>actions.ts</span><span>codexThreads.ts</span><span>codexDirect.ts</span><span>desktopNotice.ts</span><span>ideaDelivery.ts</span><span>hookContext.ts</span><span>routerRoutes.ts</span><span>codexWake.ts</span><span>resultRouting.ts</span><span>messageRoutes.ts</span><span>agyWake.ts</span><span>claudeReconnect.ts</span><span>unreadWake.ts</span></p></div>
-<div class="grp"><h3>Review and merge</h3><p class="note">review ledger (Python), reviewer launch, integration, merge</p><p class="files"><span>pr_review.py</span><span>pr_opinion.py</span><span>pr_merge.py</span><span>pr_observe.py</span><span>reviewRuntime.ts</span><span>serverReviewHost.ts</span><span>reviewProject.ts</span><span>pr_integration.py</span><span>localReviewService.ts</span><span>localReviewDelivery.ts</span><span>pr_runtime.py</span><span>pr_trial.py</span><span>mergeQueue.ts</span><span>mergeApproval.ts</span><span>trialReview.ts</span><span>pr_approval.py</span></p></div>
+<div class="grp"><h3>Retired PR automation</h3><p class="note">earlier review ledger, integration and merge, kept for recovery</p><p class="files"><span>pr_review.py</span><span>pr_opinion.py</span><span>pr_merge.py</span><span>pr_observe.py</span><span>reviewRuntime.ts</span><span>serverReviewHost.ts</span><span>reviewProject.ts</span><span>pr_integration.py</span><span>localReviewService.ts</span><span>localReviewDelivery.ts</span><span>pr_runtime.py</span><span>pr_trial.py</span><span>mergeQueue.ts</span><span>mergeApproval.ts</span><span>trialReview.ts</span><span>pr_approval.py</span></p></div>
 <div class="grp"><h3>Profile writer and recovery</h3><p class="note">one writer per profile, backup, dispatch activation</p><p class="files"><span>registryBackup.ts</span><span>registryWriter.ts</span><span>registryTransfer.ts</span><span>trialOperator.ts</span><span>localTrial.ts</span><span>registryCutover.ts</span><span>retiredHistory.ts</span><span>trialBackup.ts</span><span>localFileIdentity.ts</span><span>workersOn.ts</span></p></div>
 <div class="grp"><h3>Readers</h3><p class="note">one file per app; private formats</p><p class="files"><span>sources/codexApp.ts</span><span>sources/agyCli.ts</span><span>sources/sqliteFreshness.ts</span><span>sources/agyApp.ts</span><span>sources/claudeSubagents.ts</span><span>sources/claudeApp.ts</span><span>sources/status.ts</span></p></div>
 </div>
@@ -442,11 +438,11 @@ dl.words dd{margin:0}
 <section class="band alt" id="storage">
 <div class="w">
 <h2>Five stores, one writer per profile</h2>
-<p>A single desktop service owns a local profile: its token, registry, execution ledger and review writer. Another process on another port cannot take it over. The profile is tied to its exact database files. Because a macOS restart can renumber the disk, <code>scripts/pin-local-volume.ts</code> can tie it to the volume's permanent ID instead. The registry remains the only record of places, persistent agents (stored in <code>ideas</code>) and messages.</p>
+<p>A single desktop service owns a local profile: its token, registry, execution ledger and the earlier review ledger. Another process on another port cannot take it over. The profile is tied to its exact database files. Because a macOS restart can renumber the disk, <code>scripts/pin-local-volume.ts</code> can tie it to the volume's permanent ID instead. The registry remains the only record of places, persistent agents (stored in <code>ideas</code>) and messages.</p>
 <div class="cols">
 <div><h3>registry.db</h3><p class="tb"><code>agents</code><code>workstreams</code><code>ideas</code><code>idea_findings</code><code>agent_ideas</code><code>messages</code><code>dispatch_workers</code></p><p class="note">Also status history, map notes and drawn lines, the connected project folder and its note links (by durable role ID, no note text), peer mail, to-dos, notification deliveries and phone sign-ins (stored as SHA-256 hashes). Existing files keep legacy advisory board and seat tables untouched.</p></div>
 <div><h3>Execution ledger</h3><p class="tb"><code>tasks</code><code>attempts</code><code>results</code><code>outbox</code><code>delivery_claims</code><code>assignments</code></p><p class="note">writer/local-&lt;instance&gt;.db. A result and its outbox receipt commit together. Only a new committed claim permits a send.</p></div>
-<div><h3>Review ledger</h3><p class="tb"><code>openers</code><code>review_plans</code><code>reviews</code><code>round_holds</code><code>round_stops</code><code>paired_reviews</code><code>pr_pauses</code><code>server_merges</code></p><p class="note">reviews/pr-review.db under a file lock. Intent is committed before any GitHub write, so a restart never repeats an uncertain call.</p></div>
+<div><h3>Review ledger</h3><p class="tb"><code>openers</code><code>review_plans</code><code>reviews</code><code>round_holds</code><code>round_stops</code><code>paired_reviews</code><code>pr_pauses</code><code>server_merges</code></p><p class="note">reviews/pr-review.db. Records of the retired PR automation, kept for recovery. New pull requests are not recorded here.</p></div>
 <div><h3>transcripts.db (cache)</h3><p class="tb"><code>transcript_files</code><code>transcript_sessions</code><code>transcript_messages</code><code>transcript_messages_fts</code></p><p class="note">Also where each chat's latest turn stands. Disposable. If it is missing or corrupt, the server recreates it without touching the other stores.</p></div>
 <div><h3>Token history</h3><p class="tb"><code>requests</code><code>observations</code><code>worker_stops</code></p><p class="note">registry.db.usage.db. Observed token counts by project, provider and role, from the transcript indexer and two small readers. No prompts, replies or raw session IDs. Kept 90 days; <code>AM_TOKEN_USAGE=0</code> turns it off. Read with <code>scripts/token-usage.ts</code>.</p></div>
 </div>
@@ -490,7 +486,7 @@ dl.words dd{margin:0}
 <h2>The hub is a relay; the laptop server is the dispatcher</h2>
 <div class="cols">
 <div><h3>Laptop server</h3><ul class="dot">
-<li>Runs the workers, the execution ledger, review and merge.</li>
+<li>Runs the workers and the execution ledger.</li>
 <li>Listens on 127.0.0.1 only, with the token on every API call.</li>
 <li>Pauses with the lid. Cluster jobs and queued messages keep waiting.</li>
 </ul></div>
@@ -515,11 +511,11 @@ dl.words dd{margin:0}
 <ul class="dot">
 <li><b>Reuse first.</b> herdr runs the panes; the desktop apps keep their own chats. The manager adds no MCP server.</li>
 <li><b>Verified, not trusted.</b> A request counts only when it matches the pinned connected chat's own completed command. Worker output is untrusted data.</li>
-<li><b>Exactly once, or reconciled.</b> Starts, results, deliveries and merges record intent first. An uncertain step is reconciled, never retried by another route.</li>
+<li><b>Exactly once, or reconciled.</b> Starts, results and deliveries record intent first. An uncertain step is reconciled, never retried by another route.</li>
 <li><b>Never type into a shell.</b> Before typing into a pane, the server checks that herdr still lists the expected agent there.</li>
 </ul>
 <ul class="dot">
-<li><b>Humans decide.</b> Only you answer permission prompts, approve protected merges and accept map changes.</li>
+<li><b>Humans decide.</b> Only you answer permission prompts, approve sensitive merges and accept map changes.</li>
 <li><b>Fail closed on authority, open on reading.</b> An unverifiable request is refused. A failed reader or hook becomes a note, never a blocked prompt.</li>
 <li><b>Local only.</b> The laptop server binds 127.0.0.1, rejects other Host headers and needs the token on every <code>/api</code> call. Phone access goes through the hub.</li>
 </ul>
@@ -531,7 +527,7 @@ dl.words dd{margin:0}
 <div class="w">
 <h2>Where it can break</h2>
 <ul class="dot risk" style="max-width:80ch">
-<li><b>Shared token.</b> Any local process that reads the token can call the whole API. Request proofs and approval codes guard worker requests and merges, but other routes rely on the token alone, including the ones that connect a chat to a persistent agent and that accept or reject a suggestion.</li>
+<li><b>Shared token.</b> Any local process that reads the token can call the whole API. Request proofs guard worker requests, but other routes rely on the token alone, including the ones that connect a chat to a persistent agent and that accept or reject a suggestion.</li>
 <li><b>Private app formats.</b> Request proofs and readers depend on undocumented records in each app: Codex command logs, Claude session files and process tree, Antigravity hooks and summaries. An app update can break these checks, which then fail closed.</li>
 <li><b>Wake costs.</b> Every delivered result is a turn in the persistent agent's connected chat on its own model. Batches and <code>record-only</code> keep that small; many quick workers can still flood a chat.</li>
 <li><b>Operator steps.</b> Turning on dispatch for a project, drain, rollback and retirement run offline with a stopped profile. They are safe by design but manual, and a mistake there blocks dispatch for the project.</li>
@@ -542,7 +538,7 @@ dl.words dd{margin:0}
 
 <footer class="band">
 <div class="w">
-<p style="margin:0">Describes <code>main</code> at fa70a0a, 28 Dec 2026. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
+<p style="margin:0">Describes <code>main</code> at fa70a0a, 28 Dec 2026, except for pull requests, which it describes after the later move to GitHub. The app was called Agent Manager until December 2026. An earlier version used a coordinator agent to route work; PR #274 moved that job into the server. Sources: README.md, AGENT_README.md, docs/local-idea-trial.md, docs/server-dispatch.md, docs/hub-plan.md, docs/token-usage.md, the project-atlas skill and the header comments of each module.</p>
 </div>
 </footer>
 

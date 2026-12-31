@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { LocalMode } from "./registryWriter.ts";
 import { trialStore } from "./localTrialCore.ts";
-import { isReviewProject } from "./reviewProject.ts";
 
 function durable(path:string, digest=false) {
   const fd=openSync(path,"r");
@@ -49,11 +48,8 @@ export function trialBackup(m:Readonly<LocalMode>, project:string, operation:"ac
   const dir=mkdtempSync(join(parent,m.instance+"-"+operation+"-"));
   const sources=[join(root,"registry.db"),join(root,"writer","authority.db")];
   const reviews=join(root,"reviews","pr-review.db");
-  // Before enrollment the ledger is optional and shared across workstreams.
-  // For an active review writer a missing ledger still blocks migration.
-  if (operation==="retire" && m.phase==="staged") {
-    if (lstatSync(reviews,{throwIfNoEntry:false})) sources.push(reviews);
-  } else if (isReviewProject(project)) sources.push(reviews);
+  // Preserve any existing historical PR review ledger in backups without requiring it.
+  if (lstatSync(reviews,{throwIfNoEntry:false})) sources.push(reviews);
   const store=trialStore(m.instance);
   if (lstatSync(store,{throwIfNoEntry:false})) sources.push(store);
   const files=sources.map(path=>{

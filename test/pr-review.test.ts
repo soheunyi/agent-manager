@@ -173,7 +173,6 @@ const {readFileSync} = require("node:fs");
     const body = join(folder, "review.txt");
     writeFileSync(body, "Actionable findings\n\nBlocking finding at parser.ts:8. Targeted tests passed.");
     const finish = (i: number) => cli("finish", ticket(i), "--body-file", body);
-    expect(readFileSync(join(skill, "idea.md"), "utf8")).toContain('"op":"review-plan"');
     await cli("open", "codex", "--", "--title", "fixture");
     opener = false;
     await expect(cli("attest", "claude", "5")).rejects.toThrow(/PR is not owned by soheunyi/);
