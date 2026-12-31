@@ -100,7 +100,8 @@ export function App() {
         notices={<NotificationStatus now={now} focusEvent={focusEvent} onDismissFocusEvent={dismissFocusEvent} />}
         noticeOpen={Boolean(focusEvent)}
       >
-        <h1>Phone access</h1>
+        <h1>Settings</h1>
+        <h2>Phone access</h2>
         {snapshot && <PhoneAccess snapshot={snapshot} now={now} flash={flash} />}
       </OverviewShell>
       {messageDialog}

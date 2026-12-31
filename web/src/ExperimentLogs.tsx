@@ -27,6 +27,10 @@ export interface ExperimentLogsProps {
   flash: (text: string, bad?: boolean) => void;
   /** Shows the logs of this Idea only, and offers it first for a new log. */
   onlyIdeaId?: string;
+  /** Opens with the form for a new log. */
+  startAdding?: boolean;
+  /** Told what is registered in the whole project, each time it is read. */
+  onSources?: (sources: ExperimentLogSourceView[]) => void;
 }
 
 const RUN_STATUS_LABEL: Record<ExperimentRunStatus, string> = {
@@ -47,7 +51,7 @@ function formatMetricValue(v: number): string {
   return Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001) ? v.toExponential(3) : v.toFixed(4);
 }
 
-export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsProps) {
+export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId, startAdding = false, onSources }: ExperimentLogsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [remoteLogsEnabled, setRemoteLogsEnabled] = useState(false);
@@ -62,7 +66,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
   const [readError, setReadError] = useState<string | null>(null);
 
   // Registration form state
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(startAdding);
   const [rootId, setRootId] = useState("");
   const [relPath, setRelPath] = useState("");
   const [kind, setKind] = useState<ExperimentLogKind>("text");
@@ -75,6 +79,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
     setError(null);
     try {
       const res = await listExperimentLogs(ws.id);
+      onSources?.(res.sources);
       setRemoteLogsEnabled(res.remoteLogsEnabled);
       setRoots(res.roots);
       const sources = onlyIdeaId ? res.sources.filter((s) => s.ideaId === onlyIdeaId) : res.sources;
@@ -92,7 +97,7 @@ export function ExperimentLogs({ ws, ideas, flash, onlyIdeaId }: ExperimentLogsP
     } finally {
       setLoading(false);
     }
-  }, [ws.id, onlyIdeaId]);
+  }, [ws.id, onlyIdeaId, onSources]);
 
   useEffect(() => {
     void loadList();
