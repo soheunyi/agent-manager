@@ -11,7 +11,6 @@ import {
   type PeerExchangeView,
   type ProviderUsage,
   type Snapshot,
-  type TodoView,
   type TranscriptMessageView,
   type WorkstreamView,
 } from "../../../shared/types.ts";
@@ -29,7 +28,6 @@ export interface FixtureDataset {
   messages: Record<string, MessageView[]>;
   outputs: Record<string, string>;
   timeline: TimelineResponse;
-  todos?: TodoView[];
   transcripts?: TranscriptMessageView[];
   readCursors?: Record<string, { humanSeenNew: boolean; humanSeenSeq: number }>;
   peerExchanges?: PeerExchangeView[];
@@ -574,69 +572,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     },
   };
 
-  const todos: TodoView[] = [
-    {
-      id: "todo-ord-root-1",
-      workstreamId: wsOrdinary.id,
-      ownerId: wsOrdinary.id,
-      ownerKind: "workstream",
-      body: "Review weekly M1b rollout checklist",
-      completed: false,
-      position: 1,
-      revision: 1,
-      createdAt: BASE_TIME - 40 * MIN,
-      updatedAt: BASE_TIME - 40 * MIN,
-    },
-    {
-      id: "todo-ord-root-2",
-      workstreamId: wsOrdinary.id,
-      ownerId: wsOrdinary.id,
-      ownerKind: "workstream",
-      body: "Verify fixture build isolation before PR",
-      completed: true,
-      position: 1,
-      revision: 1,
-      createdAt: BASE_TIME - 55 * MIN,
-      updatedAt: BASE_TIME - 30 * MIN,
-    },
-    {
-      id: "todo-ord-insp-1",
-      workstreamId: wsOrdinary.id,
-      ownerId: "idea-ord-inspector",
-      ownerKind: "idea",
-      body: "Check docked vs overlay threshold at 780px",
-      completed: false,
-      position: 1,
-      revision: 1,
-      createdAt: BASE_TIME - 25 * MIN,
-      updatedAt: BASE_TIME - 25 * MIN,
-    },
-    {
-      id: "todo-ord-rail-1",
-      workstreamId: wsOrdinary.id,
-      ownerId: "idea-ord-rail",
-      ownerKind: "idea",
-      body: "Confirm indented sub-idea tasks survive idea rename",
-      completed: false,
-      position: 1,
-      revision: 1,
-      createdAt: BASE_TIME - 20 * MIN,
-      updatedAt: BASE_TIME - 20 * MIN,
-    },
-    {
-      id: "todo-pend-new-1",
-      workstreamId: wsPending.id,
-      ownerId: "idea-pend-new",
-      ownerKind: "idea",
-      body: "Verify orphan cleanup when proposed idea is rejected",
-      completed: false,
-      position: 1,
-      revision: 1,
-      createdAt: BASE_TIME - 12 * MIN,
-      updatedAt: BASE_TIME - 12 * MIN,
-    },
-  ];
-
   const transcripts: TranscriptMessageView[] = [
     {
       seq: 1,
@@ -731,7 +666,6 @@ export function buildDefaultM1aDataset(name = "default"): FixtureDataset {
     messages,
     outputs,
     timeline,
-    todos,
     transcripts,
     readCursors,
     peerExchanges,
@@ -772,7 +706,6 @@ export function loadFixtureDataset(datasetName: string): FixtureDataset | null {
       ideas,
       agents,
     },
-    todos: (full.todos ?? []).filter((t) => t.workstreamId === targetWsId),
     peerExchanges: (full.peerExchanges ?? []).filter((e) => e.workstreamId === targetWsId),
     peerEdgeCursors: (full.peerEdgeCursors ?? []).filter((c) => c.workstreamId === targetWsId),
   };

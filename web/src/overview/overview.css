@@ -772,7 +772,6 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-findings li { padding: 14px 0; border-top: 1px solid var(--ov-line); }
 .ov-findings li:first-child { padding-top: 0; border: 0; }
 .ov-findings .ov-quiet { padding-top: 4px; font-size: 12px; }
-.ov-logs :is(.edge-activity-drawer, .exp-logs, .experiment-logs) { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 /* The name, the findings and the buttons of a proposal already stand beside and below these details. */
 .ov-inspector.is-details :is(.idea-panel-head, .findings-section, .why-actions, .agent-section) { display: none; }
 .ov-inspector.is-details .idea-panel :is(.idea-section, .editor) { padding-inline: 0; }
@@ -790,14 +789,8 @@ button.ov-log:hover .ov-log-text { color: var(--ov-ink); }
 .ov-sheet > header { flex: none; align-items: center; justify-content: space-between; padding: 14px 12px 12px 20px; border-bottom: 1px solid var(--ov-line); }
 .ov-sheet > header h2 { font-size: 14px; line-height: 20px; font-weight: 500; }
 .ov-sheet-body { min-height: 120px; padding: 16px 20px 20px; overflow: auto; }
-.ov-sheet-body :is(.edge-activity-drawer, .exp-logs, .experiment-logs) { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.ov-sheet-body .edge-activity-drawer { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
 /* The sheet has the title and the surface already. */
-.ov-sheet-body .todo-memo { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--ov-ink); }
-.ov-sheet-body :is(.todo-memo-title, .todo-close-btn) { display: none; }
-.ov-sheet-body :is(.todo-memo-head, .todo-add-form, .todo-row) { border-color: var(--ov-line); }
-.ov-sheet-body :is(.todo-memo-count, .todo-section-title, .todo-empty, .todo-handle) { color: var(--ov-ink-3); }
-.ov-sheet-body :is(.todo-undo-btn, .todo-add-btn, .todo-reload-btn, .todo-mini-btn) { border: 0; border-radius: 8px; background: var(--ov-fill); color: var(--ov-ink); }
-.ov-sheet-body :is(.todo-add-input, .todo-owner-select, .todo-move-select) { border: 0; border-radius: 8px; background: var(--ov-page); box-shadow: var(--ov-ring); color: var(--ov-ink); }
 .ov-sheet-body :is(.edge-activity-title, .edge-activity-head > button) { display: none; }
 .ov-drawer { display: flex; width: min(320px, calc(100vw - 48px)); height: 100%; background: var(--ov-ground); }
 .ov-drawer .ov-side { flex: 1; width: auto; border: 0; }

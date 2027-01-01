@@ -410,7 +410,7 @@ describe("history folder", () => {
 });
 
 describe("Main handoff", () => {
-  const input = { workstream: { id: "w", name: "Drains", workerRouting: undefined }, main: null, rootFinding: null, ideas: [], todos: [], workers: [], recentTurns: [], now: 1 } as unknown as Parameters<typeof buildMainHandoff>[0];
+  const input = { workstream: { id: "w", name: "Drains", workerRouting: undefined }, main: null, rootFinding: null, ideas: [], workers: [], recentTurns: [], now: 1 } as unknown as Parameters<typeof buildMainHandoff>[0];
   it("names the history folder only when a project is chosen", () => {
     expect(buildMainHandoff(input).handoff).not.toContain("Project History");
     expect(buildMainHandoff({ ...input, historyFolder: "/p/project-history" }).handoff).toContain("/p/project-history");

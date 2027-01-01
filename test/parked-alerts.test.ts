@@ -87,7 +87,7 @@ it("uses server dispatch guidance in hooks and Main handoffs",()=>{
   expect(header).toContain("dispatch=server");
   expect(header).not.toContain("coord=");
   const {handoff}=buildMainHandoff({workstream:ws,...{coordinator:{title:"old",status:"stopped",paneId:"p"}},
-    main:null,rootFinding:null,ideas:[],todos:[],workers:[],recentTurns:[],now:10});
+    main:null,rootFinding:null,ideas:[],workers:[],recentTurns:[],now:10});
   expect(handoff).toContain("Server dispatch");
   expect(handoff).not.toMatch(/coordinator/i);
 });

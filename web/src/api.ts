@@ -6,9 +6,6 @@ import type {
   AgentPatch,
   AttentionTriageSnapshot,
   EdgeActivityResponse,
-  ExperimentLogMetricsResponse,
-  ExperimentLogSourceView,
-  ExperimentLogTailResponse,
   FindingView,
   IdeaDetail,
   IdeaLinkView,
@@ -29,25 +26,15 @@ import type {
   NotificationDeliveryStatus,
   NotificationStatusView,
   PromptRequest,
-  RegisterExperimentLogRequest,
   RouterFindRequest,
   RouterFindResponse,
   RouterSendRequest,
   RouterSendResponse,
   RouterStatusResponse,
   Snapshot,
-  TodoCreateRequest,
-  TodoDeleteRequest,
-  TodoMoveRequest,
-  TodoPatchRequest,
-  TodoUndoRequest,
-  TodoUndoResult,
-  TodoView,
   TranscriptHistoryResponse,
   TranscriptSearchResponse,
   WorkstreamPeerEdgesResponse,
-  WorkstreamExperimentLogsResponse,
-  WorkstreamTodosView,
 } from "../../shared/types.ts";
 import { isSnapshotDeltaPatch, resolveWireFrame, type StreamWireFrame, type WireFrame } from "../../shared/wireFrame.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
@@ -363,38 +350,6 @@ export function continueHeldPeerRow(row: HeldContinueTarget): Promise<PeerExchan
   return continuePeerExchange(row.id, row.pausedRevision, row.exchangeId);
 }
 
-// M1b: Single-owner sticky-note To-dos and scoped 10-step undo.
-
-export function listWorkstreamTodos(workstreamId: string): Promise<WorkstreamTodosView> {
-  return request("GET", `/api/workstreams/${workstreamId}/todos`);
-}
-
-export function createTodo(
-  workstreamId: string,
-  body: TodoCreateRequest,
-): Promise<WorkstreamTodosView & { todo: TodoView }> {
-  return request("POST", `/api/workstreams/${workstreamId}/todos`, body);
-}
-
-export function updateTodo(
-  todoId: string,
-  body: TodoPatchRequest,
-): Promise<WorkstreamTodosView & { todo: TodoView }> {
-  return request("PATCH", `/api/todos/${todoId}`, body);
-}
-
-export function moveTodo(todoId: string, body: TodoMoveRequest): Promise<WorkstreamTodosView> {
-  return request("POST", `/api/todos/${todoId}/move`, body);
-}
-
-export function deleteTodo(todoId: string, body: TodoDeleteRequest): Promise<WorkstreamTodosView> {
-  return request("DELETE", `/api/todos/${todoId}`, body);
-}
-
-export function undoWorkstreamTodo(workstreamId: string, body: TodoUndoRequest): Promise<TodoUndoResult> {
-  return request("POST", `/api/workstreams/${workstreamId}/todos/undo`, body);
-}
-
 // M2a: Separate-cache transcript search, on-demand history, and three-state attention triage.
 
 export function searchTranscripts(
@@ -439,39 +394,6 @@ export function issuePhoneCredential(body: PhoneCredentialCreateRequest): Promis
 
 export function revokePhoneCredential(id: string): Promise<PhoneCredentialRevokeResponse> {
   return request("DELETE", `/api/phone/credentials/${id}`);
-}
-
-// M4b: Bounded registered experiment logs & structured metrics (never placed in Snapshot/SSE).
-
-export function listExperimentLogs(workstreamId: string): Promise<WorkstreamExperimentLogsResponse> {
-  return request("GET", `/api/workstreams/${workstreamId}/experiment-logs`);
-}
-
-export function registerExperimentLog(
-  workstreamId: string,
-  body: RegisterExperimentLogRequest,
-): Promise<{ source: ExperimentLogSourceView }> {
-  return request("POST", `/api/workstreams/${workstreamId}/experiment-logs`, body);
-}
-
-export function deleteExperimentLog(sourceId: string): Promise<{ sourceId: string; deleted: true }> {
-  return request("DELETE", `/api/experiment-logs/${sourceId}`);
-}
-
-export function tailExperimentLog(sourceId: string, bytes?: number): Promise<ExperimentLogTailResponse> {
-  const qs = bytes !== undefined ? `?bytes=${encodeURIComponent(String(bytes))}` : "";
-  return request("GET", `/api/experiment-logs/${sourceId}/tail${qs}`);
-}
-
-export function readExperimentMetrics(
-  sourceId: string,
-  opts: { runId?: string; bytes?: number } = {},
-): Promise<ExperimentLogMetricsResponse> {
-  const params = new URLSearchParams();
-  if (opts.runId) params.set("runId", opts.runId);
-  if (opts.bytes !== undefined) params.set("bytes", String(opts.bytes));
-  const qs = params.toString();
-  return request("GET", `/api/experiment-logs/${sourceId}/metrics${qs ? `?${qs}` : ""}`);
 }
 
 // M3: Read-only push notification status and durable delivery log.

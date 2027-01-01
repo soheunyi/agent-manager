@@ -7,11 +7,6 @@ import type {
   AttentionState,
   AttentionTriageSnapshot,
   EdgeActivityResponse,
-  ExperimentLogKind,
-  ExperimentLogMetricsResponse,
-  ExperimentLogSourceView,
-  ExperimentLogTailResponse,
-  ExperimentRunRootView,
   FindingView,
   IdeaDetail,
   IdeaLinkStatus,
@@ -47,41 +42,25 @@ import type {
   PhoneCredentialRevokeResponse,
   PhoneCredentialView,
   PhoneStatusView,
-  RegisterExperimentLogRequest,
   NotificationChannel,
   NotificationDeliveriesResponse,
   NotificationDeliveryStatus,
   NotificationDeliveryView,
   NotificationStatusView,
   Snapshot,
-  TodoCreateRequest,
-  TodoDeleteRequest,
-  TodoMoveRequest,
-  TodoOwnerKind,
-  TodoPatchRequest,
-  TodoSummaryView,
-  TodoUndoRequest,
-  TodoUndoResult,
-  TodoView,
   TranscriptHistoryResponse,
   TranscriptMessageView,
   TranscriptSearchHit,
   TranscriptSearchResponse,
   WorkstreamPeerEdgesResponse,
-  WorkstreamExperimentLogsResponse,
-  WorkstreamTodosView,
 } from "../../shared/types.ts";
 import { EMPTY_CANVAS, readCanvas, type IdeaCanvasSaveRequest, type IdeaCanvasView } from "../../shared/ideaCanvas.ts";
 import { buildPhoneHandoffGuide, buildPhoneSetupInstructions } from "../../shared/phoneProjection.ts";
 import {
-  EXPERIMENT_LOG_BOUNDS,
-  EXPERIMENT_LOG_KINDS,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_DELIVERY_STATUSES,
   PEER_WAKE_LIMIT,
-  TODO_UNDO_LIMIT,
 } from "../../shared/types.ts";
-import { parseMetricsJsonl } from "../../shared/experimentMetrics.ts";
 import { ideaChatAgentIds, resolveAgentSessionJoins } from "../../shared/triage.ts";
 import { listEligibleRouterDestinations, scoreRouterCandidates } from "../../shared/router.ts";
 import type { TimelineResponse } from "../../shared/timeline.ts";
@@ -144,13 +123,6 @@ function parseFixtureExpectedRevision(body: unknown, searchParams: URLSearchPara
     throw new Error("conflicting expectedRevision values");
   }
   return bodyRev ?? queryRev;
-}
-
-interface FixtureUndoEntry {
-  seq: number;
-  workstreamId: string;
-  restore: TodoView[];
-  removeIds: string[];
 }
 
 interface FixtureWakeChain {
@@ -224,7 +196,6 @@ export class FixtureStore {
   private messages: Record<string, MessageView[]>;
   private outputs: Record<string, string>;
   private timeline: TimelineResponse;
-  private todos: TodoView[];
   private canvases = new Map<string, IdeaCanvasView>();
   private atlases = new Map<string, AtlasFixture>();
   private transcripts: TranscriptMessageView[];
@@ -234,12 +205,7 @@ export class FixtureStore {
   private notificationDeliveries: NotificationDeliveryView[] = [];
   private peerWakeChains: Record<string, FixtureWakeChain> = {};
   private routerSends = new Map<string, RouterSendResponse>();
-  private undoStack: FixtureUndoEntry[] = [];
-  private nextUndoSeq = 1;
   private phoneCredentials: PhoneCredentialView[] = [];
-  private experimentRoots: ExperimentRunRootView[] = [];
-  private experimentLogSources: ExperimentLogSourceView[] = [];
-  private experimentLogContents: Record<string, string> = {};
   private listeners = new Set<(snapshot: Snapshot) => void>();
   private nextId = 1;
 
@@ -256,13 +222,10 @@ export class FixtureStore {
     this.messages = cloned.messages;
     this.outputs = cloned.outputs;
     this.timeline = cloned.timeline;
-    this.todos = cloned.todos ?? [];
     this.transcripts = cloned.transcripts ?? [];
     this.readCursors = new Map(Object.entries(cloned.readCursors ?? {}));
     this.peerExchanges = cloned.peerExchanges ?? [];
     this.peerEdgeCursors = Object.fromEntries((cloned.peerEdgeCursors ?? []).map((c) => [c.edgeKey, c]));
-    this.seedExperimentLogs();
-    this.syncTodoCounts();
     this.syncPeerEdgeCounts();
     this.syncTriage();
   }
@@ -383,131 +346,6 @@ export class FixtureStore {
 
   private syncTriage(): void {
     this.snapshot.triage = this.buildTriageSnapshot();
-  }
-
-  private seedExperimentLogs(): void {
-    const now = this.snapshot.generatedAt || Date.now();
-    const workstreams = this.snapshot.workstreams ?? [];
-    for (let i = 0; i < workstreams.length; i++) {
-      const ws = workstreams[i]!;
-      this.experimentRoots.push({
-        rootId: "local-runs",
-        workstreamId: ws.id,
-        hostId: "local",
-        label: "Local runs",
-        enabled: true,
-      });
-      if (i === 0) {
-        const wsIdea = (this.snapshot.ideas ?? []).find((idea) => idea.workstreamId === ws.id);
-        const textId = `11111111-1111-4111-8111-${String(i + 1).padStart(12, "0")}`;
-        const metricsId = `22222222-2222-4222-8222-${String(i + 1).padStart(12, "0")}`;
-        this.experimentLogSources.push(
-          {
-            sourceId: textId,
-            workstreamId: ws.id,
-            ideaId: wsIdea?.id ?? null,
-            hostId: "local",
-            rootId: "local-runs",
-            relPath: "exp-01/train.log",
-            kind: "text",
-            label: "exp-01 train.log",
-            createdAt: now - 600_000,
-            updatedAt: now - 600_000,
-            createdBy: "user",
-          },
-          {
-            sourceId: metricsId,
-            workstreamId: ws.id,
-            ideaId: wsIdea?.id ?? null,
-            hostId: "local",
-            rootId: "local-runs",
-            relPath: "exp-01/metrics.jsonl",
-            kind: "metrics_jsonl",
-            label: "exp-01 metrics.jsonl",
-            createdAt: now - 590_000,
-            updatedAt: now - 590_000,
-            createdBy: "user",
-          },
-        );
-        this.experimentLogContents[textId] =
-          "[00:00:01] init seed=42 batch_size=32\n" +
-          "[00:00:12] step=10 loss=1.4210 acc=0.58\n" +
-          "[00:00:24] step=20 loss=0.8920 acc=0.79\n";
-        this.experimentLogContents[metricsId] =
-          JSON.stringify({
-            runId: "exp-01",
-            attempt: 1,
-            step: 10,
-            timestamp: now - 120_000,
-            metrics: { loss: 1.421, acc: 0.58 },
-            units: { loss: "nll", acc: "ratio" },
-          }) +
-          "\n" +
-          JSON.stringify({
-            runId: "exp-01",
-            attempt: 1,
-            step: 20,
-            timestamp: now - 60_000,
-            metrics: { loss: 0.892, acc: 0.79 },
-            units: { loss: "nll", acc: "ratio" },
-          }) +
-          "\n";
-      }
-    }
-  }
-
-  private ownerExistsInWorkstream(wsId: string, ownerId: string, ownerKind: TodoOwnerKind): boolean {
-    if (ownerKind === "workstream") {
-      return ownerId === wsId && (this.snapshot.workstreams ?? []).some((w) => w.id === wsId);
-    }
-    return (this.snapshot.ideas ?? []).some((i) => i.id === ownerId && i.workstreamId === wsId);
-  }
-
-  private liveWorkstreamTodos(wsId: string): TodoView[] {
-    return this.todos
-      .filter((t) => t.workstreamId === wsId && this.ownerExistsInWorkstream(wsId, t.ownerId, t.ownerKind))
-      .sort(
-        (a, b) =>
-          a.ownerKind.localeCompare(b.ownerKind) ||
-          a.ownerId.localeCompare(b.ownerId) ||
-          Number(a.completed) - Number(b.completed) ||
-          a.position - b.position ||
-          a.createdAt - b.createdAt ||
-          a.id.localeCompare(b.id),
-      );
-  }
-
-  private workstreamTodoState(wsId: string): WorkstreamTodosView {
-    const rows = this.liveWorkstreamTodos(wsId);
-    const stack = this.undoStack.filter((u) => u.workstreamId === wsId);
-    const undoHeadSeq = stack.length > 0 ? stack[stack.length - 1]!.seq : null;
-    const revision = stableHash(
-      JSON.stringify({
-        ws: wsId,
-        head: undoHeadSeq,
-        rows: rows.map((r) => [r.id, r.ownerKind, r.ownerId, r.completed ? 1 : 0, r.position, r.revision, r.body]),
-      }),
-    );
-    return {
-      workstreamId: wsId,
-      revision,
-      undoHeadSeq,
-      undoCount: stack.length,
-      todos: structuredClone(rows),
-    };
-  }
-
-  private syncTodoCounts(): void {
-    const counts: Record<string, TodoSummaryView> = {};
-    for (const ws of this.snapshot.workstreams ?? []) {
-      const state = this.workstreamTodoState(ws.id);
-      counts[ws.id] = {
-        open: state.todos.filter((t) => !t.completed).length,
-        total: state.todos.length,
-        revision: state.revision,
-      };
-    }
-    this.snapshot.todoCounts = counts;
   }
 
   private syncPeerEdgeCounts(): void {
@@ -666,57 +504,6 @@ export class FixtureStore {
     }
     const heldSuffix = held > 0 ? `, ${held} held` : "";
     return `${rows.length} peer ${rows.length === 1 ? "update" : "updates"} across ${edges} ${edges === 1 ? "edge" : "edges"} (${wakes} ${wakes === 1 ? "wake" : "wakes"}${heldSuffix})`;
-  }
-
-  private pushUndoEntry(wsId: string, restore: TodoView[], removeIds: string[]): void {
-    if (restore.length === 0 && removeIds.length === 0) return;
-    this.undoStack.push({
-      seq: this.nextUndoSeq++,
-      workstreamId: wsId,
-      restore: structuredClone(restore),
-      removeIds: [...removeIds],
-    });
-    const wsEntries = this.undoStack.filter((u) => u.workstreamId === wsId);
-    if (wsEntries.length > TODO_UNDO_LIMIT) {
-      const dropSeqs = new Set(wsEntries.slice(0, wsEntries.length - TODO_UNDO_LIMIT).map((u) => u.seq));
-      this.undoStack = this.undoStack.filter((u) => !dropSeqs.has(u.seq));
-    }
-  }
-
-  private cleanupIdeaTodos(ideaId: string): void {
-    const removedIds = new Set(
-      this.todos.filter((t) => t.ownerKind === "idea" && t.ownerId === ideaId).map((t) => t.id),
-    );
-    this.todos = this.todos.filter((t) => !(t.ownerKind === "idea" && t.ownerId === ideaId));
-    this.undoStack = this.undoStack
-      .map((u) => ({
-        ...u,
-        restore: u.restore.filter((r) => !(r.ownerKind === "idea" && r.ownerId === ideaId)),
-        removeIds: u.removeIds.filter((id) => !removedIds.has(id)),
-      }))
-      .filter((u) => u.restore.length > 0 || u.removeIds.length > 0);
-    this.syncTodoCounts();
-  }
-
-  /** Simulates another tab editing a workstream's to-dos without pushing a reload (for stale-tab 409 browser tests). */
-  simulateExternalTodoEdit(wsId: string, body = "External tab edit"): WorkstreamTodosView {
-    const now = Date.now();
-    const openRoot = this.todos.filter((t) => t.workstreamId === wsId && t.ownerKind === "workstream" && !t.completed);
-    const created: TodoView = {
-      id: this.uid("todo-ext"),
-      workstreamId: wsId,
-      ownerId: wsId,
-      ownerKind: "workstream",
-      body,
-      completed: false,
-      position: openRoot.reduce((m, t) => Math.max(m, t.position), 0) + 1,
-      revision: 1,
-      createdAt: now,
-      updatedAt: now,
-    };
-    this.todos.push(created);
-    this.pushUndoEntry(wsId, [], [created.id]);
-    return this.workstreamTodoState(wsId);
   }
 
   getSnapshot(): Snapshot {
@@ -978,20 +765,13 @@ export class FixtureStore {
         this.snapshot.workstreams = (this.snapshot.workstreams ?? []).filter((w) => w.id !== wsId);
         this.snapshot.ideas = (this.snapshot.ideas ?? []).filter((i) => i.workstreamId !== wsId);
         this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.workstreamId !== wsId);
-        this.todos = this.todos.filter((t) => t.workstreamId !== wsId);
-        this.undoStack = this.undoStack.filter((u) => u.workstreamId !== wsId);
         this.peerExchanges = this.peerExchanges.filter((e) => e.workstreamId !== wsId);
         for (const [k, c] of Object.entries(this.peerEdgeCursors)) {
           if (c.workstreamId === wsId) delete this.peerEdgeCursors[k];
         }
-        const removedSources = this.experimentLogSources.filter((s) => s.workstreamId === wsId);
-        for (const s of removedSources) delete this.experimentLogContents[s.sourceId];
-        this.experimentLogSources = this.experimentLogSources.filter((s) => s.workstreamId !== wsId);
-        this.experimentRoots = this.experimentRoots.filter((r) => r.workstreamId !== wsId);
         for (const [k, ch] of Object.entries(this.peerWakeChains)) {
           if (ch.workstreamId === wsId) delete this.peerWakeChains[k];
         }
-        this.syncTodoCounts();
         this.syncPeerEdgeCounts();
         this.snapshot.generatedAt = Date.now();
         this.emit();
@@ -1100,10 +880,6 @@ export class FixtureStore {
         }
         this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
         this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
-        for (const src of this.experimentLogSources) {
-          if (src.ideaId === id) src.ideaId = null;
-        }
-        this.cleanupIdeaTodos(id);
         this.snapshot.generatedAt = Date.now();
         this.emit();
         return { ok: true } as T;
@@ -1121,10 +897,6 @@ export class FixtureStore {
         } else if (idea.pending === "new") {
           this.snapshot.ideas = allIdeas.filter((i) => i.id !== id);
           this.snapshot.ideaLinks = (this.snapshot.ideaLinks ?? []).filter((l) => l.ideaAId !== id && l.ideaBId !== id);
-          for (const src of this.experimentLogSources) {
-            if (src.ideaId === id) src.ideaId = null;
-          }
-          this.cleanupIdeaTodos(id);
         } else {
           idea.pending = null;
           idea.pendingReason = null;
@@ -2015,239 +1787,6 @@ export class FixtureStore {
     const atlasMatch = pathname.match(/^\/api\/atlas\/([^/]+)(\/.*)?$/);
     if (atlasMatch) return structuredClone(answerAtlas(this.atlases.get(decodeURIComponent(atlasMatch[1]!)), method, atlasMatch[2] ?? "", body, url.searchParams)) as T;
 
-    // M1b To-dos & scoped 10-step undo
-    const wsTodoMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/todos(?:\/(undo))?$/);
-    if (wsTodoMatch) {
-      const wsId = decodeURIComponent(wsTodoMatch[1]!);
-      const sub = wsTodoMatch[2];
-      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
-        throw new Error(`Fixture workstream not found: ${wsId}`);
-      }
-      if (!sub && method === "GET") {
-        return this.workstreamTodoState(wsId) as T;
-      }
-      if (!sub && method === "POST") {
-        const req = (body ?? {}) as Partial<TodoCreateRequest>;
-        const stateBefore = this.workstreamTodoState(wsId);
-        if (req.expectedRevision && req.expectedRevision !== stateBefore.revision) {
-          throw new Error("to-dos changed in another tab; reload and try again");
-        }
-        const ownerKind = req.ownerKind === "idea" ? "idea" : "workstream";
-        const ownerId = String(req.ownerId ?? wsId);
-        if (!this.ownerExistsInWorkstream(wsId, ownerId, ownerKind)) {
-          throw new Error("unknown owner in this workstream");
-        }
-        const text = String(req.body ?? "").trim();
-        if (!text) throw new Error("body must be 1 to 500 characters");
-        const now = Date.now();
-        const same = this.todos.filter((t) => t.workstreamId === wsId && t.ownerId === ownerId && t.ownerKind === ownerKind && !t.completed);
-        const created: TodoView = {
-          id: this.uid("todo"),
-          workstreamId: wsId,
-          ownerId,
-          ownerKind,
-          body: text,
-          completed: false,
-          position: same.reduce((m, t) => Math.max(m, t.position), 0) + 1,
-          revision: 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        this.todos.push(created);
-        this.pushUndoEntry(wsId, [], [created.id]);
-        this.syncTodoCounts();
-        this.snapshot.generatedAt = now;
-        this.emit();
-        return { ...this.workstreamTodoState(wsId), todo: structuredClone(created) } as T;
-      }
-      if (sub === "undo" && method === "POST") {
-        const req = (body ?? {}) as { expectedRevision?: unknown; expectedUndoSeq?: unknown };
-        const hasRevision = req.expectedRevision !== undefined;
-        if (hasRevision && (typeof req.expectedRevision !== "string" || !req.expectedRevision.trim())) {
-          throw new Error("expectedRevision must be a non-empty string");
-        }
-        const hasSeqField = req.expectedUndoSeq !== undefined;
-        let hasValidUndoSeq = false;
-        if (hasSeqField && req.expectedUndoSeq !== null) {
-          if (typeof req.expectedUndoSeq !== "number" || !Number.isSafeInteger(req.expectedUndoSeq) || req.expectedUndoSeq <= 0) {
-            throw new Error("expectedUndoSeq must be a positive integer");
-          }
-          hasValidUndoSeq = true;
-        }
-        if (!hasRevision && !hasValidUndoSeq) {
-          throw new Error("undo requires expectedRevision or a positive integer expectedUndoSeq");
-        }
-        const stateBefore = this.workstreamTodoState(wsId);
-        if (hasRevision && req.expectedRevision !== stateBefore.revision) {
-          throw new Error("to-dos changed in another tab; reload and try again");
-        }
-        if (hasSeqField && req.expectedUndoSeq !== stateBefore.undoHeadSeq) {
-          throw new Error("undo stack changed in another tab; reload and try again");
-        }
-        let idx = -1;
-        for (let i = this.undoStack.length - 1; i >= 0; i--) {
-          if (this.undoStack[i]!.workstreamId === wsId) {
-            idx = i;
-            break;
-          }
-        }
-        if (idx < 0) throw new Error("nothing to undo for this workstream");
-        const entry = this.undoStack.splice(idx, 1)[0]!;
-        let applied = 0;
-        let skippedOrphaned = 0;
-        const now = Date.now();
-        for (const id of entry.removeIds) {
-          const prevLen = this.todos.length;
-          this.todos = this.todos.filter((t) => t.id !== id);
-          if (this.todos.length < prevLen) applied++;
-        }
-        for (const row of entry.restore) {
-          if (!this.ownerExistsInWorkstream(wsId, row.ownerId, row.ownerKind)) {
-            skippedOrphaned++;
-            continue;
-          }
-          const existingIdx = this.todos.findIndex((t) => t.id === row.id);
-          const curRev = existingIdx >= 0 ? this.todos[existingIdx]!.revision : 0;
-          const restored: TodoView = {
-            ...structuredClone(row),
-            revision: Math.max(row.revision, curRev) + 1,
-            updatedAt: now,
-          };
-          if (existingIdx >= 0) this.todos[existingIdx] = restored;
-          else this.todos.push(restored);
-          applied++;
-        }
-        this.syncTodoCounts();
-        this.snapshot.generatedAt = now;
-        this.emit();
-        const out: TodoUndoResult = {
-          ...this.workstreamTodoState(wsId),
-          undone: applied > 0,
-          skippedOrphaned,
-          note:
-            skippedOrphaned > 0
-              ? `Skipped ${skippedOrphaned} orphaned to-do item${skippedOrphaned === 1 ? "" : "s"} whose owning idea no longer exists.`
-              : null,
-        };
-        return out as T;
-      }
-    }
-
-    const todoMatch = pathname.match(/^\/api\/todos\/([^/]+)(?:\/(move))?$/);
-    if (todoMatch) {
-      const todoId = decodeURIComponent(todoMatch[1]!);
-      const sub = todoMatch[2];
-      const existingIdx = this.todos.findIndex((t) => t.id === todoId);
-      if (existingIdx < 0) throw new Error(`Fixture to-do not found: ${todoId}`);
-      const existing = this.todos[existingIdx]!;
-      const wsId = existing.workstreamId;
-      const stateBefore = this.workstreamTodoState(wsId);
-
-      if (!sub && method === "PATCH") {
-        const req = (body ?? {}) as Partial<TodoPatchRequest>;
-        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
-          throw new Error("to-dos changed in another tab; reload and try again");
-        }
-        const before = structuredClone(existing);
-        const now = Date.now();
-        if (req.body !== undefined) {
-          const trimmed = req.body.trim();
-          if (!trimmed) throw new Error("body must be 1 to 500 characters");
-          existing.body = trimmed;
-        }
-        if (req.completed !== undefined && req.completed !== existing.completed) {
-          existing.completed = req.completed;
-          const same = this.todos.filter(
-            (t) =>
-              t.id !== todoId &&
-              t.workstreamId === wsId &&
-              t.ownerId === existing.ownerId &&
-              t.ownerKind === existing.ownerKind &&
-              t.completed === existing.completed,
-          );
-          existing.position = same.reduce((m, t) => Math.max(m, t.position), 0) + 1;
-        }
-        existing.revision += 1;
-        existing.updatedAt = now;
-        this.pushUndoEntry(wsId, [before], []);
-        this.syncTodoCounts();
-        this.snapshot.generatedAt = now;
-        this.emit();
-        return { ...this.workstreamTodoState(wsId), todo: structuredClone(existing) } as T;
-      }
-      if (!sub && method === "DELETE") {
-        const req = (body ?? {}) as Partial<TodoDeleteRequest>;
-        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
-          throw new Error("to-dos changed in another tab; reload and try again");
-        }
-        const before = structuredClone(existing);
-        this.todos.splice(existingIdx, 1);
-        this.pushUndoEntry(wsId, [before], []);
-        this.syncTodoCounts();
-        this.snapshot.generatedAt = Date.now();
-        this.emit();
-        return this.workstreamTodoState(wsId) as T;
-      }
-      if (sub === "move" && method === "POST") {
-        const req = (body ?? {}) as Partial<TodoMoveRequest>;
-        if (!req.expectedRevision || req.expectedRevision !== stateBefore.revision) {
-          throw new Error("to-dos changed in another tab; reload and try again");
-        }
-        const targetOwnerKind: TodoOwnerKind = req.ownerKind === "idea" ? "idea" : "workstream";
-        const targetOwnerId = String(req.ownerId ?? existing.ownerId);
-        if (!this.ownerExistsInWorkstream(wsId, targetOwnerId, targetOwnerKind)) {
-          throw new Error("unknown target owner in this workstream");
-        }
-        const side = req.side ?? "before";
-        const neighborId = req.neighborId ?? null;
-        const touched = new Map<string, TodoView>();
-        touched.set(existing.id, structuredClone(existing));
-        const siblings = this.liveWorkstreamTodos(wsId).filter(
-          (t) => t.id !== todoId && t.ownerId === targetOwnerId && t.ownerKind === targetOwnerKind && t.completed === existing.completed,
-        );
-        let insertAt = siblings.length;
-        if (neighborId !== null) {
-          const idx = siblings.findIndex((t) => t.id === neighborId);
-          if (idx < 0) throw new Error("neighbor to-do must belong to the target owner with the same completion state");
-          insertAt = side === "before" ? idx : idx + 1;
-        }
-        const origOwnerId = existing.ownerId;
-        const origOwnerKind = existing.ownerKind;
-        const now = Date.now();
-        const orderedIds = [...siblings.slice(0, insertAt).map((t) => t.id), existing.id, ...siblings.slice(insertAt).map((t) => t.id)];
-        for (let i = 0; i < orderedIds.length; i++) {
-          const item = this.todos.find((t) => t.id === orderedIds[i]!)!;
-          if (item.ownerId !== targetOwnerId || item.ownerKind !== targetOwnerKind || item.position !== i + 1) {
-            if (!touched.has(item.id)) touched.set(item.id, structuredClone(item));
-            item.ownerId = targetOwnerId;
-            item.ownerKind = targetOwnerKind;
-            item.position = i + 1;
-            item.revision += 1;
-            item.updatedAt = now;
-          }
-        }
-        if (origOwnerId !== targetOwnerId || origOwnerKind !== targetOwnerKind) {
-          const rest = this.liveWorkstreamTodos(wsId).filter(
-            (t) => t.ownerId === origOwnerId && t.ownerKind === origOwnerKind && t.completed === existing.completed,
-          );
-          for (let i = 0; i < rest.length; i++) {
-            const item = this.todos.find((t) => t.id === rest[i]!.id)!;
-            if (item.position !== i + 1) {
-              if (!touched.has(item.id)) touched.set(item.id, structuredClone(item));
-              item.position = i + 1;
-              item.revision += 1;
-              item.updatedAt = now;
-            }
-          }
-        }
-        this.pushUndoEntry(wsId, [...touched.values()], []);
-        this.syncTodoCounts();
-        this.snapshot.generatedAt = now;
-        this.emit();
-        return this.workstreamTodoState(wsId) as T;
-      }
-    }
-
     // M2a Transcript search, on-demand history, and attention triage (zero live fetches).
     if (pathname === "/api/triage" && method === "GET") {
       return structuredClone(this.buildTriageSnapshot()) as T;
@@ -2409,184 +1948,6 @@ export class FixtureStore {
         disconnectedStreams: 0,
       };
       return out as T;
-    }
-
-    // M4b: Bounded registered experiment logs & structured metrics
-    const wsExpLogsMatch = pathname.match(/^\/api\/workstreams\/([^/]+)\/experiment-logs$/);
-    if (wsExpLogsMatch) {
-      const wsId = decodeURIComponent(wsExpLogsMatch[1]!);
-      if (!(this.snapshot.workstreams ?? []).some((w) => w.id === wsId)) {
-        throw new Error(`Fixture workstream not found: ${wsId}`);
-      }
-      if (method === "GET") {
-        const out: WorkstreamExperimentLogsResponse = {
-          workstreamId: wsId,
-          remoteLogsEnabled: false,
-          roots: structuredClone(this.experimentRoots.filter((r) => r.workstreamId === wsId)),
-          sources: structuredClone(this.experimentLogSources.filter((s) => s.workstreamId === wsId)),
-        };
-        return out as T;
-      }
-      if (method === "POST") {
-        const req = (body ?? {}) as Partial<RegisterExperimentLogRequest>;
-        const hostId = String(req.hostId ?? "").trim();
-        const rootId = String(req.rootId ?? "").trim();
-        const relPath = String(req.relPath ?? "").trim();
-        const kind = req.kind as ExperimentLogKind;
-        if (!hostId) throw new Error("hostId is required");
-        if (!rootId) throw new Error("rootId is required");
-        if (
-          !relPath ||
-          relPath.includes("\0") ||
-          relPath.includes("\\") ||
-          relPath.startsWith("/") ||
-          /^[A-Za-z]:/.test(relPath) ||
-          relPath.split("/").some((seg) => !seg || seg === "." || seg === "..")
-        ) {
-          throw new Error("relPath must be a safe relative path without traversal");
-        }
-        if (!(EXPERIMENT_LOG_KINDS as readonly string[]).includes(kind)) {
-          throw new Error("kind must be text or metrics_jsonl");
-        }
-        const root = this.experimentRoots.find(
-          (r) => r.workstreamId === wsId && r.rootId === rootId && r.hostId === hostId && r.enabled,
-        );
-        if (!root) {
-          throw new Error(`run root "${rootId}" is not configured for workstream "${wsId}" and host "${hostId}"`);
-        }
-        let ideaId: string | null = null;
-        if (req.ideaId) {
-          const idea = (this.snapshot.ideas ?? []).find((i) => i.id === req.ideaId && i.workstreamId === wsId);
-          if (!idea) throw new Error("idea does not belong to this workstream");
-          ideaId = idea.id;
-        }
-        if (
-          this.experimentLogSources.some(
-            (s) =>
-              s.workstreamId === wsId &&
-              s.hostId === hostId &&
-              s.rootId === rootId &&
-              s.relPath === relPath &&
-              s.kind === kind,
-          )
-        ) {
-          throw new Error("this experiment log source is already registered");
-        }
-        const now = Date.now();
-        const sourceId = `33333333-3333-4333-8333-${String(this.nextId++).padStart(12, "0")}`;
-        const label =
-          typeof req.label === "string" && req.label.trim()
-            ? req.label.trim().slice(0, EXPERIMENT_LOG_BOUNDS.maxLabelLength)
-            : relPath.split("/").pop() ?? relPath;
-        const created: ExperimentLogSourceView = {
-          sourceId,
-          workstreamId: wsId,
-          ideaId,
-          hostId,
-          rootId,
-          relPath,
-          kind,
-          label,
-          createdAt: now,
-          updatedAt: now,
-          createdBy: "user",
-        };
-        this.experimentLogSources.push(created);
-        this.experimentLogContents[sourceId] =
-          kind === "metrics_jsonl"
-            ? `${JSON.stringify({ runId: "fixture-run", attempt: 1, step: 1, timestamp: now, metrics: { loss: 1.0 } })}\n`
-            : `[fixture] registered log ${relPath}\n`;
-        return { source: structuredClone(created) } as T;
-      }
-    }
-
-    const expLogMatch = pathname.match(/^\/api\/experiment-logs\/([^/]+)(?:\/(tail|metrics))?$/);
-    if (expLogMatch) {
-      const sourceId = decodeURIComponent(expLogMatch[1]!);
-      const sub = expLogMatch[2];
-      const idx = this.experimentLogSources.findIndex((s) => s.sourceId === sourceId);
-      if (idx < 0) throw new Error("unknown experiment log source");
-      const source = this.experimentLogSources[idx]!;
-      const now = Date.now();
-
-      if (!sub && method === "DELETE") {
-        this.experimentLogSources.splice(idx, 1);
-        delete this.experimentLogContents[sourceId];
-        return { sourceId, deleted: true } as T;
-      }
-      if (sub === "tail" && method === "GET") {
-        if (source.hostId !== "local") {
-          const out: ExperimentLogTailResponse = {
-            status: "unavailable",
-            source: structuredClone(source),
-            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
-            remoteLogsEnabled: false,
-            readAt: now,
-          };
-          return out as T;
-        }
-        const rawBytesParam = url.searchParams.get("bytes");
-        const maxBytes = rawBytesParam
-          ? Math.min(EXPERIMENT_LOG_BOUNDS.maxReadBytes, Math.max(1, Number(rawBytesParam) || EXPERIMENT_LOG_BOUNDS.maxReadBytes))
-          : EXPERIMENT_LOG_BOUNDS.maxReadBytes;
-        const full = this.experimentLogContents[sourceId] ?? "";
-        const enc = new TextEncoder().encode(full);
-        const truncatedStart = enc.length > maxBytes;
-        const slice = truncatedStart ? enc.subarray(enc.length - maxBytes) : enc;
-        let decoded = new TextDecoder().decode(slice);
-        if (truncatedStart) {
-          const nl = decoded.indexOf("\n");
-          if (nl >= 0) decoded = decoded.slice(nl + 1);
-        }
-        const rawLines = decoded.length ? decoded.split("\n") : [];
-        if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
-        const out: ExperimentLogTailResponse = {
-          status: "ok",
-          source: structuredClone(source),
-          contentType: "text/plain",
-          text: rawLines.join("\n"),
-          lines: rawLines,
-          bytesRead: slice.length,
-          fileSize: enc.length,
-          truncatedStart,
-          truncatedLines: 0,
-          maxBytes,
-          maxLineBytes: EXPERIMENT_LOG_BOUNDS.maxLineBytes,
-          inode: `fixture-${sourceId.slice(0, 8)}`,
-          mtimeMs: source.updatedAt,
-          readAt: now,
-        };
-        return out as T;
-      }
-      if (sub === "metrics" && method === "GET") {
-        if (source.hostId !== "local") {
-          const out: ExperimentLogMetricsResponse = {
-            status: "unavailable",
-            source: structuredClone(source),
-            reason: "remote experiment log reads are disabled by default (set AM_REMOTE_LOGS_ENABLED=1 to opt in)",
-            remoteLogsEnabled: false,
-            readAt: now,
-          };
-          return out as T;
-        }
-        const runId = url.searchParams.get("runId");
-        const full = this.experimentLogContents[sourceId] ?? "";
-        const enc = new TextEncoder().encode(full);
-        const parsed = parseMetricsJsonl(full, { runId });
-        const out: ExperimentLogMetricsResponse = {
-          status: "ok",
-          source: structuredClone(source),
-          parsed,
-          bytesRead: enc.length,
-          fileSize: enc.length,
-          truncatedStart: false,
-          maxBytes: EXPERIMENT_LOG_BOUNDS.maxReadBytes,
-          inode: `fixture-${sourceId.slice(0, 8)}`,
-          mtimeMs: source.updatedAt,
-          readAt: now,
-        };
-        return out as T;
-      }
     }
 
     // M2b Activity & Router (Find -> Send -> Gated Auto) in-memory fixture parity.
@@ -2786,7 +2147,6 @@ export function getRuntimeFixture(): FixtureInitResult {
       store: activeFixture.store,
       pushRefresh: (mutator?: (snap: Snapshot) => void) => activeFixture?.store?.pushRefresh(mutator),
       capturedWrites: () => activeFixture?.store?.capturedWrites ?? [],
-      simulateExternalTodoEdit: (wsId: string, body?: string) => activeFixture?.store?.simulateExternalTodoEdit(wsId, body),
     };
   }
   return activeFixture;

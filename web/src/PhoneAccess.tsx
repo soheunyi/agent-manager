@@ -272,9 +272,6 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
             <strong>Working agents:</strong> {preview.summary.workingAgents}
           </span>
           <span>
-            <strong>Open to-dos:</strong> {preview.summary.openTodos}
-          </span>
-          <span>
             <strong>Remote hosts online:</strong> {preview.summary.remoteHostsOnline}/{preview.summary.remoteHostsTotal}
           </span>
         </div>
@@ -285,7 +282,7 @@ export function PhoneAccess({ snapshot, now, flash }: PhoneAccessProps) {
                 <strong>{ws.name}</strong>
                 <span className="phone-meta">
                   {ws.counts.pendingApprovals} pending · {ws.counts.working} working · {ws.counts.blocked} blocked ·{" "}
-                  {ws.counts.openTodos} open to-dos · {ws.ideas.length} persistent agent{ws.ideas.length === 1 ? "" : "s"}
+                  {ws.ideas.length} persistent agent{ws.ideas.length === 1 ? "" : "s"}
                 </span>
               </li>
             ))}

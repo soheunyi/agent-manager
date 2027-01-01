@@ -276,7 +276,7 @@ export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHa
               .join("");
             return `<section class="card">
   <div class="row"><h2>${escapeHtml(ws.name)}</h2><span class="badge">${ws.counts.pendingApprovals} pending</span></div>
-  <p class="meta">Working ${ws.counts.working} · Blocked ${ws.counts.blocked} · Idle ${ws.counts.idle} · Queued ${ws.counts.queuedMessages} · Open to-dos ${ws.counts.openTodos}</p>
+  <p class="meta">Working ${ws.counts.working} · Blocked ${ws.counts.blocked} · Idle ${ws.counts.idle} · Queued ${ws.counts.queuedMessages}</p>
   ${ideaRows ? `<ul class="list">${ideaRows}</ul>` : `<p class="muted">No persistent agents yet.</p>`}
 </section>`;
           })
@@ -339,7 +339,7 @@ export function renderPhoneStatusHtml(projected: PhoneSnapshot, handoff: PhoneHa
         <h1>Project Atlas</h1>
         <span class="badge">read-only phone view</span>
       </div>
-      <p class="meta">Projects ${projected.summary.workstreamCount} · Pending approvals ${projected.summary.pendingApprovals} · Blocked ${projected.summary.blockedAgents} · Working ${projected.summary.workingAgents} · Open to-dos ${projected.summary.openTodos}</p>
+      <p class="meta">Projects ${projected.summary.workstreamCount} · Pending approvals ${projected.summary.pendingApprovals} · Blocked ${projected.summary.blockedAgents} · Working ${projected.summary.workingAgents}</p>
       <p class="meta">${escapeHtml(handoff.readOnlyNotice)}</p>
     </header>
     ${wsHtml}

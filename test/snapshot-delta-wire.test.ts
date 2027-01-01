@@ -160,7 +160,6 @@ function makeLargeSnapshot(agentCount: number, now: number, usageAt = now, claud
       makeUsage("codex", usageAt, 30, false),
       makeUsage("agy", usageAt, 10, false),
     ],
-    todoCounts: { "ws-1": { open: 2, total: 5, revision: "t1" } },
     triage,
     peerEdgeCounts: {},
   };

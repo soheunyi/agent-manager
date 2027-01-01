@@ -2,10 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 import { buildMainHandoff } from "../server/mainHandoff.ts";
-import type { IdeaView, TodoView } from "../shared/types.ts";
+import type { IdeaView } from "../shared/types.ts";
 
 describe("buildMainHandoff", () => {
-  it("includes workstream state, active ideas, open todos, live workers, and recent Main turns", () => {
+  it("includes workstream state, active ideas, live workers, and recent Main turns", () => {
     const ideas: IdeaView[] = [
       {
         id: "idea-1",
@@ -38,39 +38,12 @@ describe("buildMainHandoff", () => {
         hasPlan: false,
       },
     ];
-    const todos: TodoView[] = [
-      {
-        id: "t-1",
-        workstreamId: "ws-1",
-        ownerId: "ws-1",
-        ownerKind: "workstream",
-        body: "Open PR for session rotation",
-        completed: false,
-        position: 0,
-        revision: 1,
-        createdAt: 100,
-        updatedAt: 100,
-      },
-      {
-        id: "t-2",
-        workstreamId: "ws-1",
-        ownerId: "ws-1",
-        ownerKind: "workstream",
-        body: "Already finished todo",
-        completed: true,
-        position: 1,
-        revision: 1,
-        createdAt: 100,
-        updatedAt: 100,
-      },
-    ];
 
     const res = buildMainHandoff({
       workstream: { id: "ws-1", name: "Agent Manager" },
       main: { title: "Main chat", source: "claude-app", task: { text: "Reduce token burn", at: 100, by: "agent" } },
       rootFinding: { text: "PR #52 merged.", at: 200, by: "orch" },
       ideas,
-      todos,
       workers: [{ ref: "w8:p3", label: "reviewer", status: "working", ideaName: "Auto rotate coordinator", task: "Check edge cases" }],
       recentTurns: [
         { role: "user", body: "Let's focus on rotating bloated sessions.", at: 300 },
@@ -86,8 +59,6 @@ describe("buildMainHandoff", () => {
     expect(res.handoff).not.toContain("Coordinator: orch-agent-manager (w8:p1) [idle]");
     expect(res.handoff).toContain("Auto rotate coordinator");
     expect(res.handoff).not.toContain("Old dropped idea");
-    expect(res.handoff).toContain("- [ ] Open PR for session rotation");
-    expect(res.handoff).not.toContain("Already finished todo");
     expect(res.handoff).toContain("`w8:p3` reviewer (working)");
     expect(res.handoff).toContain("**User:** Let's focus on rotating bloated sessions.");
     expect(res.handoff).toContain("**Assistant:** Built Phase 1 + 2");
@@ -99,7 +70,6 @@ describe("buildMainHandoff", () => {
       main: { title: "Agy Main", source: "agy-app" },
       rootFinding: null,
       ideas: [],
-      todos: [],
       workers: [],
       recentTurns: [],
       transcriptNote: "Antigravity chats are metadata-only.",
@@ -123,7 +93,6 @@ describe("buildMainHandoff", () => {
       main: null,
       rootFinding: null,
       ideas: [],
-      todos: [],
       workers,
       recentTurns: [],
       now: 1000,
