@@ -2,7 +2,6 @@
 // 1. Automatic dispatch scores the quota pool of the candidate's resolved tier/model.
 // 2. Undated usage readings (updatedAt: null) stay unknown and defer independent reviews.
 // 3. Short-window throttling is independent of provider bucket order (most restrictive factor wins).
-// 4. formatPaceNote distinguishes unmeasured fallback headroom from measured pace.
 // 5. idea.md matches dispatch safety-floor fallback, short-window bonus, and heavyMinHeadroom.
 
 import fs from "node:fs";
@@ -11,7 +10,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { decideDispatch, DispatchError, type DispatchSlot, type ExecutorDefaults } from "../server/dispatch.ts";
 import { headroomOf, parseAgyUsage, readClaudeUsage } from "../server/usage.ts";
-import { evaluateUsage, formatPaceNote, shouldDowngradeHeavy } from "../shared/usageScore.ts";
+import { evaluateUsage, shouldDowngradeHeavy } from "../shared/usageScore.ts";
 import type { ProviderUsage, UsageWindow } from "../shared/types.ts";
 
 const NOW = 1_800_000_000_000;
@@ -190,7 +189,6 @@ describe("Finding 2: undated usage readings stay unknown and defer independent r
 
       const ev = evaluateUsage(claude, NOW);
       expect(ev.known).toBe(false);
-      expect(formatPaceNote(claude, NOW)).toBeNull();
       expect(shouldDowngradeHeavy(claude, NOW, 30)).toBe(false);
 
       const agyUnavailable = usage("agy", [], { updatedAt: null, headroom: null });
@@ -311,49 +309,6 @@ describe("Finding 3: throttling is independent of provider bucket order", () => 
     expect(evA.shortFactor).toBeCloseTo(evB.shortFactor, 12);
     expect(evA.shortFactor).toBeLessThan(0.5);
     expect(evA.score).toBeCloseTo(evB.score, 12);
-  });
-});
-
-describe("Finding 4: formatPaceNote distinguishes unmeasured fallback headroom from measured pace", () => {
-  it("does not display sustainable pace or conserve advice when weekly reset time is unknown", () => {
-    const unknownReset = usage("codex", [win("primary", 50, null, 10080)]);
-    const note = formatPaceNote(unknownReset, NOW);
-    expect(note).toBe("Pace unavailable (50% left)");
-    expect(note).not.toContain("0.5x");
-    expect(note).not.toContain("sustainable");
-    expect(note).not.toContain("behind budget");
-    expect(note).not.toContain("conserve");
-  });
-
-  it("does not display sustainable pace or conserve advice when window length is missing", () => {
-    const unknownWindowLen = usage("codex", [win("secondary", 50, 3 * DAY, null)]);
-    const note = formatPaceNote(unknownWindowLen, NOW);
-    expect(note).toBe("Pace unavailable (50% left)");
-    expect(note).not.toContain("0.5x");
-    expect(note).not.toContain("sustainable");
-    expect(note).not.toContain("behind budget");
-  });
-
-  it("does not display sustainable pace when only raw fallback headroom is present", () => {
-    const fallbackOnly = usage("codex", [], { headroom: 50 });
-    const note = formatPaceNote(fallbackOnly, NOW);
-    expect(note).toBe("Pace unavailable (50% left)");
-    expect(note).not.toContain("sustainable");
-  });
-
-  it("still reports 5h throttling without fabricating a weekly pace when weekly reset is unknown", () => {
-    const unmeasuredWeeklyThrottled5h = usage("claude", [
-      win("seven_day", 50, null, 10080),
-      win("five_hour", 20, 4 * HR, 300),
-    ]);
-    const note = formatPaceNote(unmeasuredWeeklyThrottled5h, NOW);
-    expect(note).toBe("Pace unavailable (50% left) · 5h throttled (20% left)");
-    expect(note).not.toContain("0.5x");
-  });
-
-  it("still reports safety floor violation even when reset timing is unknown", () => {
-    const lowUnknownReset = usage("codex", [win("primary", 5, null, 10080)]);
-    expect(formatPaceNote(lowUnknownReset, NOW)).toBe("Below safety floor (avoid dispatch)");
   });
 });
 

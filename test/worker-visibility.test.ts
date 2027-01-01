@@ -6,7 +6,6 @@ import { Registry, RegistryError, applyRegistry } from "../server/registry.ts";
 import {
   allSessionsGroups,
   dropSuperseded,
-  extraBlockedDispatchAlerts,
   filterVisibleHelpers,
   isCurrent,
   isHiddenHelper,
@@ -14,8 +13,7 @@ import {
   NOT_LINKED_RECENT_MS,
   suggestions,
   workerSummary,
-  workstreamWorkerStatus,
-} from "../shared/following.ts";
+  } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { buildForest } from "../shared/tree.ts";
 import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
@@ -442,28 +440,6 @@ describe("worker visibility: picker exclusion and server addThread contract", ()
 });
 
 describe("worker visibility: compact status line, counts, and read-only worker list", () => {
-  it("formats compact worker counts, omits unavailable queue counts, and never conflates inbox queued count", () => {
-    const f = makeFixture();
-    // Main has queued=4 (inbox count), and dispatchedWorking1 gets queued=3 (also inbox count): must NEVER appear as dispatch queue!
-    const agentsWithInbox = f.agents.map((a) =>
-      a.id === f.dispatchedWorking1.id ? { ...a, queued: 3 } : a,
-    );
-    const places = placeIndex(agentsWithInbox, [f.ws], [f.idea1]);
-
-    const withoutBacklog = workstreamWorkerStatus(f.ws.id, agentsWithInbox, places);
-    expect(withoutBacklog.working).toBe(2);
-    expect(withoutBacklog.queued).toBeNull();
-    expect(withoutBacklog.text).toBe("2 working");
-
-    const withBacklog = workstreamWorkerStatus(f.ws.id, agentsWithInbox, places, 1);
-    expect(withBacklog.queued).toBe(1);
-    expect(withBacklog.text).toBe("2 working, 1 queued");
-
-    const emptyWs: WorkstreamView = { id: "W_EMPTY", name: "Empty", mainId: null, threadIds: [] };
-    const emptyPlaces = placeIndex(agentsWithInbox, [f.ws, emptyWs], [f.idea1]);
-    expect(workstreamWorkerStatus(emptyWs.id, agentsWithInbox, emptyPlaces).text).toBe("No workers");
-  });
-
   it("counts the workers once per project, and lists them without anything to change", () => {
     const f = makeFixture();
     const world = worldOf(f.agents, [f.ws], [f.idea1]);
@@ -504,7 +480,6 @@ describe("worker visibility: blocked dispatched worker page banner", () => {
     expect(filterVisibleHelpers(agents, false).map((a) => a.id)).not.toContain(blockedPlaced.id);
     expect(filterVisibleHelpers(agents, false).map((a) => a.id)).not.toContain(blockedUnlinked.id);
 
-    const places = placeIndex(agents, [f.ws], [f.idea1]);
     const world = worldOf(agents, [f.ws], [f.idea1]);
     const dock = (needs: ReturnType<typeof needsOf>) =>
       renderToStaticMarkup(createElement(NeedDock, { needs, notices: [], act: {} as NeedActions, inIdea: false, room: 3 }));
@@ -517,8 +492,6 @@ describe("worker visibility: blocked dispatched worker page banner", () => {
     expect(sheetOf(blockedPlaced, world)).toContain("pane w8:p3 · builder");
 
     // The unlinked one belongs to no project, so every project shows it.
-    const extra = extraBlockedDispatchAlerts(agents, places);
-    expect(extra.map((a) => a.id)).toEqual([blockedUnlinked.id]);
     const stray = strayNeeds(world);
     expect(stray.map((n) => n.id)).toEqual([`agent:${blockedUnlinked.key}`]);
     expect(dock(stray)).toContain("Go to pane");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTyped, typedText, typedTitle } from "../shared/typedMessage.ts";
+import { parseTyped, typedTitle } from "../shared/typedMessage.ts";
 
 const items = [
   { id: "a-1", text: "Sites 3 and 9 have a generator.\nIt runs all night.", annotation: "Leave them out", source: { startOffset: 12, endOffset: 60 } },
@@ -37,7 +37,6 @@ describe("what the user typed", () => {
       "## My request:\nplain",
     ]) {
       expect(parseTyped(body)).toBeNull();
-      expect(typedText(body)).toBe(body);
     }
   });
 
@@ -59,6 +58,5 @@ describe("what the user typed", () => {
     expect(typedTitle(annotated(JSON.stringify(items)))).toBe("Leave them out");
     expect(typedTitle(annotated(JSON.stringify(items), "Rerun"))).toBe("Rerun");
     expect(typedTitle("Audit labels")).toBe("Audit labels");
-    expect(typedText(annotated(JSON.stringify(items), "Rerun"))).toContain("“The model needs 4 MB.”\nRerun");
   });
 });

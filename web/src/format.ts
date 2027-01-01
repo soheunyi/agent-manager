@@ -1,5 +1,5 @@
 import { splitMachineKey } from "../../shared/machineIdentity.ts";
-import type { AgentSource, AgentView } from "../../shared/types.ts";
+import type { AgentView } from "../../shared/types.ts";
 
 /** Short relative time, for example "3m ago". Empty when unknown. */
 export function ago(ms: number | null, now: number): string {
@@ -10,15 +10,6 @@ export function ago(ms: number | null, now: number): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
-
-/** Where a thread lives, as the user knows the product. */
-export const SOURCE_NAME: Record<AgentSource, string> = {
-  herdr: "herdr",
-  "claude-app": "Claude Desktop",
-  "codex-app": "Codex Desktop",
-  "agy-app": "Antigravity",
-  "claude-subagent": "Claude subagent",
-};
 
 const providerNames = new Map([
   ["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["agy-cli", "Antigravity"],

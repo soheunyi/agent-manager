@@ -90,19 +90,6 @@ export interface BadgeMetricsInput {
   queued?: number;
 }
 
-/** Compute exact CSS padding-right (in px) needed so card text never overlaps top-right badges. */
-export function badgeRightPadding({ pending, hasThread, queued }: BadgeMetricsInput, baseRight = 14): number {
-  const parts: number[] = [];
-  if (pending) parts.push(18);
-  if (queued && queued > 0) {
-    parts.push(Math.max(18, Math.ceil(String(queued).length * 7.2 + 10)));
-  }
-  if (hasThread) parts.push(8);
-  if (parts.length === 0) return baseRight;
-  const badgesWidth = parts.reduce((sum, w) => sum + w, 0) + (parts.length - 1) * 4;
-  return 8 + badgesWidth + 8;
-}
-
 function isWideGlyph(ch: string): boolean {
   const code = ch.codePointAt(0) ?? 0;
   return (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterForest, matchingAncestors, matchesQuery, suggestions, workerSummary } from "../shared/following.ts";
+import { filterForest, matchesQuery, suggestions, workerSummary } from "../shared/following.ts";
 import { buildForest } from "../shared/tree.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -40,12 +40,11 @@ describe("search", () => {
     expect(matchesQuery(a, "  ")).toBe(true);
   });
 
-  it("keeps matching nodes with their children, and the ancestors of matches", () => {
+  it("keeps matching nodes with their children and what is above them", () => {
     const agents = [view({ key: "root" }), view({ key: "mid", parentKey: "root" }), view({ key: "hit", parentKey: "mid" }), view({ key: "kid", parentKey: "hit" })];
     const [root] = filterForest(buildForest(agents), (a) => a.key === "hit");
     expect(root!.agent.key).toBe("root");
     expect(root!.children[0]!.children[0]!.agent.key).toBe("hit");
     expect(root!.children[0]!.children[0]!.children.map((c) => c.agent.key)).toEqual(["kid"]);
-    expect(matchingAncestors([root!], (a) => a.key === "hit")).toEqual(new Set(["root", "mid"]));
   });
 });

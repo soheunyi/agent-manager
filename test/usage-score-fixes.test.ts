@@ -2,14 +2,12 @@
 // all-under-floor fallback, partially/fully reset window pools and >= now boundary,
 // secondary window fallback with null windowMinutes, smooth shortFactor at 35%,
 // warm follow-up override on <10% 5h, short-window heavy downgrade when pace >= 1,
-// and formatPaceNote stale/unknown/on-track cases.
 
 import { describe, expect, it } from "vitest";
 import { decideDispatch, type DispatchSlot, type ExecutorDefaults } from "../server/dispatch.ts";
 import { headroomOf } from "../server/usage.ts";
 import {
   evaluateUsage,
-  formatPaceNote,
   isShortWindow,
   shouldDowngradeHeavy,
 } from "../shared/usageScore.ts";
@@ -144,7 +142,6 @@ describe("Finding 2: reset windows and >= now boundary", () => {
     expect(evReset.shortRemaining).toBeCloseTo(0.8, 6);
     expect(evReset.score).toBeCloseTo(1.04, 6);
     expect(shouldDowngradeHeavy(reset7d, NOW, 30)).toBe(false);
-    expect(formatPaceNote(reset7d, NOW)).toBe("Pace: 1.0x sustainable (on track)");
 
     const d = decideDispatch({
       slots: [],
@@ -198,7 +195,6 @@ describe("Finding 2: reset windows and >= now boundary", () => {
       shortRemaining, longRemaining, score,
     });
     expect(shouldDowngradeHeavy(u, NOW, 30)).toBe(false);
-    expect(formatPaceNote(u, NOW)).toBe("Pace: 1.0x sustainable (on track)");
   });
 
   it("dispatches to a fully reset pool ahead of an on-pace pool with 40% short-window headroom", () => {
@@ -304,19 +300,5 @@ describe("Additional coverage requested by PR #86 review", () => {
       win("five_hour", 20, 15 * MIN, 300),
     ]);
     expect(shouldDowngradeHeavy(fastResetLow5h, NOW, 30)).toBe(true);
-  });
-
-  it("returns null from formatPaceNote for stale or unknown usage and on-track text for 0.8 <= pace < 1.5", () => {
-    const staleUsage = usage("codex", [win("primary", 50, 3.5 * DAY, 10080)], { stale: true });
-    const unknownUsage = usage("codex", [], { headroom: null });
-    expect(formatPaceNote(staleUsage, NOW)).toBeNull();
-    expect(formatPaceNote(unknownUsage, NOW)).toBeNull();
-
-    const pace08 = usage("codex", [win("primary", 40, 3.5 * DAY, 10080)]); // 0.4 / 0.5 = 0.8x
-    const pace10 = usage("codex", [win("primary", 50, 3.5 * DAY, 10080)]); // 0.5 / 0.5 = 1.0x
-    const pace14 = usage("codex", [win("primary", 70, 3.5 * DAY, 10080)]); // 0.7 / 0.5 = 1.4x
-    expect(formatPaceNote(pace08, NOW)).toBe("Pace: 0.8x sustainable (on track)");
-    expect(formatPaceNote(pace10, NOW)).toBe("Pace: 1.0x sustainable (on track)");
-    expect(formatPaceNote(pace14, NOW)).toBe("Pace: 1.4x sustainable (on track)");
   });
 });
