@@ -2,14 +2,14 @@
 <title id="t">Project Atlas architecture map</title>
 <desc id="d">You talk with Main. When you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that persistent agent's current connected chat. Findings go on the Agents map. Main and persistent agents can suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional.</desc>
 <style>
-.bg{fill:#fff8f5}.box{fill:#fff;stroke:#8c7771;stroke-width:1.4}.srv{fill:#cde7e8;stroke:#0d7680;stroke-width:1.6}
-.you{fill:#990f3d}.t{font-weight:700;font-size:18px;fill:#1a1817}.t.on{fill:#fff}.s{font-size:14.5px;fill:#5e504b}.l{font-size:14.5px;font-weight:600;fill:#1a1817}
-.e{fill:none;stroke:#5e504b;stroke-width:1.8;marker-end:url(#a)}.w{fill:none;stroke:#990f3d;stroke-width:2;stroke-dasharray:6 4;marker-end:url(#b)}
-.wt{fill:#990f3d}.ha{fill:#5e504b}.hb{fill:#990f3d}.n{fill:#1a1817}.nt{font-size:12.5px;font-weight:700;fill:#fff;text-anchor:middle}
-.dash{fill:none;stroke:#8c7771;stroke-width:1.4;stroke-dasharray:5 4}.tree{fill:none;stroke:#8c7771;stroke-width:1.4}.cell{fill:#f2cfc5}.ask{fill:none;stroke:#990f3d;stroke-width:2;stroke-dasharray:5 3}
+.bg{fill:#ffffff}.box{fill:#fff;stroke:#778397;stroke-width:1.4}.srv{fill:#dcedff;stroke:#1e6698;stroke-width:1.6}
+.you{fill:#2148a9}.t{font-weight:700;font-size:18px;fill:#152136}.t.on{fill:#fff}.s{font-size:14.5px;fill:#516179}.l{font-size:14.5px;font-weight:600;fill:#152136}
+.e{fill:none;stroke:#516179;stroke-width:1.8;marker-end:url(#a)}.w{fill:none;stroke:#2148a9;stroke-width:2;stroke-dasharray:6 4;marker-end:url(#b)}
+.wt{fill:#2148a9}.ha{fill:#516179}.hb{fill:#2148a9}.n{fill:#152136}.nt{font-size:12.5px;font-weight:700;fill:#fff;text-anchor:middle}
+.dash{fill:none;stroke:#778397;stroke-width:1.4;stroke-dasharray:5 4}.tree{fill:none;stroke:#778397;stroke-width:1.4}.cell{fill:#e4eaf4}.ask{fill:none;stroke:#2148a9;stroke-width:2;stroke-dasharray:5 3}
 text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}.m{text-anchor:middle}
-@media(prefers-color-scheme:dark){.bg{fill:#1c1512}.box{fill:#2b211d;stroke:#8a756f}.srv{fill:#15393d;stroke:#5fbec6}.you{fill:#ff7096}.t,.l{fill:#f5e9e4}.t.on{fill:#1c1512}.s{fill:#c4b3ad}
-.e{stroke:#c4b3ad}.w,.ask{stroke:#ff7096}.wt,.hb{fill:#ff7096}.ha{fill:#c4b3ad}.n{fill:#f5e9e4}.nt{fill:#1c1512}.dash,.tree{stroke:#8a756f}.cell{fill:#5a463e}}
+@media(prefers-color-scheme:dark){.bg{fill:#101722}.box{fill:#202e40;stroke:#75869e}.srv{fill:#203e53;stroke:#92ceff}.you{fill:#93b6ff}.t,.l{fill:#f2f6fc}.t.on{fill:#101722}.s{fill:#bdc9d9}
+.e{stroke:#bdc9d9}.w,.ask{stroke:#93b6ff}.wt,.hb{fill:#93b6ff}.ha{fill:#bdc9d9}.n{fill:#f2f6fc}.nt{fill:#101722}.dash,.tree{stroke:#75869e}.cell{fill:#303f58}}
 </style>
 <defs>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ha" d="M0,0L10,5L0,10z"/></marker>
