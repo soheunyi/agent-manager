@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
 import { workersOn } from "../server/workersOn.ts";
+import { createReviewLedger } from "./reviewLedger.ts";
 
 let home = "";
 beforeEach(() => {
@@ -179,9 +180,7 @@ it("asks to rename one of two workstreams with the same name", () => {
 
 it("extends an Agent Manager profile without modifying an existing review ledger", () => {
   const [review, work] = profile("Agent Manager", "Work");
-  execFileSync("python3", ["-I", "-B", "-c",
-    "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db:\n pass"],
-    { env: { HOME: home, PATH: process.env.PATH } });
+  createReviewLedger(home);
   const operator = trialOperator(() => true);
   operator.activate(operator.stage({ workstream: review! }, 0), []);
   expect(workersOn("Agent Manager").changed).toBe(false);

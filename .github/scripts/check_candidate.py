@@ -17,11 +17,6 @@ def inventory():
     paths = [Path(os.fsdecode(p)) for p in tracked.split(b"\0") if p]
     vitest = {p.absolute() for p in paths if p.name.endswith(".test.ts")}
     python = sorted(p for p in paths if p.parent == Path("test") and p.suffix == ".py")
-    fixture = Path("test/pr_review_root_recovery.py")
-    if fixture in python:
-        if Path("test/pr-review-root-recovery.test.ts").absolute() not in vitest:
-            sys.exit("Missing Vitest driver for the root recovery CLI fixture")
-        python.remove(fixture)
     if not vitest or not python:
         sys.exit("Missing test inventory")
     return vitest, python

@@ -10,7 +10,7 @@ const root = join(import.meta.dirname, "..");
 const read = (file: string): string => readFileSync(join(root, file), "utf8");
 const TITLE = "Change this repository through a pull request";
 const WORKFLOW = ".github/workflows/pr-checks.yml";
-const GUIDES = ["project-atlas/SKILL.md", "agent-manager/idea.md", "agent-manager/main.md", "agent-manager/worker.md", "agent-manager/review-pause.md"]
+const GUIDES = ["project-atlas/SKILL.md", "agent-manager/idea.md", "agent-manager/main.md", "agent-manager/worker.md"]
   .map((file) => `plugin/skills/${file}`);
 const DOCS = ["AGENT_README.md", "README.md", "docs/ARCHITECTURE.md", "docs/server-dispatch.md", "docs/local-idea-trial.md"];
 
@@ -45,7 +45,7 @@ describe("the pull request procedure", () => {
   });
 
   it("leaves no command in the skill that starts the retired automation", () => {
-    for (const file of GUIDES.filter((f) => !f.endsWith("review-pause.md"))) {
+    for (const file of GUIDES) {
       const commands = [...read(file).matchAll(/^(```|~~~)[^\n]*\n([\s\S]*?)^\1/gm)].map((m) => m[2]).join("\n");
       expect(commands, file).not.toMatch(/pr_review\.py|review-plan|merge-request|deployment-request|"dispute"/);
     }

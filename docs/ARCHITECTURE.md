@@ -35,7 +35,7 @@ Both files describe `main` at `cd0c8bf` (2026-12-31). Update them in the same pu
 | Persistent agent requests (`idea*`) | `server/ideaCaller.ts`, `server/ideaRequests.ts`, `server/claudeIdea.ts`, `server/agyIdea.ts`, `server/ideaMapRequests.ts`, `server/workerRouting.ts` |
 | Execution and workers | `server/executionStore.ts`, `server/dispatch/`, `server/workerReadiness.ts`, `server/workerLifecycle.ts`, `server/usage.ts` |
 | Result delivery | `server/resultRouting.ts`, `server/ideaDelivery.ts`, `server/actions.ts`, `server/desktopNotice.ts`, `server/ideaWake.ts`, `scripts/inbox-hook.ts` |
-| Retired PR automation, kept for recovery | `plugin/skills/agent-manager/pr_review.py`, `plugin/skills/agent-manager/pr_trial.py`, `server/trialReview.ts`, `server/reviewProject.ts`, `server/mergeApproval.ts`, `server/trialBackup.ts` |
+| Left from the retired PR automation: the project's two names, the watch on Main, and the backup with the old review ledger | `server/reviewProject.ts`, `server/mergeApproval.ts`, `server/trialBackup.ts` |
 | Profile and dispatch activation | `server/registryWriter.ts`, `server/trialOperator.ts`, `docs/local-idea-trial.md`, `docs/server-dispatch.md` |
 | Hub and relay | `server/hub*.ts`, `plugin/skills/relay/`, `docs/hub-plan.md` |
 | App readers | `server/sources/` |

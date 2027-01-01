@@ -1,5 +1,5 @@
 // The project that reviews pull requests is renamed. Its pinned id keeps the authority, and no other workstream gets it.
-import { execFileSync } from "node:child_process";
+
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { isReviewProject, sameProject } from "../server/reviewProject.ts";
 import { trialOperator } from "../server/trialOperator.ts";
 import { fixture } from "./idleWorkerFixture.ts";
 import { view } from "./helpers.ts";
+import { createReviewLedger } from "./reviewLedger.ts";
 
 const OLD = "Agent Manager", NEW = "Project Atlas";
 const cleanup: Array<() => void> = [];
@@ -34,9 +35,7 @@ function profile(name: string) {
     writeFileSync(log(id), "\n");
   }
   reserveServiceProfile().close();
-  execFileSync("python3", ["-I", "-B", "-c",
-    "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db: pass"],
-    { env: { HOME: home, PATH: process.env.PATH } });
+  createReviewLedger(home);
   const registry = new Registry(join(home, ".config/agent-manager/registry.db"));
   cleanup.push(() => registry.close());
   const chat = (id: string) => view({ key: "codex-app:" + id, source: "codex-app", kind: "codex" });

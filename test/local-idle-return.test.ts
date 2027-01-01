@@ -150,7 +150,7 @@ it.each(["match","wrong","missing"])("binds AGY to the prepared session before i
 
 import * as agyReports from "../server/dispatch/agySession.ts";
 import * as codexReports from "../server/codexWorkerAccounts/probe.ts";
-import { finishedReview } from "../server/trialReview.ts";
+import { completedLegacyReview } from "../server/localTrialCore.ts";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
@@ -206,7 +206,7 @@ it("returns a reviewer only with the matching completed ticket and reviewer ID",
     await w.idleWorkers(1);
     const id=w.registry.dispatchedWorkers(h.ws)[0]!.agent_id;
     w.registry.markDispatched(id,h.ws,label,"review",1234);
-    Object.assign(h.access,{reviewed:finishedReview});
+    Object.assign(h.access,{reviewed:completedLegacyReview});
     db.exec("create table heads(pr,sha,ticket,state);create table reviewers(pr,agent);create table reviews(pr,sha,result);insert into heads values(17,'head','1234567890abcdef','running');insert into reviews values(17,'head','clean')");
     db.prepare("insert into reviewers values(17,?)").run(id);
     h.queue("waiting");
@@ -214,10 +214,10 @@ it("returns a reviewer only with the matching completed ticket and reviewer ID",
     expect(w.resetPaneToShell).not.toHaveBeenCalled();
     db.exec("update heads set state='done'");
     db.exec("insert into heads values(17,'head','1234567890abcdef.17','done')");
-    expect(finishedReview(id,"review-pr-group-1234567890abcdef")).toBe(false);
-    expect(finishedReview("other",label)).toBe(false);
-    expect(finishedReview(id,label.replace("abcdef","bbbbbb"))).toBe(false);
-    expect(finishedReview(id,label)).toBe(true);
+    expect(completedLegacyReview(id,"review-pr-group-1234567890abcdef")).toBe(false);
+    expect(completedLegacyReview("other",label)).toBe(false);
+    expect(completedLegacyReview(id,label.replace("abcdef","bbbbbb"))).toBe(false);
+    expect(completedLegacyReview(id,label)).toBe(true);
     expect(await h.drain()).toBe(0);
     expect(w.resetPaneToShell).toHaveBeenCalledOnce();
   } finally { db.close();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true}); }

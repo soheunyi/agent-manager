@@ -75,7 +75,7 @@ curl -sS -X POST "$AM/api/act/send" -H "$AM_AUTH" -H "Content-Type: application/
 - No answer means the result is unknown. The message can be saved already. Do not send it again. Tell the user.
 - `error` means delivery failed. Report the error to the user. Do not retry by another route.
 
-The earlier PR automation (`pr_review.py`, `review-pause.md`) is retired. The server assigns no reviewer and merges nothing. Do not use these files for a new PR. They stay only for recovery.
+The server assigns no reviewer and merges nothing.
 
 ## 5. Read your role guide
 
