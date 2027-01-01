@@ -830,7 +830,6 @@ function actionContext(): ActionContext {
     usage: snapshot.usage,
     launchArgsByPane: dispatchRuntime.liveLaunchArgs(),
     tierDefaultsConfigured: Object.values(roleDefaults.executor).some((byKind) => Object.keys(byKind).length > 0),
-    queuedReviewWork: ws => dispatchRuntime.queue.list(ws).map(({ request, enqueuedAt }) => ({ label: request.label, brief: request.brief, at: enqueuedAt })),
     dispatchQueue: ws => dispatchRuntime.queuedDispatches(ws),
     cancelQueuedDispatch: (ws, id) => dispatchRuntime.cancelQueuedDispatch(ws, id),
     isDispatchedWorker: (agentId) => dispatchRuntime.isDispatchedWorker(agentId),
