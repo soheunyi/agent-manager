@@ -22,9 +22,9 @@ import { reserveModeAwareService, reserveServiceProfile } from "../server/regist
 import { trialOperator } from "../server/trialOperator.ts";
 import { workersOn } from "../server/workersOn.ts";
 import { view } from "./helpers.ts";
+import { createReviewLedger } from "./reviewLedger.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const TOOLS_DIR = join(REPO_ROOT, "plugin", "skills", "agent-manager");
 
 // Protected server/mergeApproval.ts stays the single live source of watchMain and isAnswerLine
 // (inside GATE_PATHS, with zero PR-only imports). None of these PR runtime modules may load in research mode.
@@ -294,12 +294,7 @@ describe("Phase 3 research runtime PR decoupling", () => {
     const home = makeHome("p3d-dev-");
     mkdirSync(join(home, ".config"), { recursive: true, mode: 0o700 });
     mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
-    execFileSync("python3", [
-      "-I",
-      "-B",
-      "-c",
-      `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
-    ], { env: { HOME: home, PATH: process.env.PATH } });
+    createReviewLedger(home);
 
     reserveServiceProfile().close();
     const regPath = join(home, ".config/agent-manager/registry.db");

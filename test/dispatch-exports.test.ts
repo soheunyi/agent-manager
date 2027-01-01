@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import {
   DispatchCoordinator,
@@ -13,12 +10,6 @@ import {
   idleUnavailableReason,
   waitingMessagesReason,
 } from "../server/dispatch.ts";
-
-it("classifies server/dispatch/*.ts PR diffs as heavy reviews and keeps non-heavy lookalikes light", async () => {
-  await promisify(execFile)("python3", [resolve("test/pr_review_heavy_paths.py")], {
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
-  });
-});
 
 it("keeps server/dispatch.ts barrel re-exports wired to split modules including #125 exports", () => {
   expect(typeof decideDispatch).toBe("function");

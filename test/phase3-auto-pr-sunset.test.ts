@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -23,13 +23,12 @@ import { completedLegacyReview } from "../server/localTrialCore.ts";
 import { Registry } from "../server/registry.ts";
 import { inspectStoppedMode, reserveModeAwareService, reserveServiceProfile } from "../server/registryWriter.ts";
 import { inspectLegacyReturn, trialOperator } from "../server/trialOperator.ts";
-import { trialReview } from "../server/trialReview.ts";
 import { workersOn } from "../server/workersOn.ts";
 import { view } from "./helpers.ts";
 import { emptyBox, fixture } from "./idleWorkerFixture.ts";
+import { createReviewLedger, ledgerPath, serverWriter } from "./reviewLedger.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const TOOLS_DIR = join(REPO_ROOT, "plugin", "skills", "agent-manager");
 
 // Protected server/mergeApproval.ts stays untouched in GATE_PATHS (zero PR-only imports)
 // for watchMain and isAnswerLine. None of these PR runtime modules may load in any server run.
@@ -201,14 +200,10 @@ describe("Phase 3 Auto PR server sunset", () => {
 
     // Seed a real historical pr-review.db (including an active server review_writer row)
     // as an existing development laptop has.
-    const ledgerPath = join(home, ".config", "agent-manager", "reviews", "pr-review.db");
-    execFileSync("python3", [
-      "-I",
-      "-B",
-      "-c",
-      `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger() as db:\n  db.execute("CREATE TABLE IF NOT EXISTS review_writer(repo TEXT PRIMARY KEY, mode TEXT NOT NULL, instance TEXT NOT NULL, workstream TEXT NOT NULL, generation INTEGER NOT NULL)")\n  db.execute("INSERT OR REPLACE INTO review_writer VALUES(?,?,?,?,?)", (r.REPO, 'server', 'hist-instance', 'hist-ws', 1))\n  db.execute("INSERT INTO heads(pr,sha,base,author,state) VALUES(382,?,?,'human','pending')",('a'*40,'b'*40))\n  db.execute("INSERT INTO reviews(pr,sha,url,report,result,routed) VALUES(382,?,'https://example.invalid/382','No findings','clean',1)",('a'*40,))`,
-    ], { env: { HOME: home, PATH: process.env.PATH } });
-    const ledgerBefore = new DatabaseSync(ledgerPath, { readOnly: true });
+    createReviewLedger(home, serverWriter({ instance: "hist-instance", workstream: "hist-ws", generation: 1 }) + `
+      INSERT INTO heads(pr,sha,base,author,state) VALUES(382,'${"a".repeat(40)}','${"b".repeat(40)}','human','pending');
+      INSERT INTO reviews(pr,sha,url,report,result,routed) VALUES(382,'${"a".repeat(40)}','https://example.invalid/382','No findings','clean',1);`);
+    const ledgerBefore = new DatabaseSync(ledgerPath(home), { readOnly: true });
     const snapshotLedger = (db: DatabaseSync) => JSON.stringify([
       db.prepare("SELECT * FROM review_writer").all(),
       db.prepare("SELECT pr,sha,state FROM heads ORDER BY pr").all(),
@@ -338,7 +333,7 @@ describe("Phase 3 Auto PR server sunset", () => {
 
     // Neither gh nor python3 was ever invoked, and historical DB records were left completely untouched.
     expect(existsSync(tripwireLog)).toBe(false);
-    const ledgerAfter = new DatabaseSync(ledgerPath, { readOnly: true });
+    const ledgerAfter = new DatabaseSync(ledgerPath(home), { readOnly: true });
     try {
       expect(snapshotLedger(ledgerAfter)).toBe(initialLedgerState);
     } finally {
@@ -545,108 +540,53 @@ describe("Phase 3 Auto PR server sunset", () => {
     expect(w.promptAgent).toHaveBeenCalledOnce();
   });
 
-  it("pre-detects Return readiness against pr_trial.py for direct-return, fresh rollback-and-reactivate, and blocked stale-writer cases", () => {
-    // Case 1: Unchanged pre-transition active profile -> direct-return passes pr_trial.py verify.
+  it("says whether a return to the earlier release can start: directly, after a rollback, or not at all", () => {
+    const project = () => {
+      reserveServiceProfile().close();
+      const reg = new Registry(join(process.env.HOME!, ".config/agent-manager/registry.db"));
+      const { id } = reg.createWorkstream("Project Atlas", null);
+      reg.close();
+      return id;
+    };
+    const op = trialOperator(() => true);
+
+    // The ledger names the active profile, as the earlier release left it.
     {
       const home = makeHome("p3s-ret-direct-");
-      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
-      execFileSync("python3", [
-        "-I", "-B", "-c",
-        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
-      ], { env: { HOME: home, PATH: process.env.PATH } });
-      reserveServiceProfile().close();
-      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
-      const atlas = reg.createWorkstream("Project Atlas", null);
-      reg.close();
-
-      // Simulate pre-transition activation (authority.db + pr_trial.py in lockstep).
-      const op = trialOperator(() => true);
-      const staged = op.stage({ workstream: atlas.id }, 0);
-      const active = op.activate(staged, []);
-      // Install matching pre-transition review_writer/review_trial via pr_trial.py at staged?
-      // Simulate the exact 11515d86 handover sequence by rolling back and activating with trialReview.
-      op.rollback(op.drain(active));
-      const nextStaged = op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch);
-      const receipt = trialReview(nextStaged, "activate");
-      expect(receipt).toBeTruthy();
-      const legacyActive = op.activate(nextStaged, []);
-
-      expect(inspectLegacyReturn()).toEqual({
-        status: "direct-return",
-        instance: legacyActive.instance,
-        epoch: legacyActive.generation,
-        workstream: atlas.id,
-      });
-      expect(trialReview(legacyActive, "verify")).toMatchObject({ workstream: atlas.id });
+      const workstream = project();
+      const active = op.activate(op.stage({ workstream }, 0), []);
+      createReviewLedger(home, serverWriter(active));
+      expect(inspectLegacyReturn()).toEqual({ status: "direct-return", instance: active.instance, epoch: active.generation, workstream });
     }
 
-    // Case 2A: Fresh Project Atlas enabled on sunset release (no pr-review.db) -> rollback-and-reactivate works cleanly.
+    // A profile enabled on this release has no ledger, and an empty one names no writer. Both need a rollback first.
     {
       const home = makeHome("p3s-ret-fresh-");
-      reserveServiceProfile().close();
-      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
-      const atlas = reg.createWorkstream("Project Atlas", null);
-      reg.close();
+      project();
       expect(workersOn("Project Atlas")).toEqual({ workstream: "Project Atlas", changed: true });
-      const active = inspectStoppedMode().mode!;
-
-      expect(inspectLegacyReturn()).toEqual({
-        status: "rollback-and-reactivate",
-        reason: "no-ledger",
-        hasActiveMode: true,
-      });
-      expect(() => trialReview(active, "verify")).toThrow("Local review handover unconfirmed");
-
-      // Supported recovery path: drain + rollback on this release, initialize ledger offline, re-stage & activate with pr_trial.py.
-      const op = trialOperator(() => true);
-      expect(op.rollback(op.drain(active))).toBeNull();
-      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
-      execFileSync("python3", [
-        "-I", "-B", "-c",
-        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
-      ], { env: { HOME: home, PATH: process.env.PATH } });
-      const staged = op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch);
-      expect(trialReview(staged, "activate")).toBeTruthy();
-      const restored = op.activate(staged, []);
-      expect(inspectLegacyReturn()).toMatchObject({ status: "direct-return", instance: restored.instance });
-      expect(trialReview(restored, "verify")).toMatchObject({ workstream: atlas.id });
+      expect(inspectLegacyReturn()).toEqual({ status: "rollback-and-reactivate", reason: "no-ledger", hasActiveMode: true });
+      createReviewLedger(home);
+      expect(inspectLegacyReturn()).toEqual({ status: "rollback-and-reactivate", reason: "coordinator-mode", hasActiveMode: true });
+      expect(op.rollback(op.drain(inspectStoppedMode().mode!))).toBeNull();
+      expect(inspectLegacyReturn()).toMatchObject({ status: "rollback-and-reactivate", reason: "no-active-mode" });
     }
 
-    // Case 2B: Pre-transition active profile rolled back & re-activated on sunset release -> blocked-stale-review-writer.
+    // The profile was rolled back and enabled again on this release, so the ledger names an older one.
     {
       const home = makeHome("p3s-ret-stale-");
-      mkdirSync(join(home, ".config", "agent-manager"), { recursive: true, mode: 0o700 });
-      execFileSync("python3", [
-        "-I", "-B", "-c",
-        `import sys; sys.path.insert(0, ${JSON.stringify(TOOLS_DIR)}); import pr_review as r\nwith r.ledger(): pass`,
-      ], { env: { HOME: home, PATH: process.env.PATH } });
-      reserveServiceProfile().close();
-      const reg = new Registry(join(home, ".config/agent-manager/registry.db"));
-      const atlas = reg.createWorkstream("Project Atlas", null);
-      reg.close();
-
-      // Establish pre-transition server writer binding.
-      const op = trialOperator(() => true);
-      const staged1 = op.stage({ workstream: atlas.id }, 0);
-      expect(trialReview(staged1, "activate")).toBeTruthy();
-      const active1 = op.activate(staged1, []);
-
-      // On this release, operator rolls back and re-activates (new instance & epoch; pr-review.db untouched).
-      expect(op.rollback(op.drain(active1))).toBeNull();
-      const active2 = op.activate(op.stage({ workstream: atlas.id }, inspectStoppedMode().epoch), []);
-
-      const ledgerPath = join(home, ".config/agent-manager/reviews/pr-review.db");
-      const beforeLedger = readFileSync(ledgerPath);
-      const check = inspectLegacyReturn();
-      expect(check).toEqual({
+      const workstream = project();
+      const first = op.activate(op.stage({ workstream }, 0), []);
+      createReviewLedger(home, serverWriter(first));
+      expect(op.rollback(op.drain(first))).toBeNull();
+      const second = op.activate(op.stage({ workstream }, inspectStoppedMode().epoch), []);
+      const before = readFileSync(ledgerPath(home));
+      expect(inspectLegacyReturn()).toEqual({
         status: "blocked-stale-review-writer",
         reason: "instance-epoch-mismatch",
-        stored: { mode: "server", instance: active1.instance, epoch: active1.generation, workstream: atlas.id },
-        current: { instance: active2.instance, epoch: active2.generation, workstream: atlas.id },
+        stored: { mode: "server", instance: first.instance, epoch: first.generation, workstream },
+        current: { instance: second.instance, epoch: second.generation, workstream },
       });
-      // Restored 11515d86 would refuse startup verify; pre-flight check left ledger completely untouched.
-      expect(() => trialReview(active2, "verify")).toThrow("Local review handover unconfirmed");
-      expect(readFileSync(ledgerPath).equals(beforeLedger)).toBe(true);
+      expect(readFileSync(ledgerPath(home)).equals(before)).toBe(true);
     }
   });
 });

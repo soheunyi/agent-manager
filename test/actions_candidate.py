@@ -20,11 +20,6 @@ class Candidate(unittest.TestCase):
         with patch.object(ci.subprocess, "check_output", return_value=files):
             self.assertEqual(ci.inventory(), ({Path("test/feature/a.test.ts").absolute()},
                                               [Path("test/a.py"), Path("test/z.py")]))
-        files += b"test/pr_review_root_recovery.py\0"
-        with patch.object(ci.subprocess, "check_output", return_value=files), self.assertRaises(SystemExit):
-            ci.inventory()
-        with patch.object(ci.subprocess, "check_output", return_value=files+b"test/pr-review-root-recovery.test.ts\0"):
-            self.assertEqual(len(ci.inventory()[1]), 2)
 
     def test_vitest_requires_process_and_complete_report(self):
         file = Path("test/example.test.ts").absolute()

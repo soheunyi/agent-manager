@@ -22,7 +22,6 @@ import { healthReport } from "./health.ts";
 import { HerdrError } from "./herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "./registry.ts";
 import { livePaneOf, locationOf, STOPPED_KEY } from "./snapshot.ts";
-import { isReviewProject } from "./reviewProject.ts";
 
 export const MAX_MESSAGE = 20_000;
 
@@ -78,8 +77,6 @@ export interface ActionContext {
     nodeId: string;
     request: DispatchRequest;
   }) => Promise<DispatchActionOutput>;
-  /** Queued work for reconciliation before issuing an independent review's fix request. */
-  queuedReviewWork?: (workstream: string) => readonly { label: string; brief: string; at: number }[];
   /** Dispatches still waiting in the workstream's queue (for op:"health"). */
   dispatchQueue?: (workstream: string) => readonly { id: string; label: string; idea: string; enqueuedAt: number; reason: string | null }[];
   /** Removes a queued dispatch by ID; throws DispatchError when it is unknown or already started. */
@@ -450,16 +447,6 @@ export async function handoff(ctx: ActionContext, body: Partial<HandoffRequest>)
   return { change: ctx.registry.parentChanges(worker.id, 1)[0]!, message };
 }
 
-interface ReviewRequest {
-  idea?: string;
-  agent?: string;
-  text?: string;
-  reviewKey?: string;
-  reviewUrl?: string;
-  reconciledThrough?: number;
-  probe?: boolean;
-}
-
 /** Desktop receivers have a durable inbox. A native notice can start a turn in a loaded chat. */
 export type Reach =
   | { via: "herdr"; pane: string }
@@ -486,87 +473,6 @@ export function reachOf(a: AgentView): Reach {
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
   return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
-}
-
-type ReviewSender = (target: AgentView, text: string) => Promise<"delivered" | "held" | "unknown">;
-
-/** A review pass holds the local ledger lock. A lost response is probed against the
- * message log (including picked-up inbox entries) before another prompt can be sent. */
-export async function reviewDelivery(ctx: ActionContext, ws: WorkstreamView, actor: AgentView | ReviewSender,
-    req: ReviewRequest) {
-  const key = req.reviewKey ?? "";
-  const match = /^(notice|fix)-pr-([1-9]\d*)-([0-9a-f]{40})(?:-(\d+))?$/.exec(key);
-  if (!isReviewProject(ws.name) || !match || !req.idea)
-    throw new RegistryError(400, "review delivery needs a valid key and originating idea");
-  const prefix = `[${key}]\n`;
-  const prior = ctx.registry.getDatabase().prepare(
-    "select to_agent_id, outcome, from_agent_id, text from messages where via='am' and substr(text,1,?)=? and outcome in ('submitted','queued') order by id limit 1",
-  ).get(prefix.length, prefix);
-  if (prior && typeof actor === "function" && (prior.from_agent_id !== null || prior.text !== prefix + req.text))
-    return { status: "pending", reason: "reconcile earlier delivery before changing writers" };
-  if (prior) return prior.to_agent_id === req.agent ? { status: "delivered" } : { status: "held", reason: "prior recipient differs" };
-
-  const idx = contextPlaces(ctx);
-  const isRoot = req.idea === ws.id;
-  const wsMembers = idx.members(ws.id);
-  const members = isRoot
-    ? wsMembers.filter(a => {
-        const kind = idx.of(a).kind;
-        return kind === "main" || (kind === "worker" && a.ideaId === ws.id);
-      })
-    : wsMembers.filter(a => a.ideaId === req.idea);
-  const target = members.find(a => a.id === req.agent);
-  const linked = isRoot
-    ? wsMembers.filter(a => idx.of(a).kind === "main" && a.id === ws.mainId)
-    : members.filter(a => idx.of(a).kind === "idea");
-  const fix = match[1] === "fix";
-  if (!target || target.stopped || reachOf(target).via === "none")
-    return { status: "held", reason: "intended recipient has no live assignment on this idea" };
-  const place = idx.of(target).kind;
-  if (fix) {
-    if (!(isRoot ? place === "main" || place === "worker" : place === "idea" || place === "worker") || target.ideaLabel?.startsWith("review-pr-"))
-      return { status: "held", reason: "verify the implementation assignment" };
-    const tagged = (label: string | null, task: string | null) => label === key || Boolean(task?.startsWith(prefix));
-    // An older brief may reference the same public review without a machine key. Its intent
-    // needs confirmation, even if it was queued or assigned to a different idea.
-    const url = req.reviewUrl;
-    const checked = req.reconciledThrough ?? 0;
-    const mentions = (text: string | null, at: number) => Boolean(url && at > checked && text?.includes(url));
-    const queue = ctx.queuedReviewWork?.(ws.id) ?? [];
-    if (queue.some(w => tagged(w.label, w.brief) || mentions(w.brief, w.at)))
-      return { status: "pending", reason: "related work in dispatch queue; reconcile its assignment" };
-    const workers = ctx.registry.dispatchedWorkers(ws.id);
-    const owners = workers.filter(w => tagged(w.label, w.task));
-    if (workers.some(w => !tagged(w.label, w.task) && mentions(w.task, w.last_task_at)))
-      return { status: "pending", reason: "an existing worker brief references this review; reconcile its work" };
-    if (owners.length && typeof actor === "function")
-      return { status: "pending", reason: "reconcile existing assignment and complete report receipt" };
-    if (owners.length) return owners.length === 1 && owners[0]?.agent_id === target.id
-      ? { status: "delivered" } : { status: "pending", reason: "existing fix assignment differs" };
-    if (url) {
-      const related = ctx.registry.getDatabase().prepare(
-        "select id,to_agent_id from messages where via='am' and outcome in ('submitted','queued') and instr(text,?)>0 and sent_at>? and text not glob '[[]notice-pr-*'",
-      ).all(url, checked);
-      const allowed = isRoot ? ["main", "idea", "worker"] : ["idea", "worker"];
-      const recipients = new Set(wsMembers.filter(a => allowed.includes(idx.of(a).kind)).map(a => a.id));
-      const message = related.find(row => recipients.has(String(row.to_agent_id)));
-      if (message)
-        return { status: "pending", reason: `reconcile message #${message.id} with recipient ${message.to_agent_id}` };
-    }
-  } else if (linked.length !== 1 || linked[0]?.id !== target.id) {
-    return { status: "held", reason: isRoot ? "verify the workstream Main thread" : "verify the dedicated idea thread" };
-  }
-  if (req.probe) return { status: "unknown", reason: "no receipt yet; reconcile with the recipient before retrying" };
-  const pane = livePaneOf(target);
-  if (pane) {
-    if (target.status === "blocked") return { status: "held", reason: "recipient awaits user input" };
-    const session = target.sessionUnknown ? null : target.session?.id ?? target.herdr?.agentSession;
-    if (!session || await ctx.liveAgentSession?.(pane).catch(() => null) !== session)
-      return { status: "held", reason: "worker session changed or cannot be verified" };
-  }
-  if (typeof actor === "function") return { status: await actor(target, prefix + req.text) };
-  const message = await sendMessage(ctx, { from: actor.id, to: target.id, text: prefix + (req.text ?? "") });
-  return message.outcome === "error" ? { status: "unknown", reason: message.error } : { status: "delivered" };
 }
 
 export function whoAmI(ctx: ActionContext, ref: unknown): unknown {

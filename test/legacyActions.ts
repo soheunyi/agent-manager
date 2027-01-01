@@ -1,6 +1,6 @@
 // Historical local API fixture. Exercises real worker, registry and review behavior
 // under pre-upgrade inputs. Never imported by the service.
-import { type ActionContext, resolveAgentRef, MAX_MESSAGE, reviewDelivery, reachOf, managerMessage } from "../server/actions.ts";
+import { type ActionContext, resolveAgentRef, MAX_MESSAGE, reachOf, managerMessage } from "../server/actions.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -59,7 +59,7 @@ function retireStoppedTwins(ctx: ActionContext, wsId: string, idea: string, labe
 
 export interface IdeaRequest {
   actor: string;
-  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch" | "review-delivery" | "dispatch-cancel";
+  op: "list" | "propose" | "finding" | "status" | "assign" | "unassign" | "explain" | "health" | "dispatch" | "dispatch-cancel";
   /** dispatch-cancel: the queued dispatch ID from op:"health" `dispatchQueue` (for example "dq-5"). */
   id?: string;
   /** propose: parent node; finding, status, assign, dispatch: the node. An idea ID; omitted = the workstream root. */
@@ -239,7 +239,6 @@ export function ideaAction(ctx: ActionContext, body: Partial<IdeaRequest>): unkn
   if (ctx.registry.nodeWorkstream(node) !== ws.id) throw new RegistryError(403, "that idea belongs to another workstream");
   const now = ctx.now();
   switch (body.op) {
-    case "review-delivery": return reviewDelivery(ctx, ws, actor, body);
     case "dispatch-cancel": {
       const id = typeof body.id === "string" ? body.id.trim() : "";
       if (!id) throw new RegistryError(400, "id is required: the queued dispatch ID from op:\"health\" dispatchQueue");

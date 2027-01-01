@@ -11,6 +11,7 @@ import { Registry } from "../server/registry.ts";
 import { reserveServiceProfile } from "../server/registryWriter.ts";
 import { trialOperator } from "../server/trialOperator.ts";
 import { view } from "./helpers.ts";
+import { createReviewLedger } from "./reviewLedger.ts";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); vi.unstubAllEnvs(); });
@@ -52,9 +53,7 @@ async function setup() {
   mkdirSync(bin);
   symlinkSync(execFileSync("python3", ["-c", "import sys;print(sys.executable)"], { encoding: "utf8" }).trim(), join(bin, "python3"));
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
-  execFileSync("python3", ["-I", "-B", "-c",
-    "import sys;sys.path.insert(0,'plugin/skills/agent-manager');import pr_review as r\nwith r.ledger() as db: pass"],
-    { env: { HOME: home, PATH: process.env.PATH } });
+  createReviewLedger(home);
 
   reserveServiceProfile().close();
   const config = join(home, ".config/agent-manager");

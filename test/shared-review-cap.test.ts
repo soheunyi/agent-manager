@@ -1,6 +1,3 @@
-import { execFile } from "node:child_process";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { DispatchCoordinator, type DispatchSlot } from "../server/dispatch.ts";
 
@@ -43,8 +40,4 @@ it("leaves a review pending behind older implementation work when its pane alloc
   expect(splitWorkerPane).toHaveBeenCalledTimes(1);
   expect(d.queue.size("W")).toBe(1);
   expect(d.queue.peek("W")?.request).toEqual(older);
-});
-
-it("keeps capacity deferrals retryable and rejects unexpected review decisions", async () => {
-  await promisify(execFile)("python3", [resolve("test/pr_review_capacity.py")], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
 });

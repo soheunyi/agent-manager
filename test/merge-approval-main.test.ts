@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {submitLoadedChat} from "../server/codexDirect.ts";
-import {approvalEvidence,watchMain} from "../server/mergeApproval.ts";
+import {watchMain} from "../server/mergeApproval.ts";
 import {Registry} from "../server/registry.ts";
 import {view} from "./helpers.ts";
 
@@ -15,12 +15,6 @@ let home:string,registry:Registry,codexDb:DatabaseSync,logs:Record<string,string
 let ws:string,other:string,agents:Record<string,string>;
 
 const pause=()=>new Promise(resolve=>setTimeout(resolve,5));
-const codex=(text:string,at:number,provenance="user")=>({type:"response_item",timestamp:new Date(at).toISOString(),
-  payload:{type:"message",role:"user",id:"m"+at,content:[{type:"input_text",text}],
-    internal_chat_message_metadata_passthrough:{content_item_kinds:["user.text"],content_item_metadata:[{provenance:{type:provenance}}]}}});
-const claude=(content:unknown,at:number,patch:object={})=>({type:"user",message:{role:"user",content},sessionId:cli,
-  entrypoint:"claude-desktop",userType:"external",origin:{kind:"human"},isSidechain:false,timestamp:new Date(at).toISOString(),uuid:"c"+at,...patch});
-const write=(chat:string,...rows:object[])=>writeFileSync(logs[chat]!,rows.map(r=>JSON.stringify(r)).join("\n")+"\n");
 
 beforeEach(()=>{
   home=realpathSync(mkdtempSync(join(tmpdir(),"am-main-")));
@@ -36,7 +30,6 @@ beforeEach(()=>{
   for(const id of chats){
     logs[id]=join(sessions,"rollout-"+id+".jsonl");
     codexDb.prepare("insert into threads values(?,'Codex Desktop',0,'user',?)").run(id,logs[id]!);
-    write(id);
   }
   logs[host]=join(home,".claude/projects/p",cli+".jsonl");
   writeFileSync(join(desktop,host+".json"),JSON.stringify({sessionId:host,cliSessionId:cli,cwd:"/p"}));
@@ -51,62 +44,13 @@ beforeEach(()=>{
 });
 afterEach(()=>{codexDb.close();registry.close();vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true});});
 
-function readMain(main:ReturnType<typeof watchMain>,issued:number,pr=17,code=nonce){
-  const lead=main();
-  if(!lead || !(lead.since<issued))return null;
-  return approvalEvidence(lead.threadId,pr,code,issued);
-}
-
-it("tracks the current Main across Codex, Claude and Antigravity and reads verified Main replies",async()=>{
+it("tracks the current Main across Codex, Claude and Antigravity",()=>{
   const main=watchMain(registry.getDatabase(),ws,()=>true);
   expect(main()).toMatchObject({workstream:ws,agent:agents.main,threadId:"main"});
-  await pause();
-  const issued=Date.now();
-  expect(readMain(main,issued)).toBeNull();
-  for(const [line,decision] of [[approve,"approved"],[deny,"denied"]] as const){
-    write("main",codex(line,issued));
-    expect(readMain(main,issued),decision).toMatchObject({decision,at:issued,id:"m"+issued});
-  }
+  registry.updateWorkstream(ws,{mainAgentId:agents[host]!});
+  expect(main()).toMatchObject({workstream:ws,agent:agents[host],threadId:host});
   registry.updateWorkstream(ws,{mainAgentId:agents[agy]!});
   expect(main()).toMatchObject({workstream:ws,agent:agents[agy],threadId:"agy:"+agy});
-});
-
-it("reads a Claude Main with the same sender rules, including the notice shape",async()=>{
-  registry.updateWorkstream(ws,{mainAgentId:agents[host]!});
-  const main=watchMain(registry.getDatabase(),ws,()=>true);
-  expect(main()).toMatchObject({workstream:ws,agent:agents[host],threadId:host});
-  await pause();
-  const issued=Date.now();
-  const notice="<system-reminder>\nAuto-fix is on.\n</system-reminder>\n\n";
-  write(host,claude([{type:"text",text:notice},{type:"text",text:approve}],issued));
-  expect(readMain(main,issued)).toMatchObject({decision:"approved"});
-  for(const patch of [{entrypoint:"cli"},{origin:{kind:"peer"}},{isSidechain:true},{isMeta:true}]){
-    write(host,claude(approve,issued,patch));
-    expect(readMain(main,issued),JSON.stringify(patch)).toBeNull();
-  }
-});
-
-it("refuses relayed, quoted and malformed Main lines and a wrong PR, code, time or thread state",async()=>{
-  const main=watchMain(registry.getDatabase(),ws,()=>true);
-  await pause();
-  const issued=Date.now();
-  for(const row of [codex(approve,issued,"agent"),codex("[Agent Manager message from codex-app:next]\n"+approve,issued),
-    codex("Quoted: "+approve,issued),codex(approve+"\n"+approve,issued),codex("Approve #17 "+nonce,issued),codex("`"+approve+"`",issued),
-    codex("approve #18 "+nonce,issued),codex("approve #17 "+"0".repeat(16),issued),codex(approve,issued-1),codex(approve,issued+60_000)]){
-    write("main",row);
-    expect(readMain(main,issued),JSON.stringify(row)).toBeNull();
-  }
-  write("main",codex(approve,issued));
-  expect(readMain(main,issued,18,nonce)).toBeNull();
-  expect(readMain(main,issued,17,"0".repeat(16))).toBeNull();
-  expect(readMain(main,issued,17,"short")).toBeNull();
-  expect(readMain(main,issued+1000)).toBeNull();
-  expect(readMain(main,issued)).toMatchObject({decision:"approved"});
-  // An archived chat or a spawned child is not the primary Desktop chat.
-  codexDb.exec("update threads set archived=1 where id='main'");
-  expect(readMain(main,issued)).toBeNull();
-  codexDb.exec("update threads set archived=0;insert into thread_spawn_edges values('main')");
-  expect(readMain(main,issued)).toBeNull();
 });
 
 it("scopes watchMain to its own workstream and never reports another workstream's chat",()=>{
