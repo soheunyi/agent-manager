@@ -1,6 +1,6 @@
 # Agent Manager: Design Plan
 
-Status (2026-12-03): milestones 1 to 6 done. The current model is the idea map (4.5) with places instead of roles (4.6). Sections 4.1 to 4.12 describe what is built now. Section 10 keeps the history of earlier designs.
+> **This is a historical record.** It describes the early design, up to about 3 December 2026, when an orchestrator agent in a herdr pane routed the work. The app has changed since then: the server starts workers, herdr is optional, and the page has other names and screens. For the current app, read [README.md](README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## 1. Goal
 
