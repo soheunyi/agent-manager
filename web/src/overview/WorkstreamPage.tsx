@@ -6,8 +6,6 @@ import type { AgentView, IdeaView, Snapshot, WorkstreamView } from "../../../sha
 import { approveIdeaLink, continueHeldPeerRow, connectHubChat, createIdea, deleteWorkstream, disconnectHubChat, getMainHandoff, openAgent, patchIdea, patchWorkstream, removeWorkstreamThread, resolveIdea, revokeIdeaLink } from "../api.ts";
 import { EdgeActivity } from "../EdgeActivity.tsx";
 import { Icon } from "../icons.tsx";
-import { ExperimentLogs } from "../ExperimentLogs.tsx";
-import { mayHaveLogs, useLogSources, type LogSources } from "../useLogSources.ts";
 import { chatOf, confirmReject, IdeaInspector, IdeaMap, type IdeaMapProps, type OverviewCard } from "../IdeaMap.tsx";
 import { linkPlaces } from "../research/linkPlaces.ts";
 import { mentionOf, stateOf, withMention, type Mention } from "../research/mention.ts";
@@ -18,7 +16,6 @@ import { MapSwitch, ResearchMap } from "../research/ResearchMap.tsx";
 import { useResearch, type Ref } from "../research/store.ts";
 import { eligibleThreadCandidates } from "../threadCandidates.ts";
 import { Timeline } from "../Timeline.tsx";
-import { TodoMemo } from "../TodoMemo.tsx";
 import type { LogKind } from "./activityLog.ts";
 import { Activity, ActivityFilter, activityPlace, ROWS_SHOWN } from "./Activity.tsx";
 import { ChatPane } from "./ChatPane.tsx";
@@ -69,7 +66,7 @@ export interface PageProps {
   flash: Flash;
 }
 
-type Tab = "chat" | "findings" | "logs" | "details";
+type Tab = "chat" | "findings" | "details";
 interface Place {
   id: string;
   tab?: Tab;
@@ -79,7 +76,7 @@ interface Place {
 /** The tab last chosen in each Idea, so that a look elsewhere comes back to it. */
 const lastTab = new Map<string, Tab>();
 const tabPlace = (ideaId: string, tab: Tab): string => `idea:${ideaId}:${tab}`;
-type SheetName = "todos" | "logs" | "newLog" | "timeline" | "details" | "project";
+type SheetName = "timeline" | "details" | "project";
 
 interface ChatUndo {
   ideaId: string;
@@ -141,7 +138,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
 
   const ideas = useMemo(() => world.ideas.filter((i) => i.workstreamId === ws.id), [world.ideas, ws.id]);
   const idea = ideas.find((i) => i.id === place?.id) ?? null;
-  const logs = useLogSources(ws.id, idea?.id ?? null);
   const main = chatOf(null, ws, agents);
   const chat = idea ? chatOf(idea.id, ws, agents) : main;
   const members = useMemo(() => places.members(ws.id), [places, ws.id]);
@@ -260,11 +256,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
     [
       { label: "Rename", onSelect: rename },
       { label: main ? "Change the Main chat" : "Choose the Main chat", onSelect: () => setSheet("details") },
-      // Without any log the pages do not mention logs, so the first one is added here.
-      ...(mayHaveLogs(logs.sources) ? [] : [{ label: "Add experiment log…", onSelect: () => {
-        frame.closeDrawer();
-        setSheet("newLog");
-      } }]),
     ],
     [{ label: "Delete project…", danger: true, onSelect: remove }],
   ];
@@ -504,7 +495,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       [{ label: "Another chat…", onSelect: () => setSheet("details") }, { label: "Copy Main handoff", onSelect: () => void copyHandoff() }],
     ]} />
   );
-  const openTodos = snapshot.todoCounts?.[ws.id]?.open ?? 0;
   const menu = (
     <MenuButton icon="more" label="More" groups={[
       [
@@ -513,8 +503,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
         ...(frame.narrow || idea ? [{ label: "Activity", onSelect: showActivity }] : []),
       ],
       [
-        { label: "To-dos", note: openTodos ? `${openTodos} open` : undefined, onSelect: () => setSheet("todos") },
-        ...(mayHaveLogs(logs.sources) ? [{ label: "Experiment logs", onSelect: () => setSheet("logs") }] : []),
         { label: "Timeline", onSelect: () => setSheet("timeline") },
         { label: "Messages between agents", onSelect: () => setExchange({ edge: null }) },
         { label: "Copy Main handoff", onSelect: () => void copyHandoff() },
@@ -571,7 +559,7 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
       ) : idea && proposed ? (
         <Proposal key={idea.id} idea={idea} by={idea.proposedBy ? nameOf(idea.proposedBy) : null} now={now} onEdit={() => go(idea.id, "details")} />
       ) : idea ? (
-        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place} logs={logs.sources}
+        <IdeaPlace key={idea.id} idea={idea} ws={ws} ideas={ideas} world={world} onMoved={(id) => go(id)} undo={undo?.ideaId === idea.id ? undo : null} onUndo={setUndo} chat={chat} state={chat ? chatState(chat, world) : null} mark={chat ? <GlyphMark glyph={agentGlyph(chat, world)} /> : null} openLink={openLink} request={place}
           nameOf={nameOf} now={now} flash={flash} conversation={conversation} details={<IdeaInspector {...mapProps} nodeId={idea.id} links={{ onNode: (id) => go(id), onEdge: (edge) => setExchange({ edge }) }} />} />
       ) : conversation ?? (
         <div className="ov-chat-wrap">
@@ -620,16 +608,6 @@ export function WorkstreamPage({ ws, snapshot, startAt, drafts, onDraft, mention
           }} />
         </Sheet>
       )}
-      {sheet === "todos" && (
-        <Sheet title={idea ? `To-dos of ${idea.name}` : `To-dos of ${ws.name}`} onClose={() => setSheet(null)}>
-          <TodoMemo ws={ws} ideas={ideas} focusOwnerId={idea?.id ?? null} externalRevision={snapshot.todoCounts?.[ws.id]?.revision ?? null} flash={flash} />
-        </Sheet>
-      )}
-      {(sheet === "logs" || sheet === "newLog") && (
-        <Sheet title="Experiment logs" onClose={() => setSheet(null)}>
-          <ExperimentLogs ws={ws} ideas={ideas} flash={flash} startAdding={sheet === "newLog"} />
-        </Sheet>
-      )}
       {sheet === "timeline" && (
         <Sheet title="Timeline, last 24 hours" onClose={() => setSheet(null)}>
           <Timeline agents={members} hours={24} workstreams={world.workstreams} ideas={ideas} />
@@ -670,8 +648,8 @@ function Running({ rows, onIdea, onAll }: { rows: ActiveRow[]; onIdea: ((ideaId:
   );
 }
 
-/** Inside an Idea: its conversation, with its findings, logs and settings beside it. */
-function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state, mark, openLink, request, logs, nameOf, now, flash, conversation, details }: {
+/** Inside an Idea: its conversation, with its findings and settings beside it. */
+function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state, mark, openLink, request, nameOf, now, flash, conversation, details }: {
   idea: IdeaView;
   ws: WorkstreamView;
   ideas: IdeaView[];
@@ -686,17 +664,14 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   openLink: ReactNode;
   /** How the user came here. A way in can ask for a tab, and asking again opens it again. */
   request: Place | null;
-  /** The logs registered in the project. */
-  logs: LogSources;
   nameOf: (id: string) => string;
   now: number;
   flash: Flash;
   conversation: ReactNode;
   details: ReactNode;
 }) {
-  const hasLogs = mayHaveLogs(logs, idea.id);
-  const landing = (): { tab: Tab; from: Place | null } => ({ tab: request?.tab === "logs" && !hasLogs ? "chat" : request?.tab ?? "chat", from: request });
-  /** Decided once on the way in. After that only the user changes it: logs that come or go later do not. */
+  const landing = (): { tab: Tab; from: Place | null } => ({ tab: request?.tab ?? "chat", from: request });
+  /** Decided once on the way in. After that only the user changes it. */
   const [shown, setShown] = useState(landing);
   const visit = shown.from === request ? shown : landing();
   if (visit !== shown) setShown(visit);
@@ -764,7 +739,6 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "chat", label: "Conversation" },
     { id: "findings", label: "Findings", count: found.rows?.length },
-    ...(hasLogs || tab === "logs" ? [{ id: "logs" as const, label: "Logs" }] : []),
     { id: "details", label: "Details" },
   ];
   return (
@@ -830,7 +804,6 @@ function IdeaPlace({ idea, ws, ideas, world, onMoved, undo, onUndo, chat, state,
         <ScrollPane key={tab} place={tabPlace(idea.id, tab)} role="tabpanel" aria-label={tabs.find((t) => t.id === tab)!.label}>
           <div className="ov-chat-col">
             {tab === "findings" && <Findings {...found} nameOf={nameOf} now={now} />}
-            {tab === "logs" && <div className="ov-logs"><ExperimentLogs ws={ws} ideas={ideas} flash={flash} onlyIdeaId={idea.id} /></div>}
             {tab === "details" && <div className="ov-inspector is-details">{details}</div>}
           </div>
         </ScrollPane>

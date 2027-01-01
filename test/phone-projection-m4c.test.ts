@@ -221,9 +221,6 @@ function buildSensitiveSnapshot(): Snapshot {
         authError: null,
       },
     ],
-    todoCounts: {
-      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": { open: 3, total: 5, revision: "v1:abc" },
-    },
     remoteInventory: {
       generatedAt: now,
       configError: null,
@@ -665,8 +662,6 @@ describe("M4c auth separation, Host/proxy trust, and full fail-closed route matr
       { method: "GET", path: `/api/ideas/${uuid}` },
       { method: "POST", path: `/api/ideas/${uuid}/resolve` },
       { method: "POST", path: `/api/ideas/${uuid}/send` },
-      { method: "GET", path: `/api/workstreams/${uuid}/todos` },
-      { method: "POST", path: `/api/todos/${uuid}/move` },
       { method: "POST", path: `/api/agents/${uuid}/open` },
       { method: "POST", path: `/api/agents/${uuid}/prompt` },
       { method: "GET", path: `/api/agents/${uuid}/output` },
@@ -781,7 +776,6 @@ describe("M4c allowlist-only field projection & opt-in sensitive summaries", () 
     expect(projected.summary.blockedAgents).toBe(1);
     expect(projected.summary.workingAgents).toBe(2);
     expect(projected.summary.queuedMessages).toBe(2);
-    expect(projected.summary.openTodos).toBe(3);
     expect(projected.summary.remoteHostsOnline).toBe(1);
     expect(projected.summary.remoteHostsTotal).toBe(1);
 
@@ -974,7 +968,7 @@ describe("M4c live SSE projection, reconnect parity, and immediate revocation", 
     expect(firstPayload).not.toContain("/Users/alice");
     expect(firstPayload).not.toContain("SECRET_TASK_BODY_NEVER_LEAK");
     const parsedFirst = JSON.parse(firstPayload.replace(/^data:\s*/, "").trim()) as PhoneSnapshot;
-    expect(parsedFirst.summary.openTodos).toBe(3);
+    expect(parsedFirst.summary.workingAgents).toBe(2);
     expect(phoneServer.activeStreamCount()).toBe(1);
 
     // 2. Disconnect and reconnect: reconnect MUST enforce identical projection.
@@ -993,10 +987,10 @@ describe("M4c live SSE projection, reconnect parity, and immediate revocation", 
     liveSnap = {
       ...liveSnap,
       generatedAt: liveSnap.generatedAt + 5_000,
-      todoCounts: { "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": { open: 4, total: 6, revision: "v1:def" } },
+      workstreams: liveSnap.workstreams!.map((w) => ({ ...w, name: "Atlas Renamed Stream" })),
     };
     phoneServer.broadcast(liveSnap);
-    const updatedStream = await sse2.waitForChunk((s) => s.includes('"openTodos":4'));
+    const updatedStream = await sse2.waitForChunk((s) => s.includes("Atlas Renamed Stream"));
     expect(updatedStream).not.toContain("/Users/alice");
 
     // 4. Revoke credential via desktop DELETE /api/phone/credentials/:id -> immediately closes live SSE stream!

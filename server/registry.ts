@@ -11,18 +11,19 @@ import { IDEA_STATUSES, ROLES, type AgentPatch, type AgentView, type IdeaPending
 import { RegistryError } from "./registryError.ts";
 export { RegistryError } from "./registryError.ts";
 import {
-  ExperimentLogStore,
+  deleteIdeaTodos,
   deleteWorkstreamExperimentLogs,
+  deleteWorkstreamTodos,
   detachIdeaExperimentLogs,
   migrateExperimentLogTables,
-} from "./experimentLogs.ts";
+  migrateTodoTables,
+} from "./retiredTables.ts";
 import { IdeaLinkStore, deleteIdeaLinksForIdea, deleteWorkstreamIdeaLinks, migrateIdeaLinkTables } from "./ideaLinks.ts";
 import { PeerMailboxStore, deleteWorkstreamPeerMailbox, migratePeerMailboxTables } from "./peerMailbox.ts";
 import { NotificationStore, migrateNotificationTables } from "./notificationStore.ts";
 import { deleteIdeaHubChat, IdeaHubChatStore } from "./ideaHubChats.ts";
 import { AtlasStore, deleteIdeaAtlasLinks, deleteWorkstreamAtlas } from "./atlasStore.ts";
 import { IdeaCanvasStore, deleteWorkstreamCanvas, migrateIdeaCanvasTable } from "./ideaCanvasStore.ts";
-import { TodoStore, deleteIdeaTodos, deleteWorkstreamTodos, migrateTodoTables } from "./todoStore.ts";
 import {
   TranscriptStore,
   defaultTranscriptsDbPath,
@@ -206,13 +207,11 @@ export class Registry {
   private readonly db: DatabaseSync;
   readonly ideaLinks: IdeaLinkStore;
   readonly peerMailbox: PeerMailboxStore;
-  readonly todos: TodoStore;
   readonly ideaCanvas: IdeaCanvasStore;
   readonly atlas: AtlasStore;
   readonly hubChats: IdeaHubChatStore;
   readonly transcripts: TranscriptStore;
   readonly phoneCredentials: PhoneCredentialStore;
-  readonly experimentLogs: ExperimentLogStore;
   readonly notifications: NotificationStore;
   /** Agent id -> last recorded status. Loaded lazily from status_events. */
   private lastStatus: Map<string, string> | null = null;
@@ -359,7 +358,6 @@ export class Registry {
     migratePeerMailboxTables(this.db);
     this.peerMailbox = new PeerMailboxStore(this.db);
     migrateTodoTables(this.db);
-    this.todos = new TodoStore(this.db);
     migrateIdeaCanvasTable(this.db);
     this.ideaCanvas = new IdeaCanvasStore(this.db);
     this.atlas = new AtlasStore(this.db);
@@ -374,7 +372,6 @@ export class Registry {
     migratePhoneCredentialTables(this.db);
     this.phoneCredentials = new PhoneCredentialStore(this.db);
     migrateExperimentLogTables(this.db);
-    this.experimentLogs = new ExperimentLogStore(this.db);
     migrateNotificationTables(this.db);
     this.notifications = new NotificationStore(this.db);
     if (file !== ":memory:") {

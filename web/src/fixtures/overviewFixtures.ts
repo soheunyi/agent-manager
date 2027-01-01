@@ -153,7 +153,6 @@ export function buildOverviewDataset(now = Date.now()): FixtureDataset {
       "ag-w-tides": [{ status: "working", at: now - 12 * MIN }],
       "ag-w-surge": [{ status: "working", at: now - 55 * MIN }],
     } },
-    todos: [],
     transcripts,
     readCursors: {},
     peerExchanges: [],

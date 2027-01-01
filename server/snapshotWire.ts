@@ -58,7 +58,6 @@ export function snapshotBroadcastSignature(snapshot: Snapshot, remoteInventorySi
     rootFindings: snapshot.rootFindings,
     usage: snapshot.usage ?? null,
     remoteInventory: remoteInventorySig,
-    todoCounts: snapshot.todoCounts,
     triage: snapshot.triage ? wireTriageContent(slimTriageForWire(snapshot.triage)) : null,
     hubMailWorkstreams: snapshot.hubMailWorkstreams,
     hubCatalogRevision: snapshot.hubCatalogRevision,

@@ -22,7 +22,6 @@ import type {
   Snapshot,
   PeerEdgeCountSummary,
   PeerHeldSummaryView,
-  TodoSummaryView,
   AttentionTriageSnapshot,
 } from "../shared/types.ts";
 import type { TimelineResponse } from "../shared/timeline.ts";
@@ -100,14 +99,10 @@ import { handleIdeaLinkRoute, type IdeaLinkRouteContext } from "./ideaLinkRoutes
 import { formatInboxPickup } from "./peerMailbox.ts";
 import { handlePeerMailboxRoute, type PeerMailboxRouteContext } from "./peerMailboxRoutes.ts";
 import { handleIdeaCanvasRoute } from "./ideaCanvasStore.ts";
-import { handleTodoRoute, type TodoRouteContext } from "./todoRoutes.ts";
 import { TokenUsage } from "./tokenUsage.ts";
 import { WorkerMetrics, workerMetricsRoute } from "./workerMetrics.ts";
 import { TranscriptIndexer } from "./transcriptIndexer.ts";
 import { handleTranscriptRoute, type TranscriptRouteContext } from "./transcriptRoutes.ts";
-import { ExperimentLogReader } from "./experimentLogReader.ts";
-import { handleExperimentLogRoute, type ExperimentLogRouteContext } from "./experimentLogRoutes.ts";
-import { isRemoteExperimentLogsEnabled, loadExperimentRootsConfig } from "./experimentRootsConfig.ts";
 import { handleRouterRoute, type RouterRouteContext } from "./routerRoutes.ts";
 import { resolveLiveHerdrPaneSession } from "./routerActions.ts";
 import { remoteInventorySignature } from "../shared/remoteHosts.ts";
@@ -255,18 +250,6 @@ const phoneServer = createPhoneProjectionServer({
   getSnapshot: () => snapshot,
 });
 
-/** M4b bounded experiment log reader: local-first, remote gated disabled by default (AM_REMOTE_LOGS_ENABLED=1). */
-const experimentRootsConfig = loadExperimentRootsConfig();
-if (experimentRootsConfig.error) {
-  console.error("experiment roots config:", experimentRootsConfig.error);
-}
-const experimentLogReader = new ExperimentLogReader({
-  getRootsConfig: () => experimentRootsConfig.config,
-  getRemoteHostsConfig: () => remoteConfig.config,
-  remoteEnabled: isRemoteExperimentLogsEnabled(),
-  remoteTransport: null,
-});
-
 /** Isolated M3 push notification dispatcher (disabled by default; runs off the 5 s refresh/inbox loop). */
 const hub = hubRuntime(process.env);
 const notificationDispatcher = new NotificationDispatcher({
@@ -374,7 +357,6 @@ async function runRefresh(): Promise<void> {
   let ideas: IdeaView[] = [];
   let ideaLinks: IdeaLinkView[] = [];
   let rootFindings: Snapshot["rootFindings"] = {};
-  let todoCounts: Record<string, TodoSummaryView> = {};
   let triage: AttentionTriageSnapshot | undefined;
   let peerEdgeCounts: Record<string, PeerEdgeCountSummary> = {};
   let peerHeldExchanges: PeerHeldSummaryView[] = [];
@@ -462,7 +444,6 @@ async function runRefresh(): Promise<void> {
     registry.rememberThreadTitles(agents);
     followedUnavailable = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
     registry.recordStatuses(agents, now);
-    todoCounts = registry.todos.workstreamSummaries();
     for (const a of agents) {
       if (a.source === "herdr" && a.herdr?.focused) {
         herdrFocusedAtByAgentKey.set(a.key, now);
@@ -517,7 +498,6 @@ async function runRefresh(): Promise<void> {
     rootFindings,
     usage,
     ...(remoteInventory ? { remoteInventory } : {}),
-    todoCounts,
     ...(triage ? { triage } : {}),
     ...(hubMailWorkstreams && { hubMailWorkstreams, hubCatalogRevision: catalogRevision }),
     herdrStatus: herdrPresence,
@@ -750,10 +730,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse, ur
   if (await handleIdeaCanvasRoute({ store: registry.ideaCanvas, sendJson, readJson }, req, res, url, method)) return;
   if (await handleAtlasRoute(atlasRouteContext(), req, res, url, method)) return;
   if (await handleHubChatRoute({ store: registry.hubChats, reader: hubChatReader, refresh, sendJson, readJson }, req, res, url, method)) return;
-  if (await handleTodoRoute(todoRouteContext(), req, res, url, method)) return;
   if (await handleTranscriptRoute(transcriptRouteContext(), req, res, url, method)) return;
   if (await handlePhoneAdminRoute(phoneAdminRouteContext(), req, res, url, method)) return;
-  if (await handleExperimentLogRoute(experimentLogRouteContext(), req, res, url, method)) return;
   if (await handleRouterRoute(routerRouteContext(), req, res, url, method)) return;
   // One message, for the link in the "Inbox message #N is waiting" notice (read only).
   if (handleMessageRoute({ getMessage: (id) => registry.message(id), agents: () => snapshot.agents, sendJson }, req, res, url, method)) return;
@@ -863,15 +841,6 @@ function actionContext(): ActionContext {
   return context;
 }
 
-function todoRouteContext(): TodoRouteContext {
-  return {
-    store: registry.todos,
-    refresh,
-    sendJson,
-    readJson,
-  };
-}
-
 function phoneAdminRouteContext(): PhoneAdminRouteContext {
   return {
     credentials: registry.phoneCredentials,
@@ -881,22 +850,6 @@ function phoneAdminRouteContext(): PhoneAdminRouteContext {
     getBoundPort: () => phoneServer?.port ?? null,
     activeStreamCount: () => phoneServer?.activeStreamCount() ?? 0,
     onRevoke: (credentialId) => phoneServer?.disconnectCredential(credentialId) ?? 0,
-    sendJson,
-    readJson,
-  };
-}
-
-function experimentLogRouteContext(): ExperimentLogRouteContext {
-  return {
-    registry,
-    reader: experimentLogReader,
-    getRootsConfig: () => experimentRootsConfig.config,
-    getRemoteHostsConfig: () => remoteConfig.config,
-    getActorsContext: () => ({
-      agents: snapshot.agents,
-      workstreams: snapshot.workstreams ?? [],
-      ideas: snapshot.ideas,
-    }),
     sendJson,
     readJson,
   };
@@ -1207,7 +1160,6 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
   if (!ws) throw new RegistryError(404, "unknown workstream");
   const main = ws.mainId ? (snapshot.agents.find((a) => a.id === ws.mainId) ?? null) : null;
   const wsIdeas = (snapshot.ideas ?? []).filter((i) => i.workstreamId === ws.id);
-  const todos = registry.todos.listWorkstreamTodos(ws.id).todos;
   const workers = workstreamWorkersForHandoff(snapshot, ws.id, places());
 
   let recentTurns: { role: "user" | "assistant"; body: string; at: number }[] = [];
@@ -1232,7 +1184,6 @@ function mainHandoffForWorkstream(wsId: string): MainHandoffResult {
     main,
     rootFinding: snapshot.rootFindings?.[ws.id] ?? null,
     ideas: wsIdeas,
-    todos,
     workers,
     recentTurns,
     transcriptNote,

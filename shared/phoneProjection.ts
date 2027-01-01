@@ -71,8 +71,6 @@ export interface PhoneWorkstreamCounts {
   activeIdeas: number;
   doneIdeas: number;
   pendingApprovals: number;
-  openTodos: number;
-  totalTodos: number;
 }
 
 export interface PhoneWorkstreamSummary {
@@ -137,7 +135,6 @@ export interface PhoneSnapshotSummary {
   idleAgents: number;
   stoppedAgents: number;
   queuedMessages: number;
-  openTodos: number;
   remoteHostsOnline: number;
   remoteHostsTotal: number;
   sourcesHealthy: number;
@@ -269,7 +266,6 @@ export function projectSnapshotForPhone(
   const workstreams = snapshot.workstreams ?? [];
   const ideas = snapshot.ideas ?? [];
   const agents = snapshot.agents ?? [];
-  const todoCounts = snapshot.todoCounts ?? {};
   const rootFindings = snapshot.rootFindings ?? {};
   const places = placeIndex(agents, workstreams, ideas);
 
@@ -279,7 +275,6 @@ export function projectSnapshotForPhone(
   let totalIdle = 0;
   let totalStopped = 0;
   let totalQueued = 0;
-  let totalOpenTodos = 0;
 
   const projectedWorkstreams: PhoneWorkstreamSummary[] = workstreams.map((ws) => {
     const wsIdeas = ideas.filter((idea) => idea.workstreamId === ws.id);
@@ -296,8 +291,6 @@ export function projectSnapshotForPhone(
       activeIdeas: 0,
       doneIdeas: 0,
       pendingApprovals: 0,
-      openTodos: todoCounts[ws.id]?.open ?? 0,
-      totalTodos: todoCounts[ws.id]?.total ?? 0,
     };
 
     const ideaWorkerCounts = new Map<string, PhoneWorkerCounts>();
@@ -333,7 +326,6 @@ export function projectSnapshotForPhone(
     totalIdle += counts.idle;
     totalStopped += counts.stopped;
     totalQueued += counts.queuedMessages;
-    totalOpenTodos += counts.openTodos;
 
     const projectedIdeas: PhoneIdeaSummary[] = wsIdeas.map((idea) => {
       const base: PhoneIdeaSummary = {
@@ -448,7 +440,6 @@ export function projectSnapshotForPhone(
       idleAgents: totalIdle,
       stoppedAgents: totalStopped,
       queuedMessages: totalQueued,
-      openTodos: totalOpenTodos,
       remoteHostsOnline,
       remoteHostsTotal: remoteHosts.hosts.length,
       sourcesHealthy: projectedHealth.filter((h) => h.ok).length,

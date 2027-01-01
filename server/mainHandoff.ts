@@ -2,14 +2,13 @@ import { livePaneOf } from "./snapshot.ts";
 import type { PlaceIndex } from "../shared/places.ts";
 import type { Snapshot } from "../shared/types.ts";
 // 1-click Main thread handoff generator (Phase 2):
-// Builds a concise markdown handoff brief from registry state (ideas, findings, todos, live workers)
+// Builds a concise markdown handoff brief from registry state (ideas, findings, live workers)
 // plus the last few retained turns from transcripts.db so rotating a desktop Main chat takes one click.
 
 import type {
   AgentView,
   FindingView,
   IdeaView,
-  TodoView,
   TranscriptMessageView,
   WorkstreamView,
 } from "../shared/types.ts";
@@ -27,7 +26,6 @@ export interface MainHandoffInput {
   main: Pick<AgentView, "title" | "source" | "task"> | null;
   rootFinding: FindingView | null;
   ideas: readonly IdeaView[];
-  todos: readonly TodoView[];
   workers: readonly MainHandoffWorker[];
   recentTurns: readonly Pick<TranscriptMessageView, "role" | "body" | "at">[];
   transcriptNote?: string | null;
@@ -79,16 +77,6 @@ export function buildMainHandoff(input: MainHandoffInput): MainHandoffResult {
       lines.push(`- **${clip(idea.name, 80)}** [${state}]${desc}${finding}`);
     }
     if (activeIdeas.length > 12) lines.push(`- (+${activeIdeas.length - 12} more ideas on the map)`);
-    sections.push(lines.join("\n"));
-  }
-
-  const openTodos = input.todos.filter((t) => !t.completed);
-  if (openTodos.length > 0) {
-    const lines = ["## Open To-dos"];
-    for (const todo of openTodos.slice(0, 15)) {
-      lines.push(`- [ ] ${clip(todo.body, 180)}`);
-    }
-    if (openTodos.length > 15) lines.push(`- (+${openTodos.length - 15} more open to-dos)`);
     sections.push(lines.join("\n"));
   }
 

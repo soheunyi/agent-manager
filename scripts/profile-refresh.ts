@@ -335,7 +335,7 @@ export async function profileRefreshLoop(opts: {
       const health = [...raw.health];
       const herdrOk = raw.health.some((h) => h.source === "herdr" && h.ok);
 
-      const { workstreams, ideas, ideaLinks, rootFindings, followedUnavailable, todoCounts, peerEdgeCounts, peerHeldExchanges } =
+      const { workstreams, ideas, ideaLinks, rootFindings, followedUnavailable, peerEdgeCounts, peerHeldExchanges } =
         await profiler.measure("build.registryReconcileAndQueries", () => {
           const rows = registry.reconcile(raw.agents, now, herdrOk, {
             verifyAgySession: (input) => agyCliReader.verify(input, now),
@@ -398,7 +398,6 @@ export async function profileRefreshLoop(opts: {
           registry.rememberThreadTitles(agents);
           const unavail = unavailableFollowed(registry.threadRows(), new Set(agents.map((a) => a.id)), health);
           registry.recordStatuses(agents, now);
-          const todos = registry.todos.workstreamSummaries();
           for (const a of agents) {
             if (a.source === "herdr" && a.herdr?.focused) herdrFocusedAtByAgentKey.set(a.key, now);
           }
@@ -410,7 +409,6 @@ export async function profileRefreshLoop(opts: {
             ideaLinks: linksList,
             rootFindings: roots,
             followedUnavailable: unavail,
-            todoCounts: todos,
             peerEdgeCounts: peCounts,
             peerHeldExchanges: peHeld,
           };
@@ -450,7 +448,6 @@ export async function profileRefreshLoop(opts: {
         ideaLinks,
         rootFindings,
         usage,
-        todoCounts,
         ...(triage ? { triage } : {}),
         peerEdgeCounts,
         ...(peerHeldExchanges.length > 0 ? { peerHeldExchanges } : {}),
