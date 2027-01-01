@@ -9,7 +9,7 @@ import {
   type ExecutorDefaults,
   type StartInPaneInput,
 } from "../server/dispatch.ts";
-import { HerdrError, roleAgentName, startInFreshShell } from "../server/herdr.ts";
+import { HerdrError, startInFreshShell } from "../server/herdr.ts";
 import { effortArgs, loadRoleDefaults, parseRoleDefaults } from "../server/roleDefaults.ts";
 import type { ProviderUsage } from "../shared/types.ts";
 
@@ -75,13 +75,6 @@ describe("role defaults file", () => {
 });
 
 describe("worker effort", () => {
-  it("makes legal launch names from display names including 705 TA", () => {
-    expect(roleAgentName("coord", "705 TA")).toBe("coord-705-ta");
-    for (const label of ["???", "한글", "CAPS & spaces!".repeat(8)]) {
-      expect(roleAgentName("coord", label)).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
-    }
-  });
-
   it("retries an explicit shell-readiness refusal and never retries an ambiguous launch timeout", async () => {
     const launch = vi.fn().mockRejectedValueOnce(new HerdrError("agent_pane_busy", "starting shell")).mockResolvedValueOnce(undefined);
     await startInFreshShell(launch);

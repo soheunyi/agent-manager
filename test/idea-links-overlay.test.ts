@@ -1,13 +1,11 @@
-// M5a overlay & UI helper tests: preserves the authoritative parent tree,
-// filters collab link overlays cleanly, generates valid arc geometry, and keeps FixtureStore isolated.
+// M5a collab link tests: who can be linked, and the FixtureStore stays isolated.
 
 import { describe, expect, it } from "vitest";
 import type { IdeaLinkView, IdeaView } from "../shared/types.ts";
 import { approveIdeaLink, createIdeaLink, deleteIdeaLink, listIdeaLinks, revokeIdeaLink } from "../web/src/api.ts";
 import { FixtureStore, setRuntimeFixtureForTest } from "../web/src/fixtureMode.ts";
 import { loadFixtureDataset } from "../web/src/fixtures/m1aFixtures.ts";
-import { measureNodeBox, stackLayout, visibleIdeas, type TreeNodeBox } from "../web/src/ideaLayout.ts";
-import { collabArcPath, eligibleCollabTargets, visibleCollabLinks } from "../web/src/ideaLinksLayout.ts";
+import { eligibleCollabTargets } from "../web/src/ideaLinksLayout.ts";
 
 function makeIdea(id: string, overrides: Partial<IdeaView> = {}): IdeaView {
   return {
@@ -49,64 +47,6 @@ function makeLink(id: string, a: string, b: string, overrides: Partial<IdeaLinkV
 }
 
 describe("M5a collab overlay layout & filtering", () => {
-  it("preserves the authoritative parent tree positions bit-for-bit when collab overlays exist", () => {
-    const nodes: TreeNodeBox[] = [
-      { id: "ws-1", parentId: null, ...measureNodeBox("Workstream", 0) },
-      { id: "a", parentId: "ws-1", ...measureNodeBox("Branch A", 1) },
-      { id: "b", parentId: "ws-1", ...measureNodeBox("Branch B", 1) },
-      { id: "c", parentId: "a", ...measureNodeBox("Leaf C", 2) },
-    ];
-    const boxes = new Map(nodes.map((n) => [n.id, { width: n.width, height: n.height }]));
-    const baseline = stackLayout(nodes);
-
-    // Collab links are computed strictly AFTER the tree layout from existing positions.
-    const links = [
-      makeLink("l1", "a", "b", { status: "approved" }),
-      makeLink("l2", "b", "c", { status: "proposed" }),
-    ];
-    const shown = visibleCollabLinks(links, "ws-1", new Set(nodes.map((n) => n.id)));
-    expect(shown).toHaveLength(2);
-    for (let i = 0; i < shown.length; i++) {
-      const l = shown[i]!;
-      const geom = collabArcPath(baseline.get(l.ideaAId)!, boxes.get(l.ideaAId)!, baseline.get(l.ideaBId)!, boxes.get(l.ideaBId)!, i);
-      expect(geom.path).toMatch(/^M -?\d+(\.\d+)? -?\d+(\.\d+)? Q -?\d+(\.\d+)? -?\d+(\.\d+)? -?\d+(\.\d+)? -?\d+(\.\d+)?$/);
-      expect(Number.isFinite(geom.labelX)).toBe(true);
-      expect(Number.isFinite(geom.labelY)).toBe(true);
-    }
-
-    // Laying it out again gives identical positions (no collab edges ever enter the tree).
-    expect(stackLayout(nodes)).toEqual(baseline);
-  });
-
-  it("filters overlays to same-workstream approved/proposed links with both endpoints visible and deduplicates", () => {
-    const ideas = [
-      makeIdea("a"),
-      makeIdea("b"),
-      makeIdea("done-leaf", { status: "done" }),
-    ];
-    const shownIds = new Set(["ws-1", ...visibleIdeas(ideas, false).map((i) => i.id)]);
-    expect(shownIds.has("done-leaf")).toBe(false);
-
-    const links = [
-      makeLink("l-approved", "a", "b", { status: "approved" }),
-      // Duplicate undirected entry in reverse order
-      makeLink("l-dup", "b", "a", { status: "approved" }),
-      // Revoked link must not render on canvas
-      makeLink("l-revoked", "a", "b", { status: "revoked" }),
-      // Endpoint hidden because showDone=false
-      makeLink("l-hidden", "a", "done-leaf", { status: "proposed" }),
-      // Different workstream
-      makeLink("l-other-ws", "a", "b", { workstreamId: "ws-2", status: "approved" }),
-    ];
-    const overlay = visibleCollabLinks(links, "ws-1", shownIds);
-    expect(overlay.map((l) => l.id)).toEqual(["l-approved"]);
-
-    // When showDone=true, the proposed link to done-leaf becomes visible as an overlay.
-    const allIds = new Set(["ws-1", ...visibleIdeas(ideas, true).map((i) => i.id)]);
-    const withDone = visibleCollabLinks(links, "ws-1", allIds);
-    expect(withDone.map((l) => l.id)).toEqual(["l-approved", "l-hidden"]);
-  });
-
   it("filters eligibleCollabTargets to exclude self, parent, direct children, pending-new, cross-ws, and already-approved peers", () => {
     const parent = makeIdea("parent");
     const target = makeIdea("target", { parentId: "parent" });

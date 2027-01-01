@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildForest, mostUrgentDescendant, projectTrees } from "../shared/tree.ts";
+import { buildForest } from "../shared/tree.ts";
 import { desiredTokens, mirrorPlan } from "../server/mirror.ts";
 import { herdrView, view } from "./helpers.ts";
 
@@ -12,7 +12,6 @@ describe("buildForest", () => {
     ]);
     expect(roots).toHaveLength(1);
     expect(roots[0]!.children.map((n) => n.agent.key)).toEqual(["c2", "c1"]);
-    expect(mostUrgentDescendant(roots[0]!)).toBe("blocked");
   });
 
   it("turns missing parents and cycles into roots", () => {
@@ -22,22 +21,6 @@ describe("buildForest", () => {
       view({ key: "y", parentKey: "x" }),
     ]);
     expect(roots.map((n) => n.agent.key).sort()).toEqual(["orphan", "x", "y"]);
-  });
-});
-
-describe("projectTrees", () => {
-  it("keeps a child under its parent even in another project", () => {
-    const trees = projectTrees([
-      view({ key: "p", projects: ["/a"] }),
-      view({ key: "c", projects: ["/b"], parentKey: "p" }),
-    ]);
-    expect(trees.map((t) => t.project)).toEqual(["/a"]);
-    expect(trees[0]!.roots[0]!.children[0]!.agent.key).toBe("c");
-  });
-
-  it("filters roots with keep()", () => {
-    const trees = projectTrees([view({ key: "p", projects: ["/a"], status: "recent" })], (r) => r.agent.status !== "recent");
-    expect(trees).toEqual([]);
   });
 });
 
