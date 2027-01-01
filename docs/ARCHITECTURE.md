@@ -1,6 +1,6 @@
 # Architecture of Project Atlas
 
-Project Atlas was called Agent Manager. The code, commands, paths and the older guides in this folder keep that name; they call a project a `workstream` and a persistent agent an `idea`. On `main` at `fa70a0a`, the page still labels persistent agents `Idea` on screen (`New Idea`, `Make idea`); builds with the UI wording update (#351) use `New agent` and `Make agent`. The agent skill is now [`project-atlas`](../plugin/skills/project-atlas/SKILL.md). Its role guides and tools stay in `plugin/skills/agent-manager/`.
+Project Atlas was called Agent Manager. The code, commands, paths and the older guides in this folder keep that name; they call a project a `workstream` and a persistent agent an `idea`. The agent skill is now [`project-atlas`](../plugin/skills/project-atlas/SKILL.md). Its role guides and tools stay in `plugin/skills/agent-manager/`.
 
 ![Map of Project Atlas. You talk with Main. If you ask, Main passes a task to a persistent agent's connected chat. That connected chat asks the server for a worker, the server starts it, and the result returns to that persistent agent's current connected chat. The persistent agent adds findings to the Agents map. Main and persistent agents can also suggest new persistent agents there, shown with a dashed outline until you accept or reject them. A home hub is optional and separate.](architecture-map.svg)
 
@@ -8,7 +8,7 @@ Solid arrows carry work and results. Dashed red arrows are suggestions of new pe
 
 The interactive version of this overview is [docs/architecture.html](architecture.html). On GitHub Pages it is at <https://soheunyi.github.io/project-atlas/architecture.html>. It opens with the map above and one task followed from start to finish. Below that it has a detailed system diagram with one button per data flow, the roles, a code map, the stores, the identity rules, the hub boundary and the known weak spots.
 
-Both files describe `main` at `fa70a0a` (2026-12-28), except for pull requests, where they describe the later process on GitHub. Update them in the same pull request as a change to the architecture. The README, this file and the page all show the same picture, `docs/architecture-map.svg`. `test/architecture-docs.test.ts` checks that the three stay in step and that the files they name exist.
+Both files describe `main` at `cd0c8bf` (2026-12-31). Update them in the same pull request as a change to the architecture. The README, this file and the page all show the same picture, `docs/architecture-map.svg`. `test/architecture-docs.test.ts` checks that the three stay in step and that the files they name exist.
 
 ## Summary
 
@@ -43,4 +43,4 @@ Both files describe `main` at `fa70a0a` (2026-12-28), except for pull requests, 
 | Token history | `server/tokenUsage.ts`, `server/usageFiles.ts`, `scripts/token-usage.ts` |
 | Page | `web/src/` (React 19, Vite) |
 
-For commands and rules, see [AGENT_README.md](../AGENT_README.md). For the design history and milestones, see [PLAN.md](../PLAN.md).
+For commands and rules, see [AGENT_README.md](../AGENT_README.md). [PLAN.md](../PLAN.md) keeps the early design and its history. It does not describe the current app.
