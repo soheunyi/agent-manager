@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { decideDispatch, type ExecutorDefaults } from "../server/dispatch.ts";
 import {
   evaluateUsage,
-  formatPaceNote,
   shouldDowngradeHeavy,
   windowPace,
 } from "../shared/usageScore.ts";
@@ -189,18 +188,5 @@ describe("shouldDowngradeHeavy and reviewProvider with time-aware formula", () =
     // Non-Gemini model on agy uses other:* pool (0.9 / (6/7) = 1.05x) instead of gemini:* (16.8x).
     const evOther = evaluateUsage(agy, NOW, "claude-opus-5-5-high");
     expect(evOther.longPace).toBeCloseTo(1.05, 2);
-  });
-});
-
-describe("formatPaceNote", () => {
-  it("formats clear hover notes for expiring surplus, behind budget, 5h throttled, and below floor", () => {
-    expect(formatPaceNote(usage("codex", [win("primary", 10, 1 * HR, 10080)]), NOW)).toContain("resets soon");
-    expect(formatPaceNote(usage("codex", [win("primary", 50, 6 * DAY, 10080)]), NOW)).toContain("conserve");
-    expect(
-      formatPaceNote(usage("claude", [win("seven_day", 70, 3.5 * DAY, 10080), win("five_hour", 20, 4 * HR, 300)]), NOW),
-    ).toContain("5h throttled");
-    expect(
-      formatPaceNote(usage("claude", [win("seven_day", 50, 3 * DAY, 10080), win("five_hour", 5, 4 * HR, 300)]), NOW),
-    ).toContain("Below safety floor");
   });
 });

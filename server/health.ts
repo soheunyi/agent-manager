@@ -5,7 +5,6 @@ import { AGY_AUTH_CHECK, isAgyAuthUnavailable } from "../shared/providerAuth.ts"
 import { codexPaneSession, codexThreadIdsByName, codexThreadNames, titleName } from "./codexThreads.ts";
 import { resumeArgs } from "./open.ts";
 import { herdrProduct, livePaneOf } from "./snapshot.ts";
-import { AUTH_PATTERN } from "./usage.ts";
 
 export { PR_REVIEW_WORKSTREAM } from "./reviewProject.ts";
 
@@ -771,40 +770,9 @@ export function authNoticeLine(ref: string, provider: string, reason: string): s
   return `- ${ref} cannot sign in to ${provider}: ${reason}. Only the user can sign in; the Agent Manager has alerted the user. Do not start new workers on ${provider}.`;
 }
 
-/**
- * A short reason when pane text says the agent must sign in again; otherwise null. Matches single lines
- * and skips prompt lines (those that start with "> " or "› "), which hold the briefs we sent.
- */
-export function authErrorIn(text: string): string | null {
-  for (const raw of text.split("\n").reverse()) {
-    const line = raw.trim();
-    if (!line || /^[>›]\s/.test(line) || line === ">" || line === "›") continue;
-    if (AUTH_PATTERN.test(line)) return line.slice(0, 120);
-  }
-  return null;
-}
-
 /** Agent kind (herdr kind) -> usage provider, or null for other kinds. */
 export function providerOfKind(kind: string): "claude" | "codex" | "agy" | null {
   return kind === "claude" || kind === "codex" || kind === "agy" ? kind : null;
-}
-
-export type PaneAuth = Map<string, { reason: string; at: number }>;
-
-/**
- * Merges pane-detected auth errors into usage entries. A pane error clears when a later reading for that
- * provider has windows, no authError, and an updatedAt after the pane error. Returns usage and the kept map.
- */
-export function mergeAuth(usage: ProviderUsage[], pane: PaneAuth): { usage: ProviderUsage[]; pane: PaneAuth } {
-  const kept: PaneAuth = new Map();
-  const merged = usage.map((u) => {
-    const p = pane.get(u.provider);
-    if (!p) return u;
-    if (!u.authError && u.windows.length > 0 && u.updatedAt !== null && u.updatedAt > p.at) return u;
-    kept.set(u.provider, p);
-    return { ...u, authError: u.authError ?? `${u.provider}: ${p.reason}` };
-  });
-  return { usage: merged, pane: kept };
 }
 
 /**

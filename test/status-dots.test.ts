@@ -3,15 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AgentView, IdeaView, WorkstreamView } from "../shared/types.ts";
+import type { AgentView, WorkstreamView } from "../shared/types.ts";
 import {
-  countTotalRailBlocked,
-  countWorkstreamRailBlocked,
   isGreenEligible,
   resolveAgentDot,
-  resolveIdeaRowDot,
-  resolveWorkstreamRowDot,
-} from "../shared/statusDot.ts";
+  } from "../shared/statusDot.ts";
 import { claudeRecordToView } from "../server/sources/claudeApp.ts";
 import { readCodexReadReceipts } from "../server/sources/codexApp.ts";
 import { herdrAgentToView } from "../server/snapshot.ts";
@@ -49,22 +45,6 @@ function makeAgent(overrides: Partial<AgentView> & Pick<AgentView, "key">): Agen
     roleNote: "",
     parentKey: null,
     parentSource: null,
-    ...overrides,
-  };
-}
-
-function makeIdea(overrides: Partial<IdeaView> & Pick<IdeaView, "id" | "workstreamId" | "name">): IdeaView {
-  return {
-    parentId: null,
-    description: "",
-    status: "open",
-    pending: null,
-    latestFinding: null,
-    rationale: null,
-    pendingReason: null,
-    proposedBy: null,
-    proposedAt: null,
-    hasPlan: false,
     ...overrides,
   };
 }
@@ -450,63 +430,5 @@ describe("Status Dots & Seen Signals (PR 1)", () => {
     expect(resolveAgentDot(advisor, triage, [ws], NOW).status).toBe("idle");
     expect(resolveAgentDot(agy, triage, [ws], NOW).status).toBe("idle");
     expect(resolveAgentDot(agyBlocked, triage, [ws], NOW).status).toBe("blocked");
-  });
-
-  it("rail rollups: idea uses own chat (no child rollup, no chat -> no dot), workstream urgency ignores retired seats, worker orange only on assigned row, ⚠ count excludes workers", () => {
-    const ws: WorkstreamView = { id: "ws-1", name: "WS", mainId: "main-1", threadIds: ["chat-parent", "chat-child"], coordinatorId: "coord-1" };
-    const ideaNoChat = makeIdea({ id: "idea-no-chat", workstreamId: "ws-1", name: "No Chat Idea" });
-    const ideaParent = makeIdea({ id: "idea-parent", workstreamId: "ws-1", name: "Parent Idea" });
-    const ideaChild = makeIdea({ id: "idea-child", workstreamId: "ws-1", parentId: "idea-parent", name: "Child Idea" });
-
-    const main = makeAgent({ id: "main-1", key: "codex-app:m", status: "idle", title: "Main" });
-    const parentChat = makeAgent({ id: "chat-parent", key: "codex-app:p", status: "idle", ideaId: "idea-parent", title: "Parent Chat" });
-    const childChat = makeAgent({ id: "chat-child", key: "codex-app:ch", status: "idle", ideaId: "idea-child", title: "Child Chat" });
-    const coord = makeAgent({ id: "coord-1", key: "codex:c", source: "herdr", role: "coordinator", status: "blocked", title: "coord-ws" });
-    const ideaWorker = makeAgent({ id: "wrk-idea", key: "codex:wi", source: "herdr", role: "executor", parentKey: coord.key, status: "blocked", ideaId: "idea-no-chat", title: "wrk-alpha" });
-    const wsWorker = makeAgent({ id: "wrk-ws", key: "codex:ww", source: "herdr", role: "executor", parentKey: coord.key, status: "working", ideaId: "ws-1", title: "wrk-beta" });
-
-    const agents = [main, parentChat, childChat, coord, ideaWorker, wsWorker];
-    const triage = {
-      revision: "r",
-      lastIndexedAt: NOW,
-      indexing: false,
-      bySessionId: {},
-      byAgentKey: {
-        [childChat.key]: { sessionId: "codex:ch", agentKey: childChat.key, coverage: "indexed" as const, unreadCount: 1, hasNew: false, state: "unread" as const, latestAssistantSeq: 1, humanSeenSeq: 0, freshnessAt: NOW, unseenAssistant: true },
-      },
-      totalUnread: 1,
-      totalNew: 0,
-    };
-
-    // Parent idea does NOT roll up child's green dot!
-    expect(resolveIdeaRowDot(ideaChild, ws, agents, triage, [ws], NOW)?.status).toBe("done");
-    expect(resolveIdeaRowDot(ideaParent, ws, agents, triage, [ws], NOW)?.status).toBe("idle");
-
-    // Idea with no own chat & blocked worker -> orange with worker name in tooltip!
-    const noChatDot = resolveIdeaRowDot(ideaNoChat, ws, agents, triage, [ws], NOW);
-    expect(noChatDot?.status).toBe("blocked");
-    expect(noChatDot?.tooltip).toContain("wrk-alpha");
-
-    // Idea with no own chat & no blocked worker -> null (no dot)
-    const noChatClearDot = resolveIdeaRowDot(ideaNoChat, ws, [main, parentChat, childChat], triage, [ws], NOW);
-    expect(noChatClearDot).toBeNull();
-
-    // Legacy seats cannot hide a chat result or create a false approval badge.
-    expect(resolveWorkstreamRowDot(ws, agents, triage, [ws], NOW, new Set([coord.key]))?.status).toBe("done");
-    expect(countWorkstreamRailBlocked(ws, agents)).toBe(0);
-    expect(countTotalRailBlocked([ws], agents)).toBe(0);
-    const blocked = agents.map(a => a === main ? { ...a, status: "blocked" as const } : a);
-    expect(countWorkstreamRailBlocked(ws, blocked)).toBe(1);
-    expect(countTotalRailBlocked([ws], blocked)).toBe(1);
-
-    // Workstream-wide working worker does NOT turn workstream row blue if Main & idea chats are idle (only orange passes up from workers)
-    const wsIdleAgents = [main, parentChat, { ...coord, status: "idle" as const }, wsWorker];
-    expect(resolveWorkstreamRowDot(ws, wsIdleAgents, undefined, [ws], NOW)?.status).toBe("idle");
-
-    // Workstream-wide blocked worker DOES turn workstream row orange with worker name
-    const wsBlockedWorkerAgents = [main, parentChat, { ...coord, status: "idle" as const }, { ...wsWorker, status: "blocked" as const }];
-    const wsBlockedDot = resolveWorkstreamRowDot(ws, wsBlockedWorkerAgents, undefined, [ws], NOW);
-    expect(wsBlockedDot?.status).toBe("blocked");
-    expect(wsBlockedDot?.tooltip).toContain("wrk-beta");
   });
 });

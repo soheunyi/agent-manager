@@ -251,24 +251,3 @@ export function shouldDowngradeHeavy(
   }
   return false;
 }
-
-/** Human-readable pace summary for the Usage bar hover card. */
-export function formatPaceNote(u: ProviderUsage, now: number): string | null {
-  const ev = evaluateUsageDetail(u, now);
-  if (!ev.known || ev.longPace === null) return null;
-  if (ev.underFloor) return "Below safety floor (avoid dispatch)";
-  if (!ev.longPaceMeasured) {
-    const remPct = Math.round((ev.longRemaining ?? ev.tightestRemaining ?? ev.longPace) * 100);
-    if (ev.shortFactor < 1 && ev.shortRemaining !== null) {
-      return `Pace unavailable (${remPct}% left) · 5h throttled (${Math.round(ev.shortRemaining * 100)}% left)`;
-    }
-    return `Pace unavailable (${remPct}% left)`;
-  }
-  const paceStr = ev.longPace >= 10 ? `${Math.round(ev.longPace)}x` : `${ev.longPace.toFixed(1)}x`;
-  if (ev.shortFactor < 1 && ev.shortRemaining !== null) {
-    return `Pace: ${paceStr} · 5h throttled (${Math.round(ev.shortRemaining * 100)}% left)`;
-  }
-  if (ev.longPace >= 1.5) return `Pace: ${paceStr} sustainable (resets soon, prefer)`;
-  if (ev.longPace < 0.8) return `Pace: ${paceStr} sustainable (behind budget, conserve)`;
-  return `Pace: ${paceStr} sustainable (on track)`;
-}

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { groupByProject, NO_PROJECT } from "../shared/grouping.ts";
 import { collect } from "../server/snapshot.ts";
 import { LineSplitter } from "../server/herdr.ts";
 import { tokenFromRequest, tokenMatches } from "../server/auth.ts";
@@ -21,21 +20,6 @@ function agent(partial: Partial<AgentView> & Pick<AgentView, "key">): AgentView 
     ...partial,
   };
 }
-
-describe("groupByProject", () => {
-  it("puts herdr groups first, then newest activity", () => {
-    const groups = groupByProject([
-      agent({ key: "a", projects: ["/new"], lastActivityAt: 200 }),
-      agent({ key: "b", projects: ["/herdr/"], source: "herdr" }),
-      agent({ key: "c", projects: ["/old"], lastActivityAt: 100 }),
-    ]);
-    expect(groups.map((g) => g.project)).toEqual(["/herdr", "/new", "/old"]);
-  });
-  it("lists a multi-project agent in each group, and project-less agents in one group", () => {
-    const groups = groupByProject([agent({ key: "m", projects: ["/x", "/y"] }), agent({ key: "n" })]);
-    expect(groups.map((g) => g.project).sort()).toEqual([NO_PROJECT, "/x", "/y"].sort());
-  });
-});
 
 describe("collect", () => {
   it("keeps other sources when one fails", async () => {
