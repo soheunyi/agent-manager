@@ -82,17 +82,6 @@ export function parseTyped(body: string): TypedMessage | null {
   }
 }
 
-/** What the user wrote as plain text, for a search result or a title. */
-export function typedText(body: string): string {
-  const typed = parseTyped(body);
-  if (!typed) return body;
-  const parts = [
-    ...typed.quotes.map((q) => [q.text && `“${q.text}”`, q.comment].filter(Boolean).join(" ")),
-    typed.request,
-  ].filter(Boolean);
-  return (parts.length > 0 ? parts : typed.files.map((f) => f.name)).join("\n") || body;
-}
-
 /** A short name for a chat that is named after its first message: the user's words before what they were about. */
 export function typedTitle(body: string): string {
   const typed = parseTyped(body);

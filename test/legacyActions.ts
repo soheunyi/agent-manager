@@ -1,6 +1,6 @@
 // Historical local API fixture. Exercises real worker, registry and review behavior
 // under pre-upgrade inputs. Never imported by the service.
-import { type ActionContext, resolveAgentRef, MAX_MESSAGE, workstreamBoard, reviewDelivery, reachOf, managerMessage } from "../server/actions.ts";
+import { type ActionContext, resolveAgentRef, MAX_MESSAGE, reviewDelivery, reachOf, managerMessage } from "../server/actions.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
 import { dropSuperseded, nearestWorkstream, workstreamMembers } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
@@ -17,7 +17,7 @@ import {
 import { healthReport } from "../server/health.ts";
 import { HerdrError } from "../server/herdr.ts";
 import { MAX_TASK, RegistryError, type MessageRow, type ParentChangeRow, type Registry, type TaskRow } from "../server/registry.ts";
-import { livePaneOf, locationOf, STOPPED_KEY } from "../server/snapshot.ts";
+import { livePaneOf } from "../server/snapshot.ts";
 
 function stoppedByPane(pane: string, agents: AgentView[]): AgentView | undefined {
   const m = agents.filter((a) => a.id && a.stopped?.paneId === pane);
@@ -349,4 +349,35 @@ export async function sendIdeaToCoordinator(ctx: ActionContext, nodeId: string):
     `[agent-manager] The user asks you to start work on ${what} in workstream "${ws.name}".${desc} ` +
     `Use the idea-map section of the agent-manager skill to resolve the current idea link and check for conflicting assignments before dispatch. Delegate to one owner and report the result to Main.`;
   return (await managerMessage(ctx, orch, text)) as MessageRow;
+}
+
+/** What the retired op:"list" answered. */
+function workstreamBoard(ctx: ActionContext, ws: WorkstreamView) {
+  const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
+  const idx = contextPlaces(ctx);
+  // Hide stopped rows that a newer agent replaced (same pane), as the page does.
+  const shown = new Set(dropSuperseded(ctx.agents, new Set(ws.threadIds)).map((a) => a.key));
+  return {
+    workstream: { id: ws.id, name: ws.name },
+    ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
+    // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
+    agents: idx
+      .members(ws.id)
+      .filter((a) => shown.has(a.key))
+      .map((a) => {
+        const p = idx.of(a);
+        return {
+          pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
+          id: a.id,
+          kind: a.kind,
+          key: a.key,
+          title: a.title,
+          status: a.status,
+          place: p.kind,
+          idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
+          label: a.ideaLabel ?? null,
+          reach: reachOf(a),
+        };
+      }),
+  };
 }

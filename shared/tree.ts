@@ -1,7 +1,6 @@
 // Builds the "reports to" tree from parentKey links. Used by the web UI; pure, so it is unit-tested.
 
 import type { AgentStatus, AgentView } from "./types.ts";
-import { groupByProject } from "./grouping.ts";
 
 export interface TreeNode {
   agent: AgentView;
@@ -70,33 +69,4 @@ export function buildForest(
 /** All statuses in a subtree, the node itself included. */
 export function subtreeAgents(node: TreeNode): AgentView[] {
   return [node.agent, ...node.children.flatMap(subtreeAgents)];
-}
-
-/** Most urgent status among the node's descendants (not the node itself), or null if it has none. */
-export function mostUrgentDescendant(node: TreeNode): AgentStatus | null {
-  const desc = node.children.flatMap(subtreeAgents);
-  if (desc.length === 0) return null;
-  return desc.reduce((best, a) => (STATUS_URGENCY[a.status] < STATUS_URGENCY[best] ? a.status : best), desc[0]!.status);
-}
-
-/**
- * Groups trees by the project of their root. A child stays under its parent even when its own
- * project differs. A root with several projects (Antigravity) appears in each of its groups.
- * keep(root) decides which roots to show (for example: hide old sessions with no live child).
- */
-export function projectTrees(agents: AgentView[], keep: (root: TreeNode) => boolean = () => true): ProjectTree[] {
-  const roots = buildForest(agents).filter(keep);
-  const byKey = new Map(roots.map((r) => [r.agent.key, r]));
-  // Reuse the project ordering, scored on whole subtrees so a live child lifts its root's group.
-  const groups = groupByProject(
-    roots.map((r) => {
-      const all = subtreeAgents(r);
-      return {
-        ...r.agent,
-        source: all.some((a) => a.source === "herdr") ? "herdr" : r.agent.source,
-        lastActivityAt: Math.max(0, ...all.map((a) => a.lastActivityAt ?? 0)) || null,
-      };
-    }),
-  );
-  return groups.map((g) => ({ project: g.project, roots: g.agents.map((a) => byKey.get(a.key)!) }));
 }

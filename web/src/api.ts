@@ -55,11 +55,6 @@ function normalizeLegacySnapshotFields(snapshot: Snapshot): Snapshot {
   return snapshot;
 }
 
-/** A rebuilt UI can connect to the previous server until its next restart. */
-export function readWireSnapshot(data: string): Snapshot {
-  return normalizeLegacySnapshotFields(JSON.parse(data) as Snapshot);
-}
-
 /**
  * Reads one SSE frame (full snapshot, `triageOmitted` frame, or `SnapshotDeltaPatch` frame).
  * Returns null when the page cannot resolve the frame (gap or mismatch) and must reconnect.

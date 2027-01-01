@@ -91,21 +91,6 @@ export function matchesQuery(a: AgentView, query: string): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/** Ancestors that must be expanded to reveal every matching agent. */
-export function matchingAncestors(roots: TreeNode[], matches: (a: AgentView) => boolean): Set<string> {
-  const ancestors = new Set<string>();
-  function visit(node: TreeNode): boolean {
-    let descendantMatches = false;
-    for (const child of node.children) {
-      if (visit(child)) descendantMatches = true;
-    }
-    if (descendantMatches) ancestors.add(node.agent.key);
-    return descendantMatches || matches(node.agent);
-  }
-  for (const root of roots) visit(root);
-  return ancestors;
-}
-
 /** Keeps nodes that match, and the ancestors of matching nodes. A matching node keeps all its children. */
 export function filterForest(roots: TreeNode[], keep: (a: AgentView) => boolean): TreeNode[] {
   const out: TreeNode[] = [];
@@ -297,48 +282,6 @@ export function workstreamWorkers(wsId: string, agents: readonly AgentView[], pl
     );
 }
 
-/**
- * Summarizes a workstream's workers into one compact status line (for example "2 working, 1 queued").
- * Omits the queue count when `dispatchQueued` is unavailable; never reads `AgentView.queued` (inbox count).
- */
-export function workstreamWorkerStatus(
-  wsId: string,
-  agents: readonly AgentView[],
-  places: PlaceIndex,
-  dispatchQueued?: number | null,
-): WorkstreamWorkerStatus {
-  const workers = workstreamWorkers(wsId, agents, places);
-  let working = 0;
-  let blocked = 0;
-  let idle = 0;
-  let stopped = 0;
-  for (const w of workers) {
-    if (w.stopped || w.status === "stopped") stopped++;
-    else if (w.status === "blocked") blocked++;
-    else if (w.status === "working" && hasReliableStatus(w)) working++;
-    else idle++;
-  }
-  const queued =
-    typeof dispatchQueued === "number" && Number.isFinite(dispatchQueued) && dispatchQueued > 0
-      ? Math.floor(dispatchQueued)
-      : null;
-  const parts: string[] = [];
-  if (working > 0) parts.push(`${working} working`);
-  if (blocked > 0) parts.push(`${blocked} needs input`);
-  if (queued !== null) parts.push(`${queued} queued`);
-  if (idle > 0) parts.push(`${idle} idle`);
-  if (parts.length === 0 && stopped > 0) parts.push(`${stopped} stopped`);
-  return {
-    workers,
-    working,
-    blocked,
-    idle,
-    stopped,
-    queued,
-    text: parts.length > 0 ? parts.join(", ") : "No workers",
-  };
-}
-
 export interface AllSessionsGroup {
   ws: WorkstreamView | null;
   agents: AgentView[];
@@ -387,16 +330,4 @@ export function allSessionsGroups(opts: AllSessionsGroupOptions): { groups: AllS
 
   const shownCount = new Set(groups.flatMap((g) => g.agents).map((a) => a.key)).size;
   return { groups, hiddenCount: Math.max(0, helperPool.length - shownCount) };
-}
-
-/**
- * Blocked server-dispatched workers in herdr panes that are not placed as a workstream `worker` or `coordinator`
- * (for example, unlinked workers).
- */
-export function extraBlockedDispatchAlerts(agents: readonly AgentView[], places: PlaceIndex): AgentView[] {
-  return agents.filter((a) => {
-    if (!a.dispatch || a.status !== "blocked" || !a.herdr) return false;
-    const p = places.of(a);
-    return p.kind !== "worker" && p.kind !== "coordinator";
-  });
 }

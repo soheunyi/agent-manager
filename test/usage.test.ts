@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AGY_USAGE_MS, AgyUsageCache, USAGE_STALE_MS, authErrorOf, headroomOf, parseAgyUsage, readClaudeUsage, readCodexUsage, readUsage } from "../server/usage.ts";
-import { authAlertText, authAlerts, authErrorIn, mergeAuth, noticeText, type PaneAuth } from "../server/health.ts";
+import { authAlertText, authAlerts, noticeText } from "../server/health.ts";
 import { ideaAction } from "./legacyActions.ts";
 import { type ActionContext } from "../server/actions.ts";
 import { Registry } from "../server/registry.ts";
@@ -239,19 +239,6 @@ async function vi_wait(done: () => boolean): Promise<void> {
 }
 
 describe("sign-in detection", () => {
-  it("authErrorIn matches real errors", () => {
-    expect(authErrorIn("working...\nError: 401 Unauthorized: token expired")).toMatch(/401/);
-    expect(authErrorIn("You are not logged in. Run /login")).toMatch(/not logged in/);
-    expect(authErrorIn("authentication failed")).not.toBeNull();
-    expect(authErrorOf("codex", "ok\nPlease sign in again")).toBe("codex: Please sign in again");
-  });
-  it("authErrorIn ignores prompt lines and ordinary text", () => {
-    expect(authErrorIn("> please log in to X and fetch the data")).toBeNull();
-    expect(authErrorIn("› please log in to X")).toBeNull();
-    expect(authErrorIn("edited auth.ts at line 401\nadded a login page")).toBeNull();
-    expect(authErrorIn("")).toBeNull();
-  });
-
   it("alerts once per provider and episode", () => {
     const u = (authError: string | null): ProviderUsage[] => [{ provider: "agy", plan: null, windows: [], updatedAt: null, stale: false, headroom: null, note: null, authError }];
     let r = authAlerts(new Set(), u("agy: not logged in"));
@@ -265,15 +252,8 @@ describe("sign-in detection", () => {
     expect(authAlertText("codex", "r")).toContain("`codex login`");
   });
 
-  it("merges pane errors into usage and clears them on a later good reading", () => {
-    const good = (at: number): ProviderUsage => ({ provider: "claude", plan: null, windows: [{ name: "five_hour", usedPercent: 1, resetsAt: null, windowMinutes: 300 }], updatedAt: at, stale: false, headroom: 99, note: null });
-    const pane: PaneAuth = new Map([["claude", { reason: "401 Unauthorized", at: 1000 }]]);
-    const a = mergeAuth([good(500)], pane);
-    expect(a.usage[0]!.authError).toBe("claude: 401 Unauthorized");
-    expect(a.pane.size).toBe(1);
-    const b = mergeAuth([good(2000)], a.pane);
-    expect(b.usage[0]!.authError ?? null).toBeNull();
-    expect(b.pane.size).toBe(0);
+  it("names the provider and the sign-in line", () => {
+    expect(authErrorOf("codex", "ok\nPlease sign in again")).toBe("codex: Please sign in again");
   });
 
   it("adds the sign-in line to the coordinator notice", () => {

@@ -492,12 +492,6 @@ export async function waitForAgentReady(paneId: string, opts: WaitReadyOptions):
   }
 }
 
-/** A herdr launch name is lowercase ASCII; the workstream keeps its display name. */
-export function roleAgentName(role: "coord", label: string): string {
-  const slug = label.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-  return `${role}-${slug || "ws"}`;
-}
-
 /**
  * Starts a supported agent in a pane that is at its shell prompt (herdr agent.start), with extra
  * agent arguments, and waits until herdr detects it ready.
@@ -767,21 +761,6 @@ export async function readWorkerScreenAnsi(paneId: string, socketPath = DEFAULT_
     "agent.read", { target: paneId, source: "visible", format: "ansi" }, socketPath,
   );
   return result.read?.text ?? result.text ?? "";
-}
-
-/** Metadata source name for tokens the manager writes on herdr panes. */
-export const METADATA_SOURCE = "agent-manager";
-
-/**
- * Writes display tokens on a pane (shown in the herdr TUI). A null value removes that token.
- * Token names must match [A-Za-z0-9_-]{1,32}; at most 16 per report.
- */
-export async function reportPaneTokens(
-  paneId: string,
-  tokens: Record<string, string | null>,
-  socketPath = DEFAULT_SOCKET,
-): Promise<void> {
-  await herdrRequest("pane.report_metadata", { pane_id: paneId, source: METADATA_SOURCE, tokens }, socketPath);
 }
 
 // Global pane events. pane.agent_status_changed needs a pane_id, so it is added per pane.

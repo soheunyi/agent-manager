@@ -6,7 +6,7 @@ import { ideaWake } from "./ideaWake.ts";
 import type { AgyNoticeStatus } from "./agyWake.ts";
 import { noticeInProgress, offerAgyNotice, sendHeldCodexNotice, trackUnwritten, unwrittenNotices } from "./claudeReconnect.ts";
 import type { AgentView, HandoffRequest, IdeaView, ProviderUsage, SendRequest, TaskRequest, WorkstreamView } from "../shared/types.ts";
-import { dropSuperseded, nearestWorkstream } from "../shared/following.ts";
+import { nearestWorkstream } from "../shared/following.ts";
 import { placeIndex } from "../shared/places.ts";
 import { CODEX_THREAD_PREFIX, resolveCodexThread } from "./codexThreads.ts";
 import {
@@ -486,37 +486,6 @@ export function reachOf(a: AgentView): Reach {
 function contextPlaces(ctx: ActionContext) {
   const ideas = ctx.registry.listIdeas().map((i) => ({ id: i.id, workstreamId: i.workstream_id, name: i.name }) as IdeaView);
   return placeIndex(ctx.agents, ctx.workstreams ?? [], ideas);
-}
-
-/** The existing scoped review board, without needing a synthetic agent. */
-export function workstreamBoard(ctx: ActionContext, ws: WorkstreamView) {
-  const ideas = ctx.registry.listIdeas().filter((i) => i.workstream_id === ws.id);
-  const idx = contextPlaces(ctx);
-  // Hide stopped rows that a newer agent replaced (same pane), as the page does.
-  const shown = new Set(dropSuperseded(ctx.agents, new Set(ws.threadIds)).map((a) => a.key));
-  return {
-    workstream: { id: ws.id, name: ws.name },
-    ideas: ideas.map((i) => ({ id: i.id, parent: i.parent_id ?? "root", name: i.name, status: i.status, pending: i.pending })),
-    // Every agent of the workstream with its place (4.15); workers show the idea and label you gave them.
-    agents: idx
-      .members(ws.id)
-      .filter((a) => shown.has(a.key))
-      .map((a) => {
-        const p = idx.of(a);
-        return {
-          pane: livePaneOf(a) ?? a.stopped?.paneId ?? null,
-          id: a.id,
-          kind: a.kind,
-          key: a.key,
-          title: a.title,
-          status: a.status,
-          place: p.kind,
-          idea: a.ideaId && a.ideaId !== ws.id ? a.ideaId : null,
-          label: a.ideaLabel ?? null,
-          reach: reachOf(a),
-        };
-      }),
-  };
 }
 
 type ReviewSender = (target: AgentView, text: string) => Promise<"delivered" | "held" | "unknown">;

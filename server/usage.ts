@@ -24,7 +24,7 @@ const CLAUDE_MISSING_NOTE =
   "no reading yet: the Claude status line writes it while a Claude Code session runs (npm run skill:install)";
 
 /** Main's sign-in phrases, shared with the pane-text helper in health.ts. */
-export const AUTH_PATTERN =
+const AUTH_PATTERN =
   /not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:again|required|expired)|run \S*\/login|unauthori[sz]ed|\b401\b[^\n]{0,40}(?:unauthori|auth|token)|auth(?:entication)? (?:error|failed|expired)|token (?:has )?(?:expired|invalid)|(?:invalid|missing|expired|no) (?:api )?credentials|session expired/i;
 
 const SERVICE_OUTAGE = /\b(?:503|unavailable|outage)\b/i;
