@@ -208,6 +208,8 @@ describe("server/main.ts graceful shutdown", () => {
       env: {
         ...process.env,
         HOME: home,
+        // Hide the real agy and claude. The server starts them to read usage, and they write to HOME after it exits.
+        PATH: home,
         AM_PORT: "0",
         AM_HERDR_SOCKET: path.join(home, "missing-herdr.sock"),
         AM_TOKEN_USAGE: "0",
