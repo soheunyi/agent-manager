@@ -37,9 +37,9 @@ Requirements:
 
 - macOS.
 - Node 24 or later (`node --version`).
-- [herdr](https://herdr.dev) installed, with its server running. Workers run in herdr panes.
 - `curl` and `jq` on your PATH. The agent skill uses them.
 - One or more agent apps: Claude Code or the Claude desktop app, Codex (CLI or ChatGPT desktop app), Antigravity (app or `agy` CLI).
+- Optional, only for workers: [herdr](https://herdr.dev) installed, with its server running. Workers run in herdr panes. Notes, history, both maps and messages between chats work without it.
 
 Steps:
 
@@ -85,7 +85,7 @@ Try it:
 
 1. In an agent app, open a new chat and ask: "Report your current task to Project Atlas." The task shows as that chat's name in **All sessions**.
 2. In **Projects**, press **+** (New project), give it a name, and choose that chat as Main.
-3. Turn on workers for the project. Stop the server with Ctrl-C, run this command with your project's name, then run `npm start` again. The command makes a private backup first.
+3. To use workers, start herdr and turn them on for the project. Skip this step if you do not need workers. Stop the server with Ctrl-C, run this command with your project's name, then run `npm start` again. The command makes a private backup first.
 
    ```bash
    node scripts/workers-on.ts "Project name"
@@ -206,7 +206,7 @@ Desktop chats from Claude and Codex do not report a run state. The page reads it
 
 ## Develop
 
-See "Change this repository" in [AGENT_README.md](AGENT_README.md) for the layout, commands and rules. The design and milestones are in [PLAN.md](PLAN.md). For an overview of how the parts fit together, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and its [interactive page](https://soheunyi.github.io/project-atlas/architecture.html).
+See "Change this repository" in [AGENT_README.md](AGENT_README.md) for the layout, commands and rules. For an overview of how the parts fit together, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and its [interactive page](https://soheunyi.github.io/project-atlas/architecture.html). [PLAN.md](PLAN.md) keeps the early design, up to about 3 December 2026, and its history. It does not describe the current app.
 
 ## License
 

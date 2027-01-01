@@ -278,7 +278,7 @@ Layout:
 - `shared/`: types and place logic used by both.
 - `plugin/`: the skill and the Antigravity plugin (`plugin.json`, `hooks.json`, `hooks/`).
 - `scripts/`: `skill.ts` (installer), `inbox-hook.ts`, `statusline.ts`.
-- `test/`: Vitest tests. `docs/`: design notes and plans ([PLAN.md](PLAN.md) has the milestones).
+- `test/`: Vitest tests. `docs/`: design notes and plans. [PLAN.md](PLAN.md) is the early design, not the current app.
 
 The desktop-app readers use private, undocumented local files. An app update can break one. Each reader is one file in `server/sources/`; when one fails, the others still show.
 
