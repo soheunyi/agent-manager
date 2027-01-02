@@ -46,6 +46,8 @@
 .hp-return dt { color: var(--ov-ink-3); font-size: 13px; line-height: 18px; }
 .hp-return dd { margin: 0; }
 .hp-foot { display: grid; gap: 8px; flex: none; padding: 10px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); border-top: 1px solid var(--ov-line); background: var(--ov-page); font-size: 14px; line-height: 19px; }
+.hp-earlier { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--ov-ground); }
+.hp-earlier blockquote { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--ov-ink-2); overflow-wrap: anywhere; }
 .hp-bad { color: var(--ov-bad); }
 /* Below 16px, an iPhone zooms in on a field. */
 .hp-foot textarea { box-sizing: border-box; width: 100%; max-height: 30vh; margin: 0; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--ov-card); box-shadow: var(--ov-lift); color: var(--ov-ink); font-size: 16px; line-height: 22px; resize: none; }
