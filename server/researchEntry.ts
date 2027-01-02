@@ -17,6 +17,11 @@ export const RESEARCH_ROOT = "/phone/research/";
 /** One stored text and the epoch of the project that it belongs to. */
 export interface ResearchText {
   epoch: string;
+  /**
+   * Which complete copy it belongs to. One project has many of them in one epoch. Letters, digits, ".", "_" and "-", at
+   * most 128, and never the same for two different copies. A digest of the whole copy fits.
+   */
+  version: string;
   /** JSON for the page, sent as it is. This route does not know its fields, and it does not look for private paths. */
   json: string;
 }
@@ -29,8 +34,11 @@ export interface ResearchReadSource {
   projectEpoch(project: string): string | null;
   /** What the page needs first, with the title and the list of items. Null if no complete copy arrived yet. */
   overview(project: string): ResearchText | null;
-  /** One item of the same copy. Null if it has no such item. */
-  item(project: string, id: string): ResearchText | null;
+  /**
+   * One item of exactly this version. "changed" if this is not the version that overview() gives now, whether or not the
+   * newer one has the item. Null if this version has no such item.
+   */
+  item(project: string, version: string, id: string): ResearchText | "changed" | null;
 }
 /** The built page, held in memory. `files` has the names after RESEARCH_ROOT, such as "assets/index-1a2b.js". */
 export interface ResearchPage {
@@ -54,6 +62,7 @@ export type ResearchEntry = (req: http.IncomingMessage, res: http.ServerResponse
 const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; " +
   "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 const ITEM = /^[a-z0-9][a-z0-9-]{0,99}$/;
+const VERSION = /^[\w.-]{1,128}$/;
 
 export function researchEntry({ config, registry, grants, source, page }: ResearchEntryOptions): ResearchEntry {
   const gate = researchGate(config, `https://${config.allowedHosts[0]}:8443`, {
@@ -84,14 +93,22 @@ export function researchEntry({ config, registry, grants, source, page }: Resear
       const [project, items, id, ...more] = path.slice("api/projects/".length).split("/");
       const wanted = items === undefined ? "overview" : items === "items" && id !== undefined && ITEM.test(id) && !more.length ? "item" : null;
       if (!project || !uniqueId.test(project) || !wanted) return refuse(404, "Not found.");
-      const read: ResearchResult<string | null> = gate.enter(call, { project, scope: "read" }, () => {
-        const text = wanted === "overview" ? source.overview(project) : source.item(project, id!);
+      // One version and no list, weak tag or "*", because each of those could match another copy.
+      const pinned = /^"([\w.-]{1,128})"$/.exec(req.headers["if-match"] ?? "")?.[1];
+      const read: ResearchResult<ResearchText | "unpinned" | "changed" | null> = gate.enter(call, { project, scope: "read" }, () => {
+        if (wanted === "item" && pinned === undefined) return "unpinned";
+        const text = wanted === "overview" ? source.overview(project) : source.item(project, pinned!, id!);
+        if (!text || text === "changed") return text;
         // A text of an earlier time of this project is not part of this grant.
-        if (text && text.epoch !== source.projectEpoch(project)) throw new Error("The stored copy does not fit the project");
-        return text && text.json;
+        if (text.epoch !== source.projectEpoch(project) || !VERSION.test(text.version)) throw new Error("The stored copy does not fit the project");
+        return wanted === "item" && text.version !== pinned ? "changed" : text;
       });
       if (!read.ok) return denied(read.reason);
-      return read.value === null ? refuse(404, wanted === "overview" ? "No complete copy yet." : "Not in this copy.") : json(200, read.value);
+      if (read.value === "unpinned") return refuse(428, "Say which version of the overview this item belongs to.");
+      if (read.value === "changed") return refuse(412, "This project has a newer copy. Load the overview again.");
+      if (read.value === null) return refuse(404, wanted === "overview" ? "No complete copy yet." : "Not in this copy.");
+      res.setHeader("etag", `"${read.value.version}"`);
+      return json(200, read.value.json);
     }
 
     const mine = gate.projects(call);

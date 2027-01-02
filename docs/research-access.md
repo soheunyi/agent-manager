@@ -81,14 +81,25 @@ If `projectEpoch()` does not know the answer, it must throw. Null deletes the gr
 | nothing | The page, or the sign-in form |
 | `assets/...` and other files of the page | The file, only for a phone that can read a project |
 | `api/projects` | `{"projects": [project IDs]}`, only those that this phone may read |
-| `api/projects/<project ID>` | The overview, as the source gives it |
-| `api/projects/<project ID>/items/<item ID>` | One item, as the source gives it |
+| `api/projects/<project ID>` | The overview, as the source gives it, with its version in the `ETag` header |
+| `api/projects/<project ID>/items/<item ID>` | One item of that version. The request needs `If-Match` |
 
-- Only GET works. 401 means sign in again, 403 no access, 404 not there or no complete copy yet, and 503 not available now.
+- Only GET works. 401 means sign in again, 403 no access, 404 not there or no complete copy yet, 412 a newer copy arrived, 428 no single version in `If-Match`, and 503 not available now.
 - Each read checks the grant and the epoch of the project. A text with another epoch is not sent.
 - **Sign-in** uses the existing form and cookie. It sets the cookie only if the phone can read a project now. A cookie does not renew itself.
 - The cookie is the one of the status and control pages. Signing in here with another credential replaces it there too. What each page allows does not change.
 - Nothing is cached. No address has a credential, and the page gets none.
+
+**An item always belongs to the overview on the screen.** One grant covers many copies of a project, and an item keeps its ID in all of them. So the page sends back the version of its overview:
+
+```ts
+const overview = await fetch(`api/projects/${project}`);
+const version = overview.headers.get("etag")!;            // keep it with this overview, in memory
+const item = await fetch(`api/projects/${project}/items/${id}`, { headers: { "If-Match": version } });
+if (item.status === 412) offerRefresh();                  // keep what is shown, and say that a newer copy is there
+```
+
+Send the value as it came, with its quotes. After 412, load the overview again and drop all items of the old one. Do not mix them, and do not repeat the request with the new version alone.
 
 **To connect it,** pass it to the existing start. Without it, the address does not exist.
 
@@ -99,7 +110,7 @@ const hubControl = startHubControl(phoneConfig, registry.phoneCredentials, resea
 
 `researchEntry()` throws if the proxy settings do not fit. Catch this and start without it, so that the control page still works.
 
-**The read source** (`ResearchReadSource`) is the part that stores the copies. `projectEpoch`, `overview` and `item` read only stored state and are not async. Each text is JSON that was prepared for export **before** it was stored, with the epoch of its project. The entry does not look inside it. Do not connect `readResearchSource()` from `server/researchSource.ts`: its texts are the originals.
+**The read source** (`ResearchReadSource`) is the part that stores the copies. `projectEpoch`, `overview` and `item` read only stored state and are not async. Each text is JSON that was prepared for export **before** it was stored, with the epoch of its project and the version of its copy. `item()` gets the version and answers `"changed"` if it is not the current one. Replace a copy in one transaction, so that `overview()` and `item()` never see half of it. Two different copies must not have the same version. The entry does not look inside the JSON. Do not connect `readResearchSource()` from `server/researchSource.ts`: its texts are the originals.
 
 **The page** (`ResearchPage`) is a build with the base `/phone/research/`. Read it once at the start and pass the HTML and each file with its type.
 - Scripts and styles must be files. The policy refuses inline ones, except for style attributes, which formulas need.

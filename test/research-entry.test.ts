@@ -11,7 +11,7 @@ import { HubStore } from "../server/hubStore.ts";
 import { loadPhoneProjectionConfig } from "../server/phoneServer.ts";
 import { Registry } from "../server/registry.ts";
 import { ResearchGrants, researchOwner } from "../server/researchAccess.ts";
-import { researchEntry, type ResearchPage, type ResearchReadSource } from "../server/researchEntry.ts";
+import { researchEntry, type ResearchPage, type ResearchReadSource, type ResearchText } from "../server/researchEntry.ts";
 
 // Everything here is invented. The listener is the real one, on a free local port.
 const user = "owner@example.org";
@@ -50,18 +50,18 @@ async function setup(enabled = true) {
   cleanup.push(() => grants.close());
 
   /** Copies by project: when it was added, and its stored texts. */
-  const copies = new Map<string, { epoch: string; texts: Map<string, { epoch: string; json: string }> }>();
+  const copies = new Map<string, { epoch: string; version: string; texts: Map<string, ResearchText> }>();
   for (const [id, title] of [[tides, "Tide pools"], [birds, "Birds"]] as const) {
-    copies.set(id, { epoch: "first", texts: new Map([
-      ["", { epoch: "first", json: JSON.stringify({ title, items: [note] }) }],
-      [note, { epoch: "first", json: JSON.stringify({ text: `A note about ${title}` }) }],
+    copies.set(id, { epoch: "first", version: "v1", texts: new Map([
+      ["", { epoch: "first", version: "v1", json: JSON.stringify({ title, items: [note] }) }],
+      [note, { epoch: "first", version: "v1", json: JSON.stringify({ text: `A note about ${title}` }) }],
     ]) });
   }
   const read = vi.fn((project: string, id: string) => copies.get(project)?.texts.get(id) ?? null);
   const source: ResearchReadSource = {
     projectEpoch: (project) => copies.get(project)?.epoch ?? null,
     overview: (project) => read(project, ""),
-    item: read,
+    item: (project, version, id) => copies.get(project)?.version === version ? read(project, id) : "changed",
   };
   const owner = researchOwner({ grants, registry: registry.getDatabase(), projectEpoch: source.projectEpoch });
   const entry = researchEntry({ config, registry: registry.getDatabase(), grants, source, page });
@@ -73,7 +73,7 @@ async function setup(enabled = true) {
 
   const get = (url: string, token: string | null, headers: http.OutgoingHttpHeaders = {}, method = "GET", body?: string) =>
     new Promise<Answer>((resolve, reject) => {
-      const all = { host: `${host}:8443`, "tailscale-user-login": user, ...(token && { cookie: `am_phone_token=${token}` }), ...(body !== undefined && { "content-length": body.length }), ...headers };
+      const all = { host: `${host}:8443`, "tailscale-user-login": user, ...(token && { cookie: `am_phone_token=${token}` }), ...(url.includes("/items/") && { "if-match": '"v1"' }), ...(body !== undefined && { "content-length": body.length }), ...headers };
       const req = http.request({ host: "127.0.0.1", port, path: url, method, headers: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== undefined)) }, (res) => {
         let text = "";
         res.setEncoding("utf8").on("data", (part) => { text += part; });
@@ -128,7 +128,7 @@ describe("a phone with a research grant and no machine grant", () => {
     ];
     for (const { headers, text } of answers) {
       expect(headers).toMatchObject({ "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "cross-origin-resource-policy": "same-origin" });
-      expect(headers.etag ?? headers["last-modified"] ?? headers.location).toBeUndefined();
+      expect(headers["last-modified"] ?? headers.location).toBeUndefined();
       expect(text).not.toContain(reader.token);
     }
     expect(answers.slice(1).every(({ headers }) => headers["set-cookie"] === undefined)).toBe(true);
@@ -147,7 +147,7 @@ describe("a phone with a research grant and no machine grant", () => {
     const copy = copies.get(tides)!;
     copies.delete(tides);
     expect(await all()).toEqual([403, 403, 403, 403, 403]);
-    copies.set(tides, { epoch: "second", texts: new Map([["", { epoch: "second", json: "{}" }]]) });
+    copies.set(tides, { epoch: "second", version: "v2", texts: new Map([["", { epoch: "second", version: "v2", json: "{}" }]]) });
     expect(await all()).toEqual([403, 403, 403, 403, 403]);
     expect(JSON.parse((await get(`${root}api/projects`, reader.token)).text)).toEqual({ projects: [] });
 
@@ -167,6 +167,70 @@ describe("a phone with a research grant and no machine grant", () => {
       const answer = await get(url, reader.token);
       expect([answer.status, answer.text]).toEqual([503, '{"error":"Not available now. Try again."}']);
     }
+  });
+});
+
+describe("an item", () => {
+  /** A newer complete copy in the same epoch. The note has the same ID. */
+  const update = (copies: Awaited<ReturnType<typeof setup>>["copies"], version: string, withNote = true) => {
+    copies.set(tides, { epoch: "first", version, texts: new Map([
+      ["", { epoch: "first", version, json: JSON.stringify({ title: "Tide pools", items: withNote ? [note] : [] }) }],
+      ...(withNote ? [[note, { epoch: "first", version, json: JSON.stringify({ text: `The note of ${version}` }) }] as const] : []),
+    ]) });
+  };
+  const pin = (version: string | undefined) => ({ "if-match": version });
+
+  it("comes from the copy of the overview, as long as this is the current one", async () => {
+    const { owner, reader, get } = await setup();
+    owner.grant(reader.credential.id, tides, "read");
+    const overview = await get(at(tides), reader.token);
+    expect(overview.headers.etag).toBe('"v1"');
+    for (let i = 0; i < 2; i++) {
+      const item = await get(at(tides, note), reader.token, pin(overview.headers.etag));
+      expect([item.status, item.headers.etag, JSON.parse(item.text)]).toEqual([200, '"v1"', { text: "A note about Tide pools" }]);
+    }
+    expect((await get(at(tides, "note-none"), reader.token, pin(overview.headers.etag))).status).toBe(404);
+  });
+
+  it("is refused when the project changed after the overview, and comes again after a deliberate refresh", async () => {
+    const { owner, reader, copies, get } = await setup();
+    owner.grant(reader.credential.id, tides, "read");
+    const old = (await get(at(tides), reader.token)).headers.etag;
+    update(copies, "v2");
+    const refused = await get(at(tides, note), reader.token, pin(old));
+    expect([refused.status, refused.headers.etag, refused.text]).toEqual([412, undefined, '{"error":"This project has a newer copy. Load the overview again."}']);
+    const now = (await get(at(tides), reader.token)).headers.etag;
+    expect(now).toBe('"v2"');
+    expect(JSON.parse((await get(at(tides, note), reader.token, pin(now))).text)).toEqual({ text: "The note of v2" });
+    // Also when the newer copy does not have the item, and when the version was never there.
+    update(copies, "v3", false);
+    expect((await get(at(tides, note), reader.token, pin(now))).status).toBe(412);
+    expect((await get(at(tides, note), reader.token, pin('"v3"'))).status).toBe(404);
+    expect((await get(at(tides, note), reader.token, pin('"v9"'))).status).toBe(412);
+  });
+
+  it("needs exactly one version, and tells nothing about it without access", async () => {
+    const { owner, reader, get, read } = await setup();
+    for (const version of [undefined, '"v1"', '"v9"']) expect((await get(at(tides, note), reader.token, pin(version))).status).toBe(403);
+    owner.grant(reader.credential.id, tides, "read");
+    for (const version of [undefined, "", "*", "v1", 'W/"v1"', '"v1", "v2"', '""', '"v 1"', `"${"v".repeat(129)}"`]) {
+      const answer = await get(at(tides, note), reader.token, pin(version));
+      expect([answer.status, answer.headers.etag], String(version)).toEqual([428, undefined]);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("is not sent if the source gives another version than it was asked for", async () => {
+    const { owner, reader, copies, source, get, read } = await setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    owner.grant(reader.credential.id, tides, "read");
+    source.item = (project, _, id) => read(project, id);
+    update(copies, "v2");
+    const answer = await get(at(tides, note), reader.token, pin('"v1"'));
+    expect([answer.status, answer.text.includes("v2")]).toEqual([412, false]);
+    // A version that would break the header is a fault of the source.
+    update(copies, 'v"3');
+    expect((await get(at(tides), reader.token)).status).toBe(503);
   });
 });
 
