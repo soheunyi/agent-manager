@@ -1,6 +1,30 @@
 # Phone access to research on the Hub
 
-Status on 1 Jan 2027: the grant store, the check and the private page entry exist, with tests. The Hub does not start them. There is no setting, default file or command for them, and nobody has a grant. Connecting them needs its own change and the approval of the user.
+The Hub starts with research disabled. This release provides no authorized copy source, so changing environment variables alone cannot expose the page. No grant or credential is issued at startup.
+
+## Startup and shutdown
+
+`server/hubResearchStartup.ts` composes the private page with the existing control listener. It needs all of the following.
+
+- Explicit `AM_HUB_RESEARCH=1`, Hub mode and control enabled, the standard Hub phone settings from `scripts/hub.ts` with one trusted owner, and no registry override.
+- The approved release with its separately built private page. The loader checks the private page against its inventory before opening the research stores.
+- An owner-only directory `~/.config/project-atlas-research/` containing exactly two pre-provisioned private files, `grants.db` and `copies.db`. Keep these outside profile backups. Never replace them while running or restore them from backup.
+- A one-use authorization for a [planned restart](#planned-restart).
+- A trusted `openAuthorizedCopies` factory supplied in code. It must return the approved local copy store for the exact path or refuse. Only the store's synchronous read source reaches the handler.
+
+If preparation fails, the ordinary control listener starts without a research route. The listener owns the two open stores until it stops. Neither the receiver nor a provisioning command is installed. Before activation, verify that the reader discards earlier content on a change of `X-Atlas-Research-Access`, even with the same copy version.
+
+## Planned restart
+
+**Production remains disabled.** The operator channel in `server/researchRestart.ts` is an interface. Only the disposable test supplies it. A real operator must independently authenticate the approved release, keep durable custody outside Hub recovery and exclude other starts, restores and writers throughout the handover. A file restored along with the Hub cannot establish continuity.
+
+1. After a known clean stop, close the stores and checkpoint the registry. While the operator holds the stopped Hub, call `captureStoppedResearch` with the approved target release and phone settings. The operator must refuse retention unless the state is current and quiescent. Never capture after an uncertain stop or from recovered files. Resolve any sidecars through the owning database first. Never delete them to pass the check.
+2. The operator retains one random ID and a digest. It binds the host and owner, release path, `REVISION`, `SHA256SUMS`, the entire stopped registry and both private databases, including file identities and change times. This covers revoked credentials, grant IDs and scopes, project epochs and opt-outs, including projects with no current grant. Even copying identical bytes to another file requires a fresh decision.
+3. At the next planned start, call `claimStoppedResearch` **before** opening the profile or registry. The independent operator must atomically retire the pending record before returning it exactly once. Refuse on uncertainty, any intervening start or loss of the maintenance hold. A failed check, crash or failed listener start spends the attempt. Never replay a record or mint a replacement on the Hub.
+4. Pass the returned in-process ticket as `restart` to `composeHubControl` for this start only. A missing or invalid ticket leaves control alone. The registry normally opens in WAL mode. After that open, compare its identity and all phone rows, including revocations, to the cold check. Recheck the private pair and release around opening, and verify that every existing grant still names the current project epoch. The first startup attempt takes the ticket, including on failure.
+5. Release the maintenance hold after the startup decision. Ordinary reads use the existing local gate, grants and copies. They need no operator round trip or online laptop. Phone or grant revocation still blocks subsequent reads.
+
+**Upgrade check.** `scripts/check-hub-upgrade.ts` reconstructs the supported LaunchAgent from `hubEnvironment` and enrollment pins. Adding `AM_HUB_RESEARCH` to the plist, even as `0`, currently fails that comparison. Leave the variable absent. A supported rollout needs a reviewed installer and upgrade check that agree on the independent expected setting, a trusted cold-start channel before profile reservation, and the approved provider. No change here installs these or authorizes recovery.
 
 ## What it decides
 
