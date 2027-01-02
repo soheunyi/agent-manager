@@ -6,9 +6,11 @@
 //
 // It needs a file of its own. Never put these tables in the Hub registry (docs/task-handback.md).
 
-import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import { dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { chmodSync, lstatSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { newTask, step, type Effect, type MainRef, type PhoneTask, type Refusal, type TaskEvent } from "./taskHandback.ts";
 
 /** What the user allowed for one task on one resource. See `user.decided`. */
@@ -78,18 +80,20 @@ export class ProjectExecutionGuard {
   private readonly db: DatabaseSync;
   private readonly authority: ExecutionAuthority;
 
-  /** `file` must be new or made by this class. Another handle or process may have it open. */
+  /** `file` must be new or made by this class. Another handle, thread or process may have it open and be writing. */
   constructor(file: string, authority: ExecutionAuthority) {
     this.authority = authority;
-    privateFile(file);
-    this.db = new DatabaseSync(file);
+    this.db = openPrivate(resolve(file));
     try {
       // The reservation must survive a power loss, also on a Mac, where a plain fsync does not reach the disk.
-      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;");
+      this.db.exec("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;");
       this.write(() => {
         if (!this.db.prepare("SELECT 1 FROM sqlite_schema").get()) this.db.exec(SCHEMA);
+        // Again under the lock: the file was empty before, and another program can have filled it since.
+        if (this.db.prepare("PRAGMA application_id").get()?.application_id !== APPLICATION) throw new Error(FOREIGN);
         if (this.db.prepare("PRAGMA user_version").get()?.user_version !== VERSION) throw new Error("Unsupported execution guard version");
       });
+      this.db.exec("PRAGMA journal_mode=DELETE");
     } catch (err) {
       this.db.close();
       throw err;
@@ -161,6 +165,7 @@ export class ProjectExecutionGuard {
     // Neither the task, the request nor the resource is part of the work. The same script with the same inputs on
     // another cluster, or under another name of the same cluster, would also be a second run.
     let latest: { task: string; submission: string } | null = null;
+    let own: { task: string; submission: string } | null = null;
     const rows = this.db.prepare("SELECT task, submission FROM reservations WHERE project=? AND script=? AND inputs=? ORDER BY seq")
       .all(s.project, script, inputs);
     for (const row of rows) {
@@ -170,7 +175,10 @@ export class ProjectExecutionGuard {
       if (job.state === "not-submitted") continue;
       if (job.status !== "ended") return refused("work-held", holder);
       latest = holder;
+      if (holder.task === s.task) own = holder;
     }
+    // A rerun needs a new task. The task itself compares its jobs by resource, so it misses another name or cluster.
+    if (own) return refused("already-submitted", own);
     if (rerunOf !== (latest?.submission ?? null)) return latest ? refused("work-ended", latest) : refused("conflict");
 
     // The budget can have been withdrawn since the task heard of it.
@@ -224,30 +232,38 @@ const sameScope = (a: JobScope, b: JobScope) =>
   a.project === b.project && a.task === b.task && a.submission === b.submission && a.resource === b.resource &&
   a.script === b.script && a.inputs === b.inputs && a.units === b.units && a.rerunOf === b.rerunOf;
 
+const FOREIGN = "This file belongs to something else";
+
 /**
- * Reads the file's header without SQLite, because opening another database could already change it. Closing the file
- * here drops this process's SQLite locks on it. That is safe, because every transaction here ends before it returns.
+ * Only SQLite may open this file in this process. POSIX drops all locks of a process on a file as soon as the process
+ * closes it once, also through another descriptor or in another thread. Then another process could write in the middle
+ * of a transaction here. SQLite knows this and waits with closing, but a plain open and close in Node does not.
  */
-function privateFile(file: string) {
+function openPrivate(file: string): DatabaseSync {
   const own = (path: string, kind: "isFile" | "isDirectory") => {
     const st = lstatSync(path, { throwIfNoEntry: false });
     if (st && (!st[kind]() || st.uid !== process.getuid?.() || st.mode & 0o077 || (kind === "isFile" && st.nlink !== 1)))
       throw new Error("Expected private execution guard storage");
     return st;
   };
-  if (!own(dirname(file), "isDirectory")) throw new Error("Expected a private folder for the execution guard");
+  const folder = dirname(file);
+  if (!own(folder, "isDirectory")) throw new Error("Expected a private folder for the execution guard");
   own(file + "-journal", "isFile");
-  if (!own(file, "isFile")) {
-    try { closeSync(openSync(file, "wx", 0o600)); }
-    catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; }
-    own(file, "isFile");
+  const known = own(file, "isFile");
+  // Another database must be refused before SQLite opens it, because that could already change it. So another process
+  // reads the header. An empty file is new, or its first transaction has not ended yet.
+  if (known?.size) {
+    const head = execFileSync("/usr/bin/head", ["-c", "72", file], { env: {}, stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+    if (head.length < 72 || head.toString("latin1", 0, 16) !== "SQLite format 3\0" || head.readUInt32BE(68) !== APPLICATION) throw new Error(FOREIGN);
   }
-  const head = Buffer.alloc(72), fd = openSync(file, "r");
+  // With "modeof", SQLite makes a new file with the mode of the private folder, whatever the umask is.
+  const db = new DatabaseSync(`${pathToFileURL(file).href}?modeof=${encodeURIComponent(folder)}`);
   try {
-    if (readSync(fd, head, 0, 72, 0) === 0) return;
-  } finally {
-    closeSync(fd);
+    if (!known) chmodSync(file, 0o600);
+    own(file, "isFile");
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
   }
-  if (head.toString("latin1", 0, 16) !== "SQLite format 3\0" || head.readUInt32BE(68) !== APPLICATION)
-    throw new Error("This file belongs to something else");
 }

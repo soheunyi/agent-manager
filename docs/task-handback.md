@@ -34,7 +34,8 @@ Status: a rehearsal. `server/taskHandback.ts` holds the rules for one task, and 
 | Earlier submission of the same work, in any task | New submission |
 |---|---|
 | Sent, unknown or running, also after the handback to Main | Refused (`work-held`), also with permission |
-| Ended | Refused (`work-ended`), unless the request names the latest ended submission in `rerunOf` and has permission for that rerun |
+| Ended, in another task | Refused (`work-ended`), unless the request names the latest ended submission in `rerunOf` and has permission for that rerun |
+| Ended, in the same task | Refused (`already-submitted`), also on another resource, and also if another task repeated the work later |
 | Proof that no job exists | Allowed as new work. If that job turns up later, the work is held again |
 
 - **Permission.** `ExecutionAuthority` is the only source. It must return the user's budget for the task and resource, still in force, and a permission for exactly this job. The guard compares every field and needs both. It asks in the transaction that reserves the work, so a withdrawn budget stops the job also if the task has not heard of it. An existing rule of the user can be the permission, so the user is not asked twice.
@@ -44,7 +45,7 @@ Status: a rehearsal. `server/taskHandback.ts` holds the rules for one task, and 
 
 **How to connect it.** Give it an own file in a private folder and an `ExecutionAuthority`. Report each event with `tell()`, and carry out the returned effects once. Before the first message of a new task, report the present connection of the laptop with its Main. Make `inputs` from the real call: arguments, resources and the hashes of the files that the script loads. Do not take it from the assistant.
 
-**Storage.** Keep this state in a file of its own. The guard refuses any other database before SQLite opens it. A new table in the Hub registry, or a row in its workflow or notice tables, makes a later pairing fail (`server/offlineHubIdentity.ts`, `server/hubWorkstreams.ts`).
+**Storage.** Keep this state in a file of its own. The guard refuses any other database before SQLite opens it. In the process that uses the guard, nothing else may open or copy this file while it is in use, not even to read it. On POSIX systems, closing it once drops the locks of the whole process. For this reason the guard lets another process (`/usr/bin/head`) read the header. A new table in the Hub registry, or a row in its workflow or notice tables, makes a later pairing fail (`server/offlineHubIdentity.ts`, `server/hubWorkstreams.ts`).
 
 ## Smallest path to a real private trial
 
@@ -60,7 +61,7 @@ Status: a rehearsal. `server/taskHandback.ts` holds the rules for one task, and 
 - **Process separation.** Nothing yet limits what the assistant can read on the Hub or do over SSH. This must exist before the assistant gets any SSH access.
 - **Existing rules.** [The Hub plan](hub-plan.md) lets the Hub run a coding agent only for an emergency relay. The user has to approve the change before a live trial.
 - **Another Main.** Nobody has decided how the user hands a waiting task to a new Main or a new enrollment. Until then such a task stays on hold.
-- **Running the same work again.** A deliberate rerun needs a new task, because one task still refuses to repeat its own work.
+- **Running the same work again.** A deliberate rerun needs a new task. A task never repeats its own work, under any name of the cluster. Only proof that its job never existed allows it to try again.
 - **Work outside the guard.** It does not know jobs that Main, the user or another tool submitted directly. After a handback, Main must check the jobs that it received before it submits the same work.
 - **A sender that hangs.** A proof that no job exists counts only if the process that sent it has certainly ended. Otherwise it could still submit after the proof. The guard cannot check this.
 - **Recovery from a copy.** A copy of the closed file keeps every hold that it contains. An empty or older file cannot show that no job exists: the guard would allow work that already runs. So the caller of a recovery must refuse a missing or old image before it opens the store. The guard itself makes a new file if there is none.
