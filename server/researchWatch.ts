@@ -1,10 +1,9 @@
 // One laptop project per watch. A directory event is a hint. Only a complete local
 // read can announce a change, and no source paths or prose cross the callback boundary.
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { mapPath } from "./researchMap.ts";
-import { readResearchSource } from "./researchSource.ts";
+import { readResearchSource, researchRevision } from "./researchSource.ts";
 
 const settleMs = 200;
 const pollMs = 30_000;
@@ -19,11 +18,14 @@ interface Options {
   /** Canonical local paths, as for readResearchSource. */
   root: string;
   home: string;
+  rootCurrent?(capture?: object): boolean;
   /**
    * Accept the signal locally. Resolve once queued, reject for retry. Check signal before
    * committing work. The revision identifies the local observation, never an export digest.
    */
   onChange(change: Readonly<Change>, signal: AbortSignal): void | Promise<void>;
+  /** Report only a category. A later complete read confirms recovery even for identical content. */
+  onProblem?(problem: "partial" | "incomplete" | "read", signal: AbortSignal): void | Promise<void>;
   /** Queue a revocation locally, even offline. Do not wait for a remote acknowledgment. */
   onRevoke(): void | Promise<void>;
 }
@@ -75,7 +77,7 @@ function listen(root: string, home: string, changed: () => void) {
  * on disk, but its result cannot be delivered. The connector owns durable queueing.
  */
 export function watchResearch(
-  { root, home, onChange, onRevoke }: Options,
+  { root, home, onChange, onProblem, onRevoke, rootCurrent }: Options,
   sources: Sources = { read: readResearchSource, listen },
 ) {
   const life = new AbortController();
@@ -111,24 +113,37 @@ export function watchResearch(
     else arm(pollMs);
   }
 
+  async function failed(reason: "partial" | "incomplete" | "read") {
+    if (signal.aborted || (!force && problem === reason)) return;
+    force = false;
+    problem = reason;
+    try {
+      await onProblem?.(reason, signal);
+    } catch {
+      if (!signal.aborted) problem = "delivery";
+    }
+  }
+
   async function scan() {
     if (signal.aborted) return;
     busy = true;
     queued = null;
     try {
       detach?.();
+      if (rootCurrent && !rootCurrent()) return await failed("incomplete");
       detach = sources.listen(root, home, () => request("soon"));
       const result = await sources.read(root, home);
       if (signal.aborted) return;
+      if (rootCurrent && !rootCurrent(result.state === "incomplete" ? undefined : result)) return await failed("incomplete");
       if (result.state !== "complete") {
-        problem = result.state;
+        await failed(result.state);
         return;
       }
       // A save, wake or reconnect arrived during the read. Use the queued scan
       // rather than publishing a potentially stale capture or consuming a reconnect.
       if (queued) return;
-      const revision = createHash("sha256").update(JSON.stringify(result.metadata)).digest("hex");
-      if (force || revision !== last?.revision) {
+      const revision = researchRevision(result.metadata);
+      if (force || problem !== null || revision !== last?.revision) {
         const change = Object.freeze({ revision, observedAt: Date.now() });
         force = false;
         try {
@@ -148,7 +163,7 @@ export function watchResearch(
       problem = null;
       failures = 0;
     } catch {
-      if (!signal.aborted) problem = "read";
+      await failed("read");
     } finally {
       busy = false;
       scheduleNext();
@@ -180,6 +195,13 @@ export function watchResearch(
   request("now");
   return {
     wake: () => request("now"),
+    // A delivery check saw different bytes before this watch's next scan.
+    // Keep the normal settle window but announce even a revert to the same bytes.
+    reconfirm() {
+      if (signal.aborted) return;
+      force = true;
+      request("soon");
+    },
     reconnect() {
       if (signal.aborted) return;
       force = true;
