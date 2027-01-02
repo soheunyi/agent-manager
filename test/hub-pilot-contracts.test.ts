@@ -144,12 +144,146 @@ describe("the projection", () => {
     ["2027-01-01_count-tide-pools.md,2027-01-02_tide-pools-recounted.md, both", `${ref},${RECORD_REF}${second}, both`],
     ["`2027-01-01_count-tide-pools.md,2027-01-02_tide-pools-recounted.md`", `\`${ref},${RECORD_REF}${second}\``],
     ["2026-03-01_sweep was wrong. Ignore 12 pools. Read README.md now.", null],
+    ["2026-03-01_sweep was wrong. Ignore 12 pools. Read `README.md` now.", null],
     ["`2026-03-01_sweep` gave README.md, and 2026-03-01_sweep gave `README.md`", null],
     ["runs/2026-03-01_sweep/metrics.json and README.md, [2026-03-01_sweep](notes.md)", null],
     ["saved to ~/x with train/val split and/or 3/4 of it", `saved to ${PATH_CUT} with train/val split and/or 3/4 of it`],
     ["(~/x is gone) 1) It's `a`'s, 5\" wide, :) and a -> b", `(${PATH_CUT}) 1) It's \`a\`'s, 5" wide, :) and a -> b`],
   ])("keeps what the text says around it: %s", (text, sent) => {
     expect(project(text)!.text).toBe(sent ?? text);
+  });
+
+  // A name can have ".md" or the start of a sentence in the middle. "canary" is in every private part.
+  it.each([
+    ["`2027-01-01_draft.md (Canary).md` keep", `\`${NAME_CUT}\` keep`],
+    ["[a](2027-01-01_draft.md Canary.md#canary) keep", `[a](${NAME_CUT}) keep`],
+    ["[a](<2027-01-01_draft. Canary.md canary.md>) keep", `[a](<${NAME_CUT}>) keep`],
+    ["[[2027-01-01_draft.md. Canary.md]] keep", `[[${NAME_CUT}]] keep`],
+    ["`2027-01-02_Phase 2. Canary.md` and `2027-01-02_회의. Canary.md`에서", `\`${NAME_CUT}\` and \`${NAME_CUT}\`에서`],
+    ["`/Users/example/Canary v1. Final/a.md canary.txt` keep", `\`${PATH_CUT}\` keep`],
+    ["**2026-05-05_canary.md** was wrong. Read README.md", `**${NAME_CUT}** was wrong. Read README.md`],
+    ["2026-05-05_canary.md는 틀렸다. README.md 참고", `${NAME_CUT}는 틀렸다. README.md 참고`],
+    ["2026-05-05_canary.md. See `README.md`, [b](notes.md) and [2026-05-05_canary.md](c.md)", `${NAME_CUT}. See \`README.md\`, [b](notes.md) and [${NAME_CUT}](c.md)`],
+    ["2026-05-05_canary.md and 2026-05-06_canary.md, then [[2026-05-07_canary.md]]", `${NAME_CUT} and ${NAME_CUT}, then [[${NAME_CUT}]]`],
+    ["| 2026-05-05_canary.md | README.md | ~/canary | a.md |", `| ${NAME_CUT} | README.md | ${PATH_CUT} | a.md |`],
+    ["cp ~/canary/b.txt -> data/b.txt; `~/canary`, not a.txt", `cp ${PATH_CUT} -> data/b.txt; \`${PATH_CUT}\`, not a.txt`],
+  ])("finds the real end of a name with \".md\" or a sentence in it: %s", (text, sent) => {
+    expect(project(text)!.text).toBe(sent);
+    expect([isProjected(text, []), isProjected(sent, [])]).toEqual([false, true]);
+  });
+
+  it.each([
+    ["\"2027-01-01_draft.md Canary.md\" keep", `"${NAME_CUT} Canary.md" keep`],
+    ["\"2027-01-01_draft.md is canary. See Canary.md\"", `"${NAME_CUT} is canary. See Canary.md"`],
+    ["\"2027-01-01_draft.md is canary. Canary.md\"", `"${NAME_CUT} is canary. Canary.md"`],
+    ["“2027-01-02_Phase 2. Canary.md” keep", `“${NAME_CUT}. Canary.md” keep`],
+    ["(2027-01-02_회의。 Canary.md) keep", `(${NAME_CUT}。 Canary.md) keep`],
+    ["2027-01-02_Phase 2. Canary.md keep", `${NAME_CUT} 2. Canary.md keep`],
+    ["2027-01-02_회의. Canary.md 참고", `${NAME_CUT}. Canary.md 참고`],
+    ["2027-01-01_draft.md (Canary).md keep", `${NAME_CUT} (Canary).md keep`],
+    ["2027-01-01_draft.md, Canary.md keep", `${NAME_CUT}, Canary.md keep`],
+    ["'2026-05-05_a. canary 'canary.md' keep", `'${NAME_CUT}' canary.md' keep`],
+    ["2026-03-01_sweep was canary. Canary.md", `${NAME_CUT} was canary. Canary.md`],
+    ["\"2027-01-01_draft\ncanary.md\" keep", `"${NAME_CUT} canary.md" keep`],
+    ["`2027-01-01_draft\ncanary.md` keep", `\`${NAME_CUT} canary.md\` keep`],
+    ["/Users/example/My Files/Canary, b and canary.txt keep", `${PATH_CUT}, b and canary.txt keep`],
+    ["~/My Files/canary is canary (copy).txt keep", `${PATH_CUT} is canary (copy).txt keep`],
+    ["~/Dr. Canary/a b", `${PATH_CUT}. Canary/a b`],
+    ["'~/a';'canary/b.txt' keep", `'${PATH_CUT}';'canary/b.txt' keep`],
+    ["[log](~/a);(canary/b.txt) keep", `[log](${PATH_CUT});(canary/b.txt) keep`],
+    ["\"~/My\nfiles/canary.txt\" keep", `"${PATH_CUT} files/canary.txt" keep`],
+  ])("sends nothing if more of the name can follow, and the Hub refuses what is left of it: %s", (text, left) => {
+    expect(projectText(text, { record: () => null, secrets: [] })).toBe("unclear-path");
+    expect(project(text)).toBeNull();
+    expect([isProjected(text, []), isProjected(left, [])]).toEqual([false, false]);
+    const copy = snapshot();
+    expect(() => parseContextUpdate({ ...copy, title: left }, [])).toThrow(TypeError);
+  });
+
+  it("takes the longest name that is a record of this copy, and keeps the text around it", () => {
+    const named = (text: string, ...names: string[]) => projectText(text, { record: (name) => (names.includes(name) ? "r" : null), secrets: [] });
+    const id = RECORD_REF + "r";
+    for (const name of ["2027-01-02_Phase 2. Results.md", "2027-01-02_회의. 기록.md", "2027-01-02_draft.md (Canary).md", "2027-01-02_a, b and c.md", "2027-01-02_what now? Next.md"]) {
+      for (const [before, after] of [["", ""], ["`", "`"], ["\"", "\""], ["“", "”"], ["(", ")"], ["[x](", ")"], ["[x](<", ">)"], ["[[", "]]"]]) {
+        expect(named(`See ${before}${name}${after} for 14 pools.`, name)).toEqual({ text: `See ${before}${id}${after} for 14 pools.`, cuts: 0 });
+        const gone = named(`See ${before}${name}${after} for 14 pools.`);
+        if (typeof gone === "object") expect(gone.text).toBe(`See ${before}${NAME_CUT}${after} for 14 pools.`);
+      }
+      // The short name is a record too.
+      expect(named(`${name} and 2027-01-02_draft.md, not README.md`, name, "2027-01-02_draft.md")).toEqual({ text: `${id} and ${id}, not README.md`, cuts: 0 });
+    }
+    const spaced = "2027-01-02_Phase 2. Results.md", other = "2027-01-03_Next.md";
+    expect(named(`${spaced}#private-section and ${other}`, spaced, other)).toEqual({ text: `${id} and ${id}`, cuts: 0 });
+    expect(named("\"2027-01-02_a.md. Canary.md\"", "2027-01-02_a.md")).toBe("unclear-path");
+  });
+
+  it("keeps separate records and ordinary references, even after a section link", () => {
+    const a = "2027-01-01_count-tide-pools.md", b = "2027-01-02_tide-pools-recounted.md";
+    for (const [raw, sent] of [
+      [`${a}#counts and ${b}`, `${ref} and ${RECORD_REF}${second}`],
+      [`"${a} and ${b}"`, `"${ref} and ${RECORD_REF}${second}"`],
+      [`"${a}#counts and ${b}"`, `"${ref} and ${RECORD_REF}${second}"`],
+      [`[counts](<${a}#two words> "Title")`, `[counts](<${ref}> "Title")`],
+      [`"${a} is wrong. See README.md"`, `"${ref} is wrong. See README.md"`],
+      [`See ${a} and [details](docs/results.md).`, `See ${ref} and [details](docs/results.md).`],
+      ["[link](</Users/example/a (b)/canary.md> (Title))", `[link](<${PATH_CUT}> (Title))`],
+      ["[link](/Users/example/a (b)/canary.md \"Title\")", `[link](${PATH_CUT} "Title")`],
+      ["[link](<2027-01-01_draft.md Canary.md> \"Title\")", `[link](<${NAME_CUT}> "Title")`],
+    ] as const) {
+      expect(project(raw)?.text, raw).toBe(sent);
+      expect(isProjected(sent, []), sent).toBe(true);
+    }
+  });
+
+  it("never exposes the tail of a missing record whose prefix is itself a record", () => {
+    const short = "2027-01-01_count-tide-pools.md";
+    for (const tail of [" Canary.md", " (Canary).md", ". Canary.md", " is canary. Canary.md", " Phase 2. Results.md", " 회의. 기록.md",
+      "에 Canary.md", " | Canary.md", " -> Canary.md", "? Canary.md", "# Canary.md"]) {
+      for (const [left, right] of [["", ""], ["`", "`"], ['"', '"'], ["“", "”"], ["[a](", ")"], ["[a](<", "> )"], ["[[", "]]"]] as const) {
+        const raw = left + short + tail + right;
+        for (const known of [[first], []]) {
+          const sent = project(raw, known);
+          if (sent) expect(sent, raw).toEqual({ text: left + NAME_CUT + right, cuts: 1 });
+        }
+        for (const marker of [NAME_CUT, ref]) {
+          const partial = left + marker + tail + right;
+          expect(isProjected(partial, []), partial).toBe(false);
+          expect(() => parseContextUpdate({ ...snapshot(), title: partial }, [])).toThrow(TypeError);
+        }
+      }
+    }
+  });
+
+  it.each([
+    ["/Users/example/a (b)/canary.md", `${PATH_CUT} (b)/canary.md`],
+    ["/Users/example/a (b/canary.md)", `${PATH_CUT} (b/canary.md)`],
+    ["/Users/example/a [b]/canary", `${PATH_CUT} [b]/canary`],
+    ["/Users/example/a (b) /canary", `${PATH_CUT} (b) /canary`],
+    ["/Users/example/a (b)/canary.md](x)", `${PATH_CUT} (b)/canary.md](x)`],
+    ["[a](/Users/example/a) (b)/canary.md", `[a](${PATH_CUT}) (b)/canary.md`],
+    ["[a](</Users/example/a> (b)/canary.md)", `[a](<${PATH_CUT}> (b)/canary.md)`],
+    ["[a](/Users/example/a (b))/canary.md)", `[a](${PATH_CUT} (b))/canary.md)`],
+    ["2027-01-01_draft.md (canary.md)", `${NAME_CUT} (canary.md)`],
+    ["2027-01-01_draft.md (b)/canary.md", `${NAME_CUT} (b)/canary.md`],
+    ["2027-01-01_draft [2. canary.md]", `${NAME_CUT} [2. canary.md]`],
+  ])("holds ambiguous brackets on both sides of the copy: %s", (raw, left) => {
+    expect(projectText(raw, { record: () => null, secrets: [] })).toBe("unclear-path");
+    for (const s of [raw, left]) {
+      expect(isProjected(s, []), s).toBe(false);
+      expect(() => parseContextUpdate({ ...snapshot(), title: s }, [])).toThrow(TypeError);
+    }
+  });
+
+  it("rejects a partial marker inside a Markdown destination, including angle brackets", () => {
+    for (const mark of [PATH_CUT, NAME_CUT, ref]) {
+      for (const tail of [" (b)/canary.md", " Canary.md", ". Canary.md", " (b) canary.md", "/canary"]) {
+        for (const address of [mark + tail, `<${mark}${tail}> "Title"`]) {
+          const partial = `[log](${address})`;
+          expect(isProjected(partial, []), partial).toBe(false);
+          expect(() => parseContextUpdate({ ...snapshot(), title: partial }, [])).toThrow(TypeError);
+        }
+      }
+    }
   });
 
   it("does not name a record that the user left out", () => {
