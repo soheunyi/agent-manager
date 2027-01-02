@@ -113,7 +113,7 @@ import { coordinatorActor } from "./hubCoordinator.ts";
 import { hubMap, hubCatalogRevision } from "./hubMap.ts";
 import { openWorkstreams } from "./hubWorkstreams.ts";
 import { connectPeerRelay } from "./hubPeerRelay.ts";
-import { startHubControl } from "./hubControl.ts";
+import { composeHubControl } from "./hubResearchStartup.ts";
 import { createPhoneProjectionServer, loadPhoneProjectionConfig } from "./phoneServer.ts";
 import { handlePhoneAdminRoute, type PhoneAdminRouteContext } from "./phoneAdminRoutes.ts";
 import { refreshHubAlerts, hubRuntime } from "./hubAlerts.ts";
@@ -226,6 +226,8 @@ const remoteMonitor = new RemoteHostMonitor({
 });
 /** Dedicated read-only M4c phone projection listener (strictly disabled by default). */
 const phoneConfig = loadPhoneProjectionConfig(process.env, PORT);
+// No authorized copy provider in this release. The environment alone cannot enable research.
+const startHubControl = composeHubControl({ database: () => registry.getDatabase(), releaseRoot: ROOT });
 const hubControl = startHubControl(phoneConfig, registry.phoneCredentials);
 const relayDirectory = path.join(homedir(), ".config", "agent-manager", "hub");
 // The local desktop database remains the phone and host authority. It
