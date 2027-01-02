@@ -286,6 +286,97 @@ describe("the projection", () => {
     }
   });
 
+  // A malformed title must be rejected even with its own correct digest.
+  function expectRefused(text: string) {
+    const update = { ...snapshot(), title: text };
+    expect(isProjected(text, []), text).toBe(false);
+    expect(() => parseContextUpdate({ ...update, digest: contextDigest(update) }, []), text).toThrow(TypeError);
+  }
+
+  it("projects one dated target as a unit, even if both halves also name real records", () => {
+    const a = "2027-01-01_draft.md", b = "2027-01-02_end.md";
+    const parts = [a, b].map(n => "record-" + textDigest(n));
+    for (const name of [`${a} Canary ${b}`, `${a} 회의. 기록 ${b}`, `${a} and ${b}`, `${a} Canary.md ${b}`, `${a} 2027-01-02_중간 Canary ${b}`]) {
+      const id = "record-" + textDigest(name);
+      for (const [left, right] of [["[[", "]]"], ["[[project-history/", "|Label]]"], ["`", "`"], ["``", "``"], ["<", ">"], ["[x](", ")"], ["[x](<", '> "Title")']] as const) {
+        const raw = left + name + right, prefix = left.replace("project-history/", "");
+        const linked = prefix + RECORD_REF + id + right;
+        expect(project(raw, [id, ...parts]), raw).toEqual({ text: linked, cuts: 0 });
+        expect(isProjected(linked, []), linked).toBe(true);
+        for (const known of [[], parts]) {
+          const sent = prefix + NAME_CUT + right;
+          expect(project(raw, known), raw).toEqual({ text: sent, cuts: 1 });
+          expect(isProjected(sent, [])).toBe(true);
+        }
+        expectRefused(raw);
+      }
+    }
+  });
+
+  it("keeps an exact multi-date target across a section link and drops the heading", () => {
+    const name = "2027-01-01_draft.md Canary #2027-01-02_end.md";
+    const id = "record-" + textDigest(name);
+    const raw = `[[${name}#private-section|Label]]`;
+    expect(project(raw, [id])).toEqual({ text: `[[${RECORD_REF}${id}|Label]]`, cuts: 0 });
+    expect(project(raw, [])).toEqual({ text: `[[${NAME_CUT}|Label]]`, cuts: 1 });
+    expectRefused(raw);
+  });
+
+  it("rejects a fragment between replacements in the text and title", () => {
+    for (const [left, right] of [["[[", "]]"], ["`", "`"], ['"', '"'], ["“", "”"], ["<", ">"], ["[x](", ")"], ["", ""]] as const) {
+      for (const part of [NAME_CUT, ref]) {
+        const text = left + part + " Canary " + NAME_CUT + right;
+        expect(projectText(text, { record: () => null, secrets: [] }), text).toBe("unclear-path");
+        expectRefused(text);
+      }
+    }
+    expectRefused(`[[${NAME_CUT} Canary]]`);
+    expectRefused(`[[Canary ${NAME_CUT}]]`);
+    expectRefused(`\`Canary ${ref}\``);
+    expectRefused(`"${ref} Canary. ${NAME_CUT}"`);
+    expectRefused(`[[${NAME_CUT} Canary 2027-01-02_end.md]]`);
+    expectRefused(`\`2027-01-01_draft.md Canary ${NAME_CUT}\``);
+    expectRefused(`\`${ref} Canary\``);
+    expectRefused(`[[${ref} Canary ${NAME_CUT}|label]]`);
+  });
+
+  it("preserves explicit lists and individually delimited references", () => {
+    const a = "2027-01-01_count-tide-pools.md", b = "2027-01-02_tide-pools-recounted.md";
+    for (const [left, sep, right] of [["`", ",", "`"], ["`", "; ", "`"], ["", " and ", ""], ['"', " and ", '"'],
+      ["[[", "]] and [[", "]]"], ["`", "` compared with `", "`"], ["[x](", ") and [y](", ")"]] as const) {
+      const raw = left + a + sep + b + right;
+      for (const [ids, x, y, cuts] of [[[first, second], ref, RECORD_REF + second, 0], [[first], ref, NAME_CUT, 1], [[], NAME_CUT, NAME_CUT, 2]] as const) {
+        const text = left + x + sep + y + right;
+        expect(project(raw, ids), raw).toEqual({ text, cuts });
+        expect(isProjected(text, []), text).toBe(true);
+      }
+    }
+  });
+
+  it("counts path components from History before keeping a relative destination", () => {
+    for (const prefix of ["../../", "./../../", ".././../", "..//.//../", "child/../../../", "../child/../../", "run(1)/../../../",
+      "a/b/.././../../../", "%2e%2e/.%2E/", "..%2f..%2F", "./../%2E/../"]) {
+      for (const [left, right] of [["[x](", ")"], ["[x](<", '> "Title")'], ["`", "`"], ["[[", "]]"], ["[1]: ", ""], ["**", "**."], ["", ""]] as const) {
+        const raw = left + prefix + "Canary.txt" + right, text = left + PATH_CUT + right;
+        expect(project(raw), raw).toEqual({ text, cuts: 1 });
+        expectRefused(raw);
+        expect(isProjected(text, []), text).toBe(true);
+      }
+    }
+    for (const raw of ["`cat ../../Canary.txt`", "../a b/../../Canary.txt"]) {
+      expect(project(raw)).toBeNull();
+      expectRefused(raw);
+    }
+    expect(project("[x](<../a b/../../Canary.txt> \"Title\")")?.text).toBe(`[x](<${PATH_CUT}> "Title")`);
+    for (const dest of ["../src/model.py", "./../src/model.py", ".././src/model.py", "dir/../../src/model.py",
+      "./out/.././../src/model.py", "../src/../model.py", "../.hidden/file", "../.../file", "https://example.org/a/../../../b"]) {
+      for (const raw of [dest, `[model](${dest} "Title")`, `\`${dest}\``]) {
+        expect(project(raw), raw).toEqual({ text: raw, cuts: 0 });
+        expect(isProjected(raw, []), raw).toBe(true);
+      }
+    }
+  });
+
   it("does not name a record that the user left out", () => {
     expect(project("see 2027-01-01_count-tide-pools)/canary.txt")).toBeNull();
     expect(project("[a](2027-01-01_count-tide-pools.md)", [second])).toEqual({ text: `[a](${NAME_CUT})`, cuts: 1 });

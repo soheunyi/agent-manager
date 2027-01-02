@@ -94,10 +94,27 @@ const SECRET_LIKE = new RegExp(
 );
 
 // Where a local path starts, and where the name of a dated record does (also percent-encoded or with a Markdown escape).
-const PLACE = String.raw`(?<![\w.~/-])(?:(?:file:\/\/)?\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\/|~\/|(?:\.\.\/){2,})`;
+const PLACE = String.raw`(?<![\w.~/-])(?:(?:file:\/\/)?\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\/|~\/)`;
 const DAY = String.raw`\d{4}-\d\d-\d\d(?:\\?_|%5F)`;
 const END = String.raw`(?:\.|%2E)md(?![0-9a-z])`;
 const LOCAL = new RegExp(PLACE, "i");
+const PARENT = /(?:\\?\.|%2e){2}/i;
+
+/** Read a relative destination from project-history/, one level below the
+ * project root. Only inspect its components, without opening or rewriting it. */
+function leavesProject(destination: string): boolean {
+  if (!PARENT.test(destination) || /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(destination)) return false;
+  const path = destination.split(/[?#]/, 1)[0]!.replace(/\\([./])/g, "$1")
+    .replace(/%2e/gi, ".").replace(/%2f/gi, "/");
+  let depth = 1;
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    depth += part === ".." ? -1 : 1;
+    if (depth < 0) return true;
+  }
+  return false;
+}
+
 const DATED = new RegExp(DAY, "i");
 const HAS_END = new RegExp(END, "i");
 const ENDS = new RegExp(END, "gi");
@@ -124,14 +141,28 @@ const LOOSE = /[)\]}"'`”’」』）》*_~.:!?…]*(?:(?<=:)\d|(?<=\])[([]|[,;
 const SENTENCE = /[.!?。]\s/;
 /** What an earlier round put in, or the laptop did. More of a name or a path can still be behind it. */
 const MARK = /\[(?:local path|History name) left out\]|atlas-record:[\w-]+/i;
+// A wiki link or angle destination holds one target. A code span may
+// explicitly list several, but every entry must stand on its own.
+const SIMPLE_RECORD = new RegExp(String.raw`^(?:\./)?(?:project-history/)?${DAY}[^\s/,;+&]*${END}$`, "i");
+const isMark = (s: string) => s.match(MARK)?.[0] === s;
+function explicitList(text: string, projected: boolean) {
+  const items = text.split(/[,;+&]+/);
+  return items.length > 1 && items.every(item => projected ? isMark(item.trim()) : SIMPLE_RECORD.test(item.trim()));
+}
+
 // Allow for a percent-encoded filename as well as a literal one. Bound the
 // search for a *known* record. Never use that limit to bless an unknown suffix.
 const LONGEST = 255 * 12;
 const PARTICLE = String.raw`(?:에서|에는|에도|에|의|은|는|이|가|을|를|과|와|으로|로|도|만|까지|부터|처럼|보다)`;
+const AFTER_REFERENCE = new RegExp(String.raw`^(?::\d+(?:[-:]\d+)?)?${PARTICLE}{0,2}`, "u");
+function separated(gap: string) {
+  const join = gap.replace(AFTER_REFERENCE, "").trim();
+  return !join || /^(?:[,;+&]+|and|or|vs\.?|then|from|to|with|및|또는|그리고|→|->)$/iu.test(join);
+}
 const VERB = "is|are|was|were|has|had|have|does|did|can|will|should|says|said|shows|showed|gives|gave|contains|uses|used|replaces|replaced";
 // Punctuation and a capital letter alone can be part of a filename. Keep a
 // separate file reference introduced explicitly in the next sentence.
-const READ_FILE = /[.!?。]\s+(?:see|read|open|check|consult|compare|refer to)\s+[^\s/]+$/iu;
+const READ_FILE = /[.!?。]\s+(?:see|read|open|check|consult|compare|refer to)\s+[^\s/]*$/iu;
 const CONTRAST = /^,\s+(?:not|rather than)\s+[^\s/]+$/iu;
 const KOREAN_SENTENCE = new RegExp(String.raw`^${PARTICLE}{1,2}\s+.+[.!?。]\s+[^\s/]+$`, "u");
 const PREDICATE = new RegExp(String.raw`^\s+(?:${VERB})\b`, "iu");
@@ -173,7 +204,7 @@ export function projectText(source: string, { record, secrets }: ProjectionInput
   const lines: string[] = [], all = source.split("\n");
   for (let [i, line] of all.entries()) {
     // A replacement can uncover a path that touched it, so go on until nothing changes. Each round leaves fewer.
-    while (LOCAL.test(line) || DATED.test(line) || MARK.test(line)) {
+    while (LOCAL.test(line) || PARENT.test(line) || DATED.test(line) || MARK.test(line)) {
       const next = projectLine(line, all[i + 1] ?? "", record);
       if (!next) return "unclear-path";
       cuts += next.cuts;
@@ -188,8 +219,8 @@ export function projectText(source: string, { record, secrets }: ProjectionInput
 /** Null if the end of something is not clear. `below` is the next line. */
 function projectLine(line: string, below: string, record: ProjectionInput["record"]): Projected | null {
   const { pair, quotes, extra, last, inside } = signs(line);
-  const starts = new RegExp(`(?<mark>${MARK.source})|(?<path>${PLACE})|(?<day>${DAY})|\\]\\(`, "gi");
-  let text = "", done = 0, cuts = 0, stop = -1, md = -1;
+  const starts = new RegExp(`(?<mark>${MARK.source})|(?<path>${PLACE})|(?<parent>${PARENT.source})|(?<day>${DAY})|\\]\\(`, "gi");
+  let text = "", done = 0, cuts = 0, stop = -1, md = -1, checkedPath = 0;
   const put = (start: number, end: number, { by, keep }: Replacement) => {
     text += line.slice(done, start) + by + keep;
     if (by === PATH_CUT || by === NAME_CUT) cuts++;
@@ -237,6 +268,17 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
       } else if (/[,;+&]/.test(c) && at(SPLIT, line, i)) break;
     }
     return { end: i, spaced };
+  };
+  // Balanced brackets within a folder name still belong to the path.
+  const firstComponent = (at: number) => {
+    while (at > done) {
+      const c = line[at - 1]!;
+      const open = CLOSERS.includes(c) ? pair.get(at - 1) : undefined;
+      if (open !== undefined && open >= done) { at = open; continue; }
+      if (/[\s`"'<>()[\]|“”‘’「」『』（）《》:=,;]/.test(c)) break;
+      at--;
+    }
+    return at;
   };
   /** The sign that ended the name can be a part of it: it closes nothing, or more follows without a space. */
   const broken = (end: number) => {
@@ -314,13 +356,40 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
     return (kind !== "cut" && PREDICATE.test(before) && READ_FILE.test(before)) ||
       KOREAN_SENTENCE.test(before) || (kind === "record" && CONTRAST.test(before));
   };
+  const tight = (start: number) => line[start - 1] === "`" ? "code" :
+    line[start - 1] === "<" ? "angle" : line.slice(start - 2, start) === "[[" ? "wiki" : null;
+  // The first parent component or a leftover replacement may be in the
+  // middle of a target containing spaces. Recover the enclosing bounds.
+  const enclosedTarget = (i: number) => {
+    const end = inside(i), open = pair.get(end);
+    if (open !== undefined && line[open] === "[" && pair.get(open - 1) === end + 1 && line[open - 1] === "[")
+      return { start: open + 1, end };
+    for (const [sign, positions] of quotes) {
+      if (sign[0] !== "`") continue;
+      const next = after(positions, i);
+      if (next % 2 && next < positions.length) return { start: positions[next - 1]! + sign.length, end: positions[next]! };
+    }
+  };
+  // A date or a replacement alone does not establish a boundary. Only
+  // explicitly separated references can be split inside the same text.
+  const marks = /\[History name left out\]|atlas-record:[\w-]+/gi;
+  let nextMark = -1;
   const goesOn = (start: number, from: number, known: boolean) => {
     if (bracketTail(from)) return true;
     if (bold(start, from)) return false;
     const end = laterName(from);
+    if (nextMark < from) nextMark = at(marks, line, from)?.index ?? Infinity;
+    if (nextMark < scope(from) && (end < 0 || nextMark < end) && !apart(from, nextMark)) {
+      const gap = line.slice(from, nextMark);
+      if (!(table && /\s\|\s/.test(gap)) && !separated(gap) && !DATED.test(gap) &&
+          !(known && PREDICATE.test(gap) && READ_FILE.test(gap))) return true;
+    }
     if (end < 0 || prose(from, end, known ? "record" : "cut")) return false;
     const between = line.slice(from, end);
-    return !DATED.test(between) && !MARK.test(between);
+    const day = between.search(DATED);
+    if (day < 0) return !MARK.test(between);
+    // A prefix attached to the second date will be cut along with it.
+    return !separated(between.slice(0, day).replace(/[^\s,;+&]+$/, ""));
   };
 
   /** Something that looks like a file touches the closing sign at `end`, so the sign can be a part of one longer name. */
@@ -339,7 +408,7 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
     if (bold(start, from) || /^[*_~]*\s+(?:->|→)/.test(rest)) return false;
     if (boundary < line.length && glued(boundary)) return true;
     for (let word = words.exec(rest); word; word = words.exec(rest)) {
-      if ((table && word[0] === "|") || LOCAL.test(word[0]) || DATED.test(word[0]) || MARK.test(rest.slice(word.index, word.index + 90))) return false;
+      if ((table && word[0] === "|") || LOCAL.test(word[0]) || leavesProject(word[0]) || DATED.test(word[0]) || MARK.test(rest.slice(word.index, word.index + 90))) return false;
       if (bracketTail(from + word.index + word[0].length)) return true;
       const plain = word[0].replace(/^["'`“‘(\[*_~]+|[.,;:!?…"'`”’)\]*_~]+$/g, "");
       const file = FILE.test(plain) || (/[^/]\/./.test(plain) && !FOLDER_OVER.test(rest));
@@ -363,15 +432,25 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
   };
 
   for (let found = starts.exec(line); found; found = starts.exec(line)) {
-    const { path, day, mark } = found.groups!;
+    const { path, parent, day, mark } = found.groups!;
     if (mark !== undefined) {
       const end = starts.lastIndex;
       const close = around(found.index);
       if (close ? !close.sure : unclosed(found.index) || wrapped(found.index)) return null;
+      const bounds = close && tight(found.index) ? { start: found.index, end: close.end } : enclosedTarget(found.index);
+      if (bounds) {
+        const form = tight(bounds.start), target = line.slice(bounds.start, bounds.end).trim();
+        const alias = form === "wiki" && target.startsWith(mark + "|") && !MARK.test(target.slice(mark.length));
+        if (!alias && target !== mark) {
+          if (form !== "code" || !explicitList(target, true)) return null;
+          starts.lastIndex = bounds.end;
+          continue;
+        }
+      }
       if (mark.toLowerCase() === PATH_CUT ? pathGoesOn(found.index, end) : goesOn(found.index, end, mark.toLowerCase().startsWith(RECORD_REF))) return null;
       continue;
     }
-    if (path === undefined && day === undefined) {
+    if (path === undefined && parent === undefined && day === undefined) {
       // A Markdown link. All of its address belongs together, also with brackets and spaces in it.
       const open = found.index + 1, close = around(open + 1);
       if (!close) continue;
@@ -379,19 +458,51 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
       // The sender replaces the entire destination. Inspect the interior
       // before treating angle brackets or a quoted title as a boundary.
       if (MARK.test(url)) {
-        if (!close.sure || url.match(MARK)?.[0] !== url) return null;
+        if (!close.sure || !isMark(url)) return null;
         starts.lastIndex = address.end;
         continue;
       }
-      const by = LOCAL.test(url) ? LOCAL_CUT : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
+      const by = LOCAL.test(url) || leavesProject(url) ? LOCAL_CUT : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
       if (!close.sure && (by || (DATED.test(url) && nextEnd(close.end) < Infinity))) return null;
-      if (!by) continue;
+      if (!by) {
+        // Do not resolve a suffix of a complete, already checked link again.
+        checkedPath = address.end;
+        continue;
+      }
       put(address.start, address.end, by);
       continue;
     }
 
-    if (path !== undefined) {
-      const start = found.index, close = around(start), sign = line[start - 1] ?? "";
+    if (path !== undefined || parent !== undefined) {
+      let start = found.index, suffix = 0;
+      if (parent !== undefined) {
+        // Start at the first component, including folders before the first
+        // parent step. Check a long run of parent steps only once.
+        if (start < checkedPath) continue;
+        const bounds = enclosedTarget(start);
+        if (bounds && bounds.start >= done) start = bounds.start;
+        else start = firstComponent(start);
+        checkedPath = closing(start - 1)?.end ?? bare(start).end;
+        const token = line.slice(start, checkedPath);
+        const wrapper = /^(?:\*{1,3}|_{1,3}|~~)/.exec(token)?.[0];
+        if (wrapper) {
+          const plain = token.replace(/[.,;:!?]+$/, "");
+          if (plain.endsWith(wrapper)) {
+            suffix = wrapper.length + token.length - plain.length;
+            start += wrapper.length;
+          }
+        }
+        const candidate = line.slice(start, checkedPath - suffix);
+        if (!leavesProject(candidate)) {
+          // A code span might be a command containing a path. Conversely,
+          // two bare words may be one path with a space in a folder name.
+          if (/\s/.test(candidate) && candidate.split(/\s+/).some(leavesProject)) return null;
+          const tail = /^[ \t]+([^\s`"'<>]+)/.exec(line.slice(checkedPath))?.[1];
+          if (!suffix && tail && PARENT.test(tail) && !leavesProject(tail) && leavesProject(candidate + " " + tail)) return null;
+          continue;
+        }
+      }
+      const close = around(start), sign = line[start - 1] ?? "";
       if (close) {
         if (!close.sure || (!/[`<]/.test(sign) && SENTENCE.test(line.slice(start, close.end)))) return null;
         put(start, close.end, LOCAL_CUT);
@@ -399,10 +510,11 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
       }
       if (unclosed(start) || wrapped(start)) return null;
       let { end, spaced } = bare(start);
+      end -= suffix;
       // "/Users/example/My files/a b.txt": take what still looks like a path.
       for (let more; !spaced && !/[.,;:!?]/.test(line[end - 1]!) && (more = at(MORE_PATH, line, end)) && !LOCAL.test(line.slice(end, end + more[0].length + 12)); ) ({ end, spaced } = bare(end + more[0].length));
       if (spaced || broken(end)) return null;
-      while (/[.,;:!?]/.test(line[end - 1]!)) end--;
+      while (/[.,;:!?]/.test(line[end - 1]!) && !line.endsWith("/..", end)) end--;
       if (pathGoesOn(start, end)) return null;
       put(start, end, LOCAL_CUT);
       continue;
@@ -414,19 +526,33 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
     start += /^(?:.*[:=,;](?!\/))?(?:[*_~]+|[^\x00-\x7f]+$)?/.exec(line.slice(start, found.index))![0].length;
     const close = around(start);
     if (close) {
-      const whole = line.slice(start, close.end);
+      const form = tight(start);
+      const enclosed = line.slice(start, close.end);
+      // A wiki label is display text. Leave it outside the target.
+      const label = form === "wiki" ? enclosed.indexOf("|") : -1;
+      const whole = label >= 0 && !HAS_END.test(enclosed.slice(label)) ? enclosed.slice(0, label) : enclosed;
       const spaces = /\s/.test(whole), first = spaces ? whole.slice(0, whole.search(/\s/)) : whole;
       const by = nameOf(whole, found.index - start, record);
       const known = by?.by.startsWith(RECORD_REF);
-      // Code, "<…>" and "[[…]]" hold one name, whatever is in it. Quotes and brackets can also hold a sentence that starts with one.
-      const tight = /[`<]/.test(line[start - 1]!) || line.slice(start - 2, start) === "[[", another = DATED.test(line.slice(starts.lastIndex, close.end));
-      const one = !spaces || (ENDS_WITH.test(whole) && !another && (tight || (!HAS_END.test(first) && !SENTENCE.test(whole))));
-      if (by && (known || one) && !LIST.test(whole)) {
+      if (form && by) {
         if (!close.sure) return null;
-        put(start, close.end, by);
-        continue;
+        // Resolve the entire name before considering a list. Omitting the
+        // record must never expose a word between two apparent filenames.
+        if (known || form !== "code" || !explicitList(whole, false)) {
+          if (!known && spaces && !ENDS_WITH.test(whole)) return null;
+          put(start, start + whole.length, by);
+          continue;
+        }
+      } else {
+        // Quotes and brackets can enclose prose or a list of references.
+        const another = DATED.test(line.slice(starts.lastIndex, close.end));
+        const one = !spaces || (ENDS_WITH.test(whole) && !another && !HAS_END.test(first) && !SENTENCE.test(whole));
+        if (by && (known || one) && !LIST.test(whole)) {
+          if (!close.sure) return null;
+          put(start, close.end, by);
+          continue;
+        }
       }
-      if (by && tight && !another) return null;
     } else if (wrapped(start)) return null;
     const known = longest(line, start, found.index, scope(start), record);
     if (known && !LIST.test(line.slice(start, known.end))) {
@@ -474,17 +600,22 @@ interface Replacement {
 function longest(line: string, start: number, day: number, until: number, record: ProjectionInput["record"]): { end: number; by: Replacement } | null {
   if (!OWN_FOLDER.test(line.slice(start, day))) return null;
   const part = line.slice(day, Math.min(until, day + LONGEST));
-  let best: { end: number; by: Replacement } | null = null, previous = 0;
+  let best: { end: number; by: Replacement } | null = null, firstEnd = 0;
   for (let md = at(ENDS, part, 0); md; md = at(ENDS, part, md.index + 1)) {
-    // Once another dated reference starts, leave it for the outer scan.
-    if (previous && DATED.test(part.slice(previous, md.index))) break;
-    previous = md.index + md[0].length;
-    const written = part.slice(0, previous);
+    // Leave an explicit second reference for the outer scan. Otherwise
+    // another date can be part of this exact name.
+    if (firstEnd) {
+      const gap = part.slice(firstEnd, md.index), next = gap.search(DATED);
+      if (next >= 0 && separated(gap.slice(0, next))) break;
+    }
+    const end = md.index + md[0].length;
+    firstEnd ||= end;
+    const written = part.slice(0, end);
     if (!/\s/.test(written)) continue;
     // Only an exact match can extend a record across spaces. Looking up a
     // prefix before '#' here would swallow the next record on the line.
     const id = record(plainName(written));
-    if (id !== null) best = { end: day + previous, by: { by: RECORD_REF + id, keep: "" } };
+    if (id !== null) best = { end: day + end, by: { by: RECORD_REF + id, keep: "" } };
   }
   return best;
 }
@@ -498,8 +629,13 @@ function nameOf(whole: string, day: number, record: ProjectionInput["record"]): 
   const page = name.replace(/[#?].*$/, "");
   const suffix = name.slice(page.length);
   const another = /\s/.test(suffix) && (HAS_END.test(suffix) || DATED.test(suffix));
-  const id = find(exact) ?? (HAS_END.test(page) && !another ? find(page) : null);
-  if (id !== null) return { by: RECORD_REF + id, keep: find(exact) === null ? "" : keep };
+  const full = find(exact);
+  if (full !== null) return { by: RECORD_REF + full, keep };
+  // An earlier '#' can be part of a dated filename. Try the complete
+  // target immediately before a final fragment before considering a prefix.
+  const target = /^(.*(?:\.|%2e)md)\s*[#?][^\s]*$/i.exec(name)?.[1];
+  const id = (target ? find(target) : null) ?? (HAS_END.test(page) && !another ? find(page) : null);
+  if (id !== null) return { by: RECORD_REF + id, keep: "" };
   if (HAS_END.test(name)) return { by: NAME_CUT, keep };
   const stem = STEM.exec(name)?.[0], known = stem === undefined ? null : find(stem + ".md");
   if (known === null) return null;
