@@ -329,21 +329,29 @@ function normalizeEntry(entry: LaptopFallbackProjectEntry): LaptopFallbackProjec
 
 async function assertRootIdentity(root: string, expected: LaptopFallbackDirectoryIdentity): Promise<void> {
   let st;
-  try { st = await fs.lstat(root, { bigint: true }); } catch {
-    throw new RegistryError(409, "project folder is missing or unreadable; explicit rebinding is required");
+  try { st = await fs.lstat(root, { bigint: true }); } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new RegistryError(409, "project folder is currently missing or moved; retry once the original folder returns or explicitly rebind it");
+    }
+    throw new RegistryError(409, "project folder is unreadable; retry once the original folder is accessible or explicitly rebind it");
   }
   if (st.isSymbolicLink() || !st.isDirectory() || st.dev.toString() !== expected.dev || st.ino.toString() !== expected.ino) {
-    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required");
+    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required (existing path-based Research Map notes persist unless cleared)");
   }
 }
 
 function assertRootIdentitySync(root: string, expected: LaptopFallbackDirectoryIdentity): void {
   let st;
-  try { st = lstatSync(root, { bigint: true }); } catch {
-    throw new RegistryError(409, "project folder is missing or unreadable; explicit rebinding is required");
+  try { st = lstatSync(root, { bigint: true }); } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new RegistryError(409, "project folder is currently missing or moved; retry once the original folder returns or explicitly rebind it");
+    }
+    throw new RegistryError(409, "project folder is unreadable; retry once the original folder is accessible or explicitly rebind it");
   }
   if (st.isSymbolicLink() || !st.isDirectory() || st.dev.toString() !== expected.dev || st.ino.toString() !== expected.ino) {
-    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required");
+    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required (existing path-based Research Map notes persist unless cleared)");
   }
 }
 

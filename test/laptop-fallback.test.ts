@@ -2255,7 +2255,20 @@ finally:
     expect(openReplaced.status).toBe(409);
     expect(opened).toEqual([]);
 
-    // 3. Index entries missing rootIdentity are rejected at index creation.
+    // 3. Missing folder returns unavailable suggesting retry if the original returns, then succeeds once original returns.
+    fs.renameSync(env.projectRootA, replacementB);
+    const viewMissing = await rawRequest(server.port, { path: "/api/fallback/atlas/proj-drains-01", headers: { authorization: `Bearer ${token}` } });
+    expect(viewMissing.status).toBe(200);
+    expect(viewMissing.json).toMatchObject({
+      state: "unavailable",
+      reason: expect.stringMatching(/retry once the original folder returns/i),
+    });
+    fs.renameSync(movedA, env.projectRootA);
+    const viewReturned = await rawRequest(server.port, { path: "/api/fallback/atlas/proj-drains-01", headers: { authorization: `Bearer ${token}` } });
+    expect(viewReturned.status).toBe(200);
+    expect(viewReturned.json).toMatchObject({ state: "ready", root: env.projectRootA });
+
+    // 4. Index entries missing rootIdentity are rejected at index creation.
     expect(() =>
       createLaptopFallbackProjectIndex([
         {
