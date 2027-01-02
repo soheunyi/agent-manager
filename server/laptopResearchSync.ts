@@ -65,7 +65,19 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
     return { state: "complete", sourceGeneration: source, projects };
   }
 
-  const sync = openResearchSync({ home, directory, bindings, onPending: schedule });
+  const sync = openResearchSync({
+    home, directory, bindings, onPending: schedule,
+    bindingCurrent({ projectId, root, chosenAt }) {
+      if (!usable()) return false;
+      try {
+        const selected = db.prepare(`SELECT p.root, p.chosen_at FROM main.atlas_projects p
+          JOIN main.workstreams w ON p.workstream_id=w.id WHERE w.id=?`).get(projectId);
+        if (selected?.root === root && selected.chosen_at === chosenAt) return true;
+      } catch { /* A broken or incomplete inventory must pause delivery. */ }
+      void refresh();
+      return false;
+    },
+  });
   source = sync.sourceGeneration;
 
   function usable() {
@@ -87,9 +99,9 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
     queueMicrotask(() => {
       scheduled = false;
       if (!usable()) return;
-      void sync.drain(async (work, signal) => {
+      void sync.drain(async (work, signal, checked) => {
         if (!usable() || signal.aborted) return null;
-        const reply = await deliver(work, signal);
+        const reply = await deliver(work, signal, checked);
         return !signal.aborted && usable() ? reply : null;
       }).catch(() => { if (!closed) suspend(); });
     });

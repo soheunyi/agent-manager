@@ -21,6 +21,8 @@ const maxMarkdown = 2_000_000; // Same per-record limit as loadRecords.
 const maxTotal = 128 * 1024 * 1024; // Bound retained bytes, never truncate to fit.
 const maxFiles = 5_000;
 const hash = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
+/** Local change detection only. Watch and delivery must compare the same fields. */
+export const researchRevision = (metadata: unknown) => hash(JSON.stringify(metadata));
 type Omission = "link" | "too-large" | "not-text";
 
 async function optionalStat(file: string) {

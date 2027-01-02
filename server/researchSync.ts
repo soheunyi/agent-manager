@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { ResearchQueue, type LocalWork, type Observation } from "./researchQueue.ts";
 import { watchResearch } from "./researchWatch.ts";
+import { readResearchSource, researchRevision } from "./researchSource.ts";
 
 interface Project {
   readonly projectId: string;
@@ -24,25 +25,34 @@ export interface ResearchSyncOptions {
   bindings(): ResearchInventory | Promise<ResearchInventory>;
   /** Schedule a local pass when work is newly eligible, including after a revoke. */
   onPending?(): void;
+  /** Synchronous check of the host's committed selection, without reading project files. */
+  bindingCurrent?(project: Readonly<Project>): boolean;
+}
+
+type Capture = Extract<Awaited<ReturnType<typeof readResearchSource>>, { metadata: unknown }>;
+/** Available to the local adapter during this attempt only. No file enumeration or paths. */
+export interface CheckedChange extends Pick<Capture, "metadata" | "localText"> {
+  /** Repeat after asynchronous work and before an effect. False means discard the result. */
+  revalidate(): Promise<boolean>;
 }
 
 /** Laptop adapter only. Return the offered ticket after confirmation, null for retry.
  * Recheck the signal before committing. Never export the local observation or ticket. */
-export type DeliverResearch = (work: LocalWork, signal: AbortSignal) => Promise<number | null>;
+export type DeliverResearch = (work: LocalWork, signal: AbortSignal, checked?: CheckedChange) => Promise<number | null>;
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 function inventory(input: ResearchInventory, home: string) {
   if (input.state !== "complete" || !Array.isArray(input.projects) ||
       !Number.isSafeInteger(input.sourceGeneration) || input.sourceGeneration < 1) return null;
-  const roots = new Map<string, string>();
+  const roots = new Map<string, Project>();
   const fingerprints = new Map<string, string>();
   for (const { projectId, root, chosenAt } of input.projects) {
     if (typeof projectId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId) ||
         roots.has(projectId) || typeof root !== "string" || !path.isAbsolute(root) ||
         root.includes("\0") || path.resolve(root) !== root ||
         (chosenAt !== undefined && !Number.isSafeInteger(chosenAt))) return null;
-    roots.set(projectId, root);
+    roots.set(projectId, { projectId, root, chosenAt });
     fingerprints.set(projectId, digest(JSON.stringify(chosenAt === undefined ? [home, root] : [home, root, chosenAt])));
   }
   const hash = digest(JSON.stringify([...fingerprints].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
@@ -56,11 +66,11 @@ interface Active {
   ready: boolean;
 }
 
-export function openResearchSync({ directory, home, bindings, onPending }: ResearchSyncOptions) {
+export function openResearchSync({ directory, home, bindings, onPending, bindingCurrent }: ResearchSyncOptions) {
   const queue = new ResearchQueue(directory);
   const active = new Map<string, Active>();
   const sending = new Map<string, { controller: AbortController; generation: string; revoke: boolean }>();
-  let roots = new Map<string, string>();
+  let roots = new Map<string, Project>();
   let request = 0;
   let closed = false;
 
@@ -101,7 +111,7 @@ export function openResearchSync({ directory, home, bindings, onPending }: Resea
     const retired: AbortController[] = [];
     for (const { projectId: id, generation, enabled } of queue.bindings()) {
       const previous = active.get(id);
-      const root = roots.get(id);
+      const root = roots.get(id)?.root;
       if (previous?.generation === generation && enabled && root) continue;
       previous?.watch.stop();
       active.delete(id);
@@ -163,6 +173,36 @@ export function openResearchSync({ directory, home, bindings, onPending }: Resea
     applyBindings();
   }
 
+  async function offer(work: LocalWork, signal: AbortSignal, controller: AbortController, deliver: DeliverResearch) {
+    if (work.kind !== "change") return deliver(work, signal);
+    const id = work.projectId;
+    const entry = active.get(id);
+    const project = roots.get(id);
+    if (!entry || !project || entry.generation !== work.generation) return null;
+    const current = () => !closed && !signal.aborted && sending.get(id)?.controller === controller &&
+      active.get(id) === entry && entry.ready && (bindingCurrent?.(project) ?? true);
+
+    // The previous revoke can finish before the watch sees an atomic save. A queue
+    // ticket alone cannot authorize handing the old observation to the publisher.
+    const read = async () => {
+      if (!current()) return null;
+      const result = await readResearchSource(project.root, home).catch(() => null);
+      if (!current()) return null;
+      if (result?.state === "complete" && researchRevision(result.metadata) === work.revision) return result;
+      entry.ready = false;
+      entry.watch.reconfirm();
+      cancel(id);
+      return null;
+    };
+    const checked = await read();
+    if (!checked || !current()) return null;
+    return deliver(work, signal, {
+      metadata: checked.metadata,
+      localText: checked.localText,
+      revalidate: async () => (await read()) !== null && current(),
+    });
+  }
+
   /** One attempt per project per pass. A stalled project does not block another one's revoke. */
   async function drain(deliver: DeliverResearch, until?: AbortSignal) {
     checkOpen();
@@ -196,7 +236,7 @@ export function openResearchSync({ directory, home, bindings, onPending }: Resea
         if (signal.aborted) return false;
         let reply;
         try {
-          reply = await Promise.race([interrupted, deliver(Object.freeze(work), signal)]);
+          reply = await Promise.race([interrupted, offer(Object.freeze(work), signal, controller, deliver)]);
         } catch {
           return false;
         }

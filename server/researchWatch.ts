@@ -1,10 +1,9 @@
 // One laptop project per watch. A directory event is a hint. Only a complete local
 // read can announce a change, and no source paths or prose cross the callback boundary.
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { mapPath } from "./researchMap.ts";
-import { readResearchSource } from "./researchSource.ts";
+import { readResearchSource, researchRevision } from "./researchSource.ts";
 
 const settleMs = 200;
 const pollMs = 30_000;
@@ -140,7 +139,7 @@ export function watchResearch(
       // A save, wake or reconnect arrived during the read. Use the queued scan
       // rather than publishing a potentially stale capture or consuming a reconnect.
       if (queued) return;
-      const revision = createHash("sha256").update(JSON.stringify(result.metadata)).digest("hex");
+      const revision = researchRevision(result.metadata);
       if (force || problem !== null || revision !== last?.revision) {
         const change = Object.freeze({ revision, observedAt: Date.now() });
         force = false;
@@ -193,6 +192,13 @@ export function watchResearch(
   request("now");
   return {
     wake: () => request("now"),
+    // A delivery check saw different bytes before this watch's next scan.
+    // Keep the normal settle window but announce even a revert to the same bytes.
+    reconfirm() {
+      if (signal.aborted) return;
+      force = true;
+      request("soon");
+    },
     reconnect() {
       if (signal.aborted) return;
       force = true;
