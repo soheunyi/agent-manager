@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -25,7 +25,7 @@ import { Registry } from "../server/registry.ts";
 import { logicalStateDigest } from "../server/registryBackup.ts";
 import { sourceMarker } from "../server/registryTransfer.ts";
 import { reserveServiceProfile } from "../server/registryWriter.ts";
-import { decodeMap, loadMap, mapPath } from "../server/researchMap.ts";
+import { decodeMap, loadMap, mapPath, saveMap } from "../server/researchMap.ts";
 
 // Synthetic temporary profiles only. No real user projects, credentials or Hub processes.
 const onMac = process.platform === "darwin";
@@ -1701,5 +1701,240 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       await new Promise<void>((resolve) => normalServer.close(() => resolve()));
       normalReg.close();
     }
+  });
+
+  it("serializes final synchronous map rename with cross-process SQLite seal read locks, blocks competing unseal writers, preserves same-process POSIX locks, and keeps 4-arg saveMap intact", async () => {
+    const env = createSyntheticProfile("sealed");
+    const authFile = env.authorityFile;
+    const regFile = env.registryFile;
+
+    const runCompetingSql = (dbFile: string, sql: string): string =>
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+          import { DatabaseSync } from "node:sqlite";
+          const d = new DatabaseSync(process.argv[1]);
+          d.exec("PRAGMA busy_timeout=0");
+          try { d.exec(process.argv[2]); process.stdout.write("COMMIT"); }
+          catch (e) { process.stdout.write("BUSY:" + (e instanceof Error ? e.message : String(e))); }
+          finally { d.close(); }
+          `,
+          dbFile,
+          sql,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    const probeFcntl = (dbFile: string): string =>
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+        print("LOST")
+    except BlockingIOError:
+        print("HELD")
+finally:
+    os.close(fd)
+`,
+          dbFile,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    let authCompete = "";
+    let regCompete = "";
+    let authLock = "";
+    let regLock = "";
+    let runCompeteProbe = true;
+    let swapSymlinkOnReplace = false;
+    const decoyFile = path.join(env.home, "decoy-map.md");
+    fs.writeFileSync(decoyFile, "DECOY-UNTOUCHED\n", { mode: 0o600 });
+
+    const token = generateFallbackToken();
+    const authHdr = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const server = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      token,
+      projectIndex: [
+        {
+          projectId: "proj-lock",
+          name: "Locked Seal",
+          root: env.projectRootA,
+          notePath: mapPath(env.projectRootA, env.home),
+          historyPath: path.join(env.projectRootA, "project-history"),
+        },
+      ],
+      onBeforeMapReplace: () => {
+        if (swapSymlinkOnReplace) {
+          fs.unlinkSync(mapPath(env.projectRootA, env.home));
+          fs.symlinkSync(decoyFile, mapPath(env.projectRootA, env.home));
+          return;
+        }
+        if (!runCompeteProbe) return;
+        authCompete = runCompetingSql(authFile, "BEGIN IMMEDIATE; UPDATE outgoing SET challenge=NULL; COMMIT;");
+        regCompete = runCompetingSql(regFile, "BEGIN IMMEDIATE; DELETE FROM hub_cutover_hold; COMMIT;");
+        authLock = probeFcntl(authFile);
+        regLock = probeFcntl(regFile);
+      },
+    });
+    activeServers.push(server);
+
+    const view1 = await rawRequest(server.port, { path: "/api/fallback/atlas/proj-lock", headers: { authorization: `Bearer ${token}` } });
+    expect(view1.status).toBe(200);
+    const rev1 = (view1.json as { revision: string }).revision;
+
+    // 1. Cross-process serialization: competing unseal writers on BOTH DBs MUST block during final renameSync!
+    const saved = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-lock/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n-ser", "serialized")], edges: [] } }),
+    });
+    expect(saved.status).toBe(200);
+    expect(authCompete).toMatch(/^BUSY:/);
+    expect(regCompete).toMatch(/^BUSY:/);
+    expect(authLock).toBe("HELD");
+    expect(regLock).toBe("HELD");
+    const rev2 = (saved.json as { revision: string }).revision;
+    expect((await loadMap(mapPath(env.projectRootA, env.home))).map.notes.map((n) => n.id)).toContain("n-ser");
+    for (const f of [authFile, regFile]) {
+      for (const s of ["-wal", "-shm", "-journal"]) expect(fs.existsSync(f + s)).toBe(false);
+    }
+
+    // 2. Stale revision still rejected with 409 without overwriting map.md.
+    const staleRev = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-lock/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n-stale", "stale")], edges: [] } }),
+    });
+    expect(staleRev.status).toBe(409);
+
+    // 3. 0o400 read-only authority.db + registry.db work identically with zero sidecars!
+    runCompeteProbe = false;
+    fs.chmodSync(authFile, 0o400);
+    fs.chmodSync(regFile, 0o400);
+    const savedRo = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-lock/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev2, map: { notes: [note("n-ro", "readonly-seal")], edges: [] } }),
+    });
+    expect(savedRo.status).toBe(200);
+    const rev3 = (savedRo.json as { revision: string }).revision;
+    expect((await loadMap(mapPath(env.projectRootA, env.home))).map.notes.map((n) => n.id)).toContain("n-ro");
+    expect(fs.statSync(authFile).mode & 0o777).toBe(0o400);
+    expect(fs.statSync(regFile).mode & 0o777).toBe(0o400);
+    for (const f of [authFile, regFile]) {
+      for (const s of ["-wal", "-shm", "-journal"]) expect(fs.existsSync(f + s)).toBe(false);
+    }
+    fs.chmodSync(authFile, 0o600);
+    fs.chmodSync(regFile, 0o600);
+
+    // 4. Failure inside replace (symlink swap) leaves decoy untouched, cleans temp files, and releases SQLite locks.
+    swapSymlinkOnReplace = true;
+    const symFail = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-lock/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev3, map: { notes: [note("n-sym", "should-not-write")], edges: [] } }),
+    });
+    swapSymlinkOnReplace = false;
+    expect(symFail.status).toBe(409);
+    expect(fs.readFileSync(decoyFile, "utf8")).toBe("DECOY-UNTOUCHED\n");
+    const noteDir = path.dirname(mapPath(env.projectRootA, env.home));
+    expect(fs.readdirSync(noteDir).filter((f) => f.startsWith(".map-"))).toEqual([]);
+    fs.unlinkSync(mapPath(env.projectRootA, env.home));
+    const direct = await saveMap(mapPath(env.projectRootA, env.home), "new", { notes: [note("n-direct", "ordinary saveMap")], edges: [] }, 2000);
+    expect(direct.revision).toBeTruthy();
+
+    // 5. Same-process SQLite POSIX lock preservation (no raw fd close on authority.db/registry.db).
+    const sameProc = new DatabaseSync(authFile);
+    try {
+      sameProc.exec("BEGIN IMMEDIATE");
+      expect(runCompetingSql(authFile, "BEGIN IMMEDIATE; UPDATE outgoing SET challenge=NULL; COMMIT;")).toMatch(/^BUSY:/);
+      expect(probeFcntl(authFile)).toBe("HELD");
+      expect(inspectSealedLegacyProfile(env.home).kind).toBe("sealed");
+      expect(runCompetingSql(authFile, "BEGIN IMMEDIATE; UPDATE outgoing SET challenge=NULL; COMMIT;")).toMatch(/^BUSY:/);
+      expect(probeFcntl(authFile)).toBe("HELD");
+      sameProc.exec("ROLLBACK");
+    } finally {
+      sameProc.close();
+    }
+
+    // 6. Active cross-process EXCLUSIVE writer blocks PUT /map with 503 (zero overwrite), then commits unseal.
+    const beforeMapText = fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8");
+    const holder = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { DatabaseSync } from "node:sqlite";
+         const db = new DatabaseSync(process.argv[1]);
+         db.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;");
+         process.stdout.write("LOCKED\\n");
+         process.stdin.once("data", () => {
+           db.exec("UPDATE outgoing SET challenge=NULL; COMMIT;");
+           db.close();
+           process.stdout.write("COMMITTED\\n");
+           process.exit(0);
+         });`,
+        authFile,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let out = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("LOCKED")) resolve();
+        });
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+      });
+      const duringWriter = await rawRequest(server.port, {
+        method: "PUT",
+        path: "/api/fallback/atlas/proj-lock/map",
+        headers: authHdr,
+        body: JSON.stringify({ root: env.projectRootA, revision: direct.revision, map: { notes: [note("n-during", "blocked")], edges: [] } }),
+      });
+      expect(duringWriter.status).toBe(503);
+      expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(beforeMapText);
+      expect(fs.readdirSync(noteDir).filter((f) => f.startsWith(".map-"))).toEqual([]);
+
+      await new Promise<void>((resolve, reject) => {
+        let out = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("COMMITTED")) resolve();
+        });
+        holder.once("exit", (code) => { if (code !== 0) reject(new Error(`holder commit failed: ${code}`)); });
+        holder.stdin.write("go\n");
+      });
+    } finally {
+      if (holder.exitCode === null) holder.kill("SIGKILL");
+    }
+
+    const healthAfter = await rawRequest(server.port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${token}` } });
+    expect(healthAfter.status).toBe(503);
+    const writeAfter = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-lock/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: direct.revision, map: { notes: [note("n-after", "blocked")], edges: [] } }),
+    });
+    expect(writeAfter.status).toBe(503);
+    expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(beforeMapText);
+    expect(fs.readdirSync(noteDir).filter((f) => f.startsWith(".map-"))).toEqual([]);
   });
 });

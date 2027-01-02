@@ -14,8 +14,9 @@
 //
 // Wiring stays disabled outside tests until follow-up UI and launcher integration.
 
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -28,17 +29,7 @@ import { openFile, openInApp, type OpenFileDeps } from "./openFile.ts";
 import { machineImageLimit } from "./registryBackup.ts";
 import { RegistryError } from "./registryError.ts";
 import { sourceMarker } from "./registryTransfer.ts";
-import {
-  historyFolder,
-  loadMap,
-  loadRecords,
-  mapPath,
-  MAX_MAP_BYTES,
-  projectRoot,
-  readSource,
-  saveMapGuarded,
-  sourcePath,
-} from "./researchMap.ts";
+import { historyFolder, loadMap, loadRecords, mapPath, MAX_MAP_BYTES, projectRoot, readSource, saveMapGuarded, sourcePath } from "./researchMap.ts";
 
 const HEX64 = /^[a-f0-9]{64}$/;
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -93,6 +84,7 @@ export interface LaptopFallbackHandlerOptions {
   readonly allowedHosts: ReadonlySet<string>; readonly open?: OpenFileDeps["open"];
   readonly platform?: string; readonly lockWaitMs?: number;
   readonly inspectSeal?: () => SealedLegacyProfile; readonly pinnedSeal?: SealedLegacyProfile;
+  readonly onBeforeMapReplace?: () => void;
 }
 
 export interface LaptopFallbackServerOptions {
@@ -106,6 +98,7 @@ export interface LaptopFallbackServerOptions {
   /** Loopback port 0..65535 (default 0). */
   readonly port?: number;
   readonly open?: OpenFileDeps["open"]; readonly platform?: string; readonly lockWaitMs?: number;
+  readonly onBeforeMapReplace?: () => void;
 }
 
 export interface LaptopFallbackServer {
@@ -149,9 +142,7 @@ function checkPrivateFile(file: string, label: string, maxBytes?: number) {
   return st;
 }
 
-function checkCleanRollbackSqlite(file: string, label: string, maxBytes?: number) {
-  const st = checkPrivateFile(file, label, maxBytes);
-  // Reject any sidecar before opening SQLite so readOnly open never triggers recovery or shm creation.
+function assertNoSidecars(file: string, label: string) {
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     try { lstatSync(file + suffix); } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -159,33 +150,35 @@ function checkCleanRollbackSqlite(file: string, label: string, maxBytes?: number
     }
     throw new Error(`Unexpected SQLite sidecar on ${label}`);
   }
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const header = Buffer.alloc(20);
-    if (readSync(fd, header, 0, header.length, 0) !== header.length ||
-      header.subarray(0, 16).toString("utf8") !== "SQLite format 3\0" ||
-      header[18] !== 1 || header[19] !== 1) {
-      throw new Error(`Expected rollback-journal SQLite database for ${label}`);
-    }
-  } finally { closeSync(fd); }
+}
+
+function checkCleanRollbackSqlite(file: string, label: string, maxBytes?: number) {
+  const st = checkPrivateFile(file, label, maxBytes);
+  assertNoSidecars(file, label);
+  // Read the 20-byte SQLite header out of process so no raw fd close in this process can release SQLite POSIX locks.
+  const header = execFileSync("/usr/bin/head", ["-c", "20", file], { env: {}, stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+  if (header.length !== 20 || header.subarray(0, 16).toString("utf8") !== "SQLite format 3\0" ||
+    header[18] !== 1 || header[19] !== 1) {
+    throw new Error(`Expected rollback-journal SQLite database for ${label}`);
+  }
   return st;
 }
 
-function withReadOnlySqlite<T>(file: string, run: (db: DatabaseSync) => T): T {
+function openLockedReadTransaction(file: string): DatabaseSync {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+    db.exec("PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
     if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete") throw new Error("Expected delete journal mode");
-    return run(db);
-  } finally { db.close(); }
+    return db;
+  } catch (err) { db.close(); throw err; }
 }
 
 /**
- * Verifies strictly read-only that the laptop's legacy profile is durably sealed
- * for Hub cutover (both writer/authority.db and registry.db). Never opens either
- * database for write and never creates sidecar files.
+ * Verifies strictly read-only that both writer/authority.db and registry.db are durably sealed
+ * while holding short consistent SQLite SHARED read transactions on both rollback-journal files
+ * across synchronous `run(seal)`. Never writes, creates sidecars, or closes raw fds on sealed DBs.
  */
-export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
+function withSealedProfileReadLock<T>(home: string, run: (seal: SealedLegacyProfile) => T): T {
   const realHome = realpathSync.native(home);
   checkDir(path.join(realHome, ".config"), 0o022, ".config");
   const baseDir = path.join(realHome, ".config", "agent-manager");
@@ -200,7 +193,10 @@ export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
     throw new Error("Expected legacy profile files on one local volume");
   }
 
-  const seal = withReadOnlySqlite(authorityFile, (authority) => {
+  let authority: DatabaseSync | undefined;
+  let registry: DatabaseSync | undefined;
+  try {
+    authority = openLockedReadTransaction(authorityFile);
     const epoch = authority.prepare("PRAGMA main.user_version").get()?.user_version;
     if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0 || epoch % 2 !== 0) {
       throw new Error("Legacy profile is not in a sealed cutover epoch");
@@ -222,17 +218,12 @@ export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
       !(t.signer instanceof Uint8Array) || t.signer.length === 0 || typeof t.challenge !== "string" || !HEX64.test(t.challenge)) {
       throw new Error("Legacy registry transfer is not sealed");
     }
-    return {
-      holdId: w.hold,
-      backupSha256: w.backup,
-      stateDigest: w.state,
-      seedSha256: t.seed,
-      challenge: t.challenge,
-      sourceMarker: sourceMarker(authority, w.hold),
-    };
-  });
+    const seal: SealedLegacyProfile = Object.freeze({
+      kind: "sealed", holdId: w.hold, backupSha256: w.backup, stateDigest: w.state,
+      seedSha256: t.seed, challenge: t.challenge, sourceMarker: sourceMarker(authority, w.hold),
+    });
 
-  withReadOnlySqlite(registryFile, (registry) => {
+    registry = openLockedReadTransaction(registryFile);
     if (registry.prepare("SELECT 1 FROM sqlite_schema WHERE type='view'").get()) throw new Error("Unexpected view on sealed registry");
     if (!registry.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='hub_cutover_hold'").get()) {
       throw new Error("Legacy registry is missing its cutover seal marker");
@@ -258,12 +249,29 @@ export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
       throw new Error("Legacy registry is missing core tables");
     }
     const triggers = registry.prepare("SELECT name, sql FROM sqlite_schema WHERE type='trigger'").all() as { name: unknown; sql: unknown }[];
-    if (triggers.length !== expectedGuards.size || triggers.some((t) => typeof t.name !== "string" || expectedGuards.get(t.name) !== t.sql)) {
+    if (triggers.length !== expectedGuards.size || triggers.some((tr) => typeof tr.name !== "string" || expectedGuards.get(tr.name) !== tr.sql)) {
       throw new Error("Legacy registry write-guard triggers do not match a sealed cutover");
     }
-  });
 
-  return Object.freeze({ kind: "sealed", ...seal });
+    // Re-check file identity and sidecars while BOTH SQLite SHARED locks are actively held.
+    const aNow = checkPrivateFile(authorityFile, "authority");
+    const rNow = checkPrivateFile(registryFile, "registry", machineImageLimit);
+    if (aNow.dev !== authorityStat.dev || aNow.ino !== authorityStat.ino ||
+      rNow.dev !== registryStat.dev || rNow.ino !== registryStat.ino) {
+      throw new Error("Legacy profile file replaced during seal verification");
+    }
+    assertNoSidecars(authorityFile, "authority");
+    assertNoSidecars(registryFile, "registry");
+    return run(seal);
+  } finally {
+    if (registry) { try { if (registry.isTransaction) registry.exec("ROLLBACK"); } catch { /* ignore */ } registry.close(); }
+    if (authority) { try { if (authority.isTransaction) authority.exec("ROLLBACK"); } catch { /* ignore */ } authority.close(); }
+  }
+}
+
+/** Verifies strictly read-only that the laptop's legacy profile is durably sealed for Hub cutover. */
+export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
+  return withSealedProfileReadLock(home, (seal) => seal);
 }
 
 /** Generates a fresh 256-bit hex secret for a single fallback server process at the launcher boundary. */
@@ -272,9 +280,7 @@ export const generateFallbackToken = (): string => randomBytes(32).toString("hex
 function validateToken(token: unknown): string {
   if (typeof token !== "string") throw new Error("Local fallback token must be an explicit non-empty string");
   const trimmed = token.trim();
-  if (trimmed.length < MIN_TOKEN_LENGTH || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
-    throw new Error("Local fallback token must be at least 32 visible non-whitespace characters");
-  }
+  if (trimmed.length < MIN_TOKEN_LENGTH || /[\s\x00-\x1f\x7f]/.test(trimmed)) throw new Error("Local fallback token must be at least 32 visible non-whitespace characters");
   return trimmed;
 }
 
@@ -297,13 +303,7 @@ function normalizeEntry(entry: LaptopFallbackProjectEntry): LaptopFallbackProjec
   if (!validAbsPath(entry.root)) throw new Error(`Invalid project root for ${entry.projectId}`);
   if (!validAbsPath(entry.notePath)) throw new Error(`Invalid notePath for ${entry.projectId}`);
   if (entry.historyPath !== null && !validAbsPath(entry.historyPath)) throw new Error(`Invalid historyPath for ${entry.projectId}`);
-  return Object.freeze({
-    projectId: entry.projectId,
-    ...(entry.name !== undefined ? { name: entry.name } : {}),
-    root: entry.root,
-    notePath: entry.notePath,
-    historyPath: entry.historyPath,
-  });
+  return Object.freeze({ projectId: entry.projectId, ...(entry.name !== undefined ? { name: entry.name } : {}), root: entry.root, notePath: entry.notePath, historyPath: entry.historyPath });
 }
 
 function isProjectIndex(v: LaptopFallbackProjectIndex | readonly LaptopFallbackProjectEntry[]): v is LaptopFallbackProjectIndex {
@@ -319,10 +319,7 @@ export function createLaptopFallbackProjectIndex(entries: readonly LaptopFallbac
     map.set(entry.projectId, entry);
   }
   const ordered = Object.freeze([...map.values()]);
-  return {
-    list: () => ordered,
-    get: (projectId: string) => (validProjectId(projectId) ? (map.get(projectId) ?? null) : null),
-  };
+  return { list: () => ordered, get: (projectId: string) => (validProjectId(projectId) ? (map.get(projectId) ?? null) : null) };
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
@@ -330,12 +327,9 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown, extra
 }
 
 function readJsonObject(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
-  if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    return Promise.reject(new RegistryError(415, "content-type must be application/json"));
-  }
+  if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") return Promise.reject(new RegistryError(415, "content-type must be application/json"));
   return new Promise((resolve, reject) => {
-    let size = 0;
-    let settled = false;
+    let size = 0; let settled = false;
     const chunks: Buffer[] = [];
     const fail = (err: Error) => { if (!settled) { settled = true; reject(err); } };
     req.on("data", (chunk: Buffer) => {
@@ -351,9 +345,7 @@ function readJsonObject(req: http.IncomingMessage, maxBytes = MAX_BODY_BYTES): P
       if (!raw.trim()) return reject(new RegistryError(400, "the body must be a JSON object"));
       try {
         const parsed: unknown = JSON.parse(raw);
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          return reject(new RegistryError(400, "the body must be a JSON object"));
-        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return reject(new RegistryError(400, "the body must be a JSON object"));
         resolve(parsed as Record<string, unknown>);
       } catch { reject(new RegistryError(400, "body must be JSON")); }
     });
@@ -640,8 +632,34 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, body.root);
           const noteFile = await verifyNoteLocation(entry.notePath, entry.root, realHome);
           assertIdenticalSeal(sealed);
-          const saved = await saveMapGuarded(noteFile, body.revision, body.map, lockWaitMs, () => {
-            assertIdenticalSeal(sealed);
+          const saved = await saveMapGuarded(noteFile, body.revision, body.map, lockWaitMs, {
+            before: () => { assertIdenticalSeal(sealed); },
+            replace: (temp, target) => {
+              const doReplace = () => {
+                options.onBeforeMapReplace?.();
+                const dirStat = lstatSync(path.dirname(target));
+                if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || realpathSync.native(path.dirname(target)) !== path.dirname(target)) {
+                  throw new RegistryError(409, "note directory changed before save");
+                }
+                try {
+                  const targetStat = lstatSync(target);
+                  if (targetStat.isSymbolicLink() || !targetStat.isFile()) throw new RegistryError(409, "note file changed before save");
+                } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+                renameSync(temp, target);
+              };
+              if (options.inspectSeal) { assertIdenticalSeal(sealed); doReplace(); return; }
+              let inReplace = false;
+              try {
+                withSealedProfileReadLock(realHome, (current) => {
+                  if (!isSameSeal(sealed, current)) throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+                  inReplace = true;
+                  doReplace();
+                });
+              } catch (err) {
+                if (inReplace || err instanceof FallbackSealError) throw err;
+                throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
+              }
+            },
           });
           return sendJson(res, 200, saved);
         }
@@ -714,68 +732,29 @@ export async function startLaptopFallbackServer(options: LaptopFallbackServerOpt
   const token = validateToken(options.token);
   const normalTokenFile = path.join(realHome, ".config", "agent-manager", "token");
   let normalTokenPresent = false;
-  try { lstatSync(normalTokenFile); normalTokenPresent = true; } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
-  if (normalTokenPresent && tokenMatches(readLocalAuthToken(realHome), token)) {
-    throw new Error("Laptop fallback server requires a fresh per-process secret distinct from the normal server token");
-  }
-  const projectIndex: LaptopFallbackProjectIndex = isProjectIndex(options.projectIndex)
-    ? options.projectIndex
-    : createLaptopFallbackProjectIndex(options.projectIndex);
-
+  try { lstatSync(normalTokenFile); normalTokenPresent = true; } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+  if (normalTokenPresent && tokenMatches(readLocalAuthToken(realHome), token)) throw new Error("Laptop fallback server requires a fresh per-process secret distinct from the normal server token");
+  const projectIndex: LaptopFallbackProjectIndex = isProjectIndex(options.projectIndex) ? options.projectIndex : createLaptopFallbackProjectIndex(options.projectIndex);
   const allowedHosts = new Set<string>();
-  const handler = createLaptopFallbackHandler({
-    home: realHome,
-    token,
-    projectIndex,
-    allowedHosts,
-    open: options.open,
-    platform: options.platform,
-    lockWaitMs: options.lockWaitMs,
-    pinnedSeal: sealed,
-  });
-
-  const server = http.createServer((req, res) => {
-    void handler(req, res).catch((err) => {
-      console.error("laptop fallback error:", (err as NodeJS.ErrnoException).code ?? (err as Error).name);
-      if (!res.headersSent) sendJson(res, 500, { error: "internal error" });
-    });
-  });
-
-  let listening = false;
-  let boundHost = host;
-  let boundPort = port;
+  const handler = createLaptopFallbackHandler({ home: realHome, token, projectIndex, allowedHosts, open: options.open, platform: options.platform, lockWaitMs: options.lockWaitMs, pinnedSeal: sealed, onBeforeMapReplace: options.onBeforeMapReplace });
+  const server = http.createServer((req, res) => { void handler(req, res).catch((err) => { console.error("laptop fallback error:", (err as NodeJS.ErrnoException).code ?? (err as Error).name); if (!res.headersSent) sendJson(res, 500, { error: "internal error" }); }); });
+  let listening = false; let boundHost = host; let boundPort = port;
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => { server.off("listening", onListening); reject(err); };
     const onListening = () => {
       server.off("error", onError);
       const addr = server.address() as AddressInfo | null;
-      boundHost = addr?.address ?? host;
-      boundPort = addr?.port ?? port;
-      listening = true;
+      boundHost = addr?.address ?? host; boundPort = addr?.port ?? port; listening = true;
       const hostLabel = boundHost.includes(":") ? `[${boundHost}]` : boundHost;
-      allowedHosts.add(`${hostLabel}:${boundPort}`.toLowerCase());
-      allowedHosts.add(`localhost:${boundPort}`);
+      allowedHosts.add(`${hostLabel}:${boundPort}`.toLowerCase()); allowedHosts.add(`localhost:${boundPort}`);
       resolve();
     };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(port, host);
+    server.once("error", onError); server.once("listening", onListening); server.listen(port, host);
   });
-
   const urlHost = boundHost.includes(":") ? `[${boundHost}]` : boundHost;
   return {
-    host: boundHost,
-    port: boundPort,
-    baseUrl: `http://${urlHost}:${boundPort}`,
-    sealed,
+    host: boundHost, port: boundPort, baseUrl: `http://${urlHost}:${boundPort}`, sealed,
     get isListening() { return listening; },
-    close(): Promise<void> {
-      if (!listening) return Promise.resolve();
-      listening = false;
-      server.closeIdleConnections?.();
-      return new Promise((resolve) => server.close(() => resolve()));
-    },
+    close(): Promise<void> { if (!listening) return Promise.resolve(); listening = false; server.closeIdleConnections?.(); return new Promise((resolve) => server.close(() => resolve())); },
   };
 }
