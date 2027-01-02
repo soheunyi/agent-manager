@@ -7,9 +7,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AtlasMap, AtlasNote } from "../shared/projectAtlas.ts";
+import { handleAtlasRoute } from "../server/atlasRoutes.ts";
+import { tokenMatches } from "../server/auth.ts";
 import {
   createLaptopFallbackHandler,
   createLaptopFallbackProjectIndex,
+  generateFallbackToken,
   inspectSealedLegacyProfile,
   loadLaptopFallbackConfig,
   readLocalAuthToken,
@@ -73,6 +76,7 @@ function rawRequest(
       {
         host: "127.0.0.1",
         port,
+        agent: false,
         method: options.method ?? "GET",
         path: options.path,
         headers: {
@@ -156,6 +160,7 @@ function createSyntheticProfile(stage: "active" | "held" | "offered" | "sealed")
   const authorityFile = path.join(configDir, "writer", "authority.db");
   const tokenFile = path.join(configDir, "token");
   const token = randomBytes(32).toString("hex");
+  const fallbackToken = generateFallbackToken();
 
   const projectRootA = path.join(home, "drains");
   const projectRootB = path.join(home, "glaciers");
@@ -236,7 +241,7 @@ function createSyntheticProfile(stage: "active" | "held" | "offered" | "sealed")
   ];
 
   if (stage === "active") {
-    return { scratch, home, configDir, registryFile, authorityFile, tokenFile, token, wsId, projectRootA, projectRootB, noHistoryRoot, entries, backupSha256, holdId: null };
+    return { scratch, home, configDir, registryFile, authorityFile, tokenFile, token, fallbackToken, wsId, projectRootA, projectRootB, noHistoryRoot, entries, backupSha256, holdId: null };
   }
 
   // Build exact cutover authority + registry guard state matching registryCutover.ts / registryTransfer.ts.
@@ -269,6 +274,7 @@ function createSyntheticProfile(stage: "active" | "held" | "offered" | "sealed")
     authorityFile,
     tokenFile,
     token,
+    fallbackToken,
     wsId,
     projectRootA,
     projectRootB,
@@ -300,10 +306,10 @@ describe("Phase 5 laptop fallback configuration and startup gates", () => {
     expect(loadLaptopFallbackConfig({ AM_LAPTOP_FALLBACK_ENABLED: "1", AM_LAPTOP_FALLBACK_PORT: "abc" }).ready).toBe(false);
   });
 
-  it("refuses startup unless explicitly enabled, loopback-bound, and strictly sealed", async () => {
+  it("refuses startup unless explicitly enabled, loopback-bound, strictly sealed, and given a fresh per-process secret", async () => {
     const active = createSyntheticProfile("active");
     expect(() => inspectSealedLegacyProfile(active.home)).toThrow(/not sealed/);
-    await expect(startLaptopFallbackServer({ enabled: true, home: active.home, projectIndex: active.entries })).rejects.toThrow(/not sealed/);
+    await expect(startLaptopFallbackServer({ enabled: true, home: active.home, projectIndex: active.entries, token: active.fallbackToken })).rejects.toThrow(/not sealed/);
 
     const held = createSyntheticProfile("held");
     expect(() => inspectSealedLegacyProfile(held.home)).toThrow(/not sealed/);
@@ -316,21 +322,48 @@ describe("Phase 5 laptop fallback configuration and startup gates", () => {
     expect(() => reserveServiceProfile()).toThrow(/suspended/);
     expect(() => new Registry(sealed.registryFile)).toThrow(/suspended/);
 
-    await expect(startLaptopFallbackServer({ enabled: false, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/disabled/);
-    await expect(startLaptopFallbackServer({ enabled: true, host: "0.0.0.0", home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/loopback/);
-    await expect(startLaptopFallbackServer({ enabled: true, port: 70000, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/port/);
+    await expect(startLaptopFallbackServer({ enabled: false, home: sealed.home, projectIndex: sealed.entries, token: sealed.fallbackToken })).rejects.toThrow(/disabled/);
+    await expect(startLaptopFallbackServer({ enabled: true, host: "0.0.0.0", home: sealed.home, projectIndex: sealed.entries, token: sealed.fallbackToken })).rejects.toThrow(/loopback/);
+    await expect(startLaptopFallbackServer({ enabled: true, port: 70000, home: sealed.home, projectIndex: sealed.entries, token: sealed.fallbackToken })).rejects.toThrow(/port/);
 
-    // Missing token fails closed without creating a token file.
+    // Explicit fresh secret is required; never defaults to ~/.config/agent-manager/token or reuses the normal server token.
+    await expect(
+      startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries, token: "" }),
+    ).rejects.toThrow(/token/);
+    await expect(
+      startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries, token: sealed.token }),
+    ).rejects.toThrow(/distinct from the normal server token/);
+
+    // Missing normal token file still fails readLocalAuthToken, while fallback can start with its own fresh secret without creating a token file.
     fs.rmSync(sealed.tokenFile);
     expect(() => readLocalAuthToken(sealed.home)).toThrow();
-    await expect(startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow();
+    const noNormalTokenSrv = await startLaptopFallbackServer({
+      enabled: true,
+      home: sealed.home,
+      projectIndex: sealed.entries,
+      token: generateFallbackToken(),
+    });
+    await noNormalTokenSrv.close();
     expect(fs.existsSync(sealed.tokenFile)).toBe(false);
 
-    // Group-readable token fails closed (explicit chmodSync so CI umask 077 does not mask 0o644 to 0o600).
+    // Group-readable or symlinked token file fails closed (explicit chmodSync so CI umask 077 does not mask 0o644 to 0o600).
     fs.writeFileSync(sealed.tokenFile, `${sealed.token}\n`, { mode: 0o600 });
     fs.chmodSync(sealed.tokenFile, 0o644);
     expect(() => readLocalAuthToken(sealed.home)).toThrow(/Unsafe token/);
+    await expect(
+      startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries, token: sealed.fallbackToken }),
+    ).rejects.toThrow(/Unsafe token/);
     fs.chmodSync(sealed.tokenFile, 0o600);
+
+    const movedToken = path.join(sealed.scratch, "moved-token");
+    fs.renameSync(sealed.tokenFile, movedToken);
+    fs.symlinkSync(movedToken, sealed.tokenFile);
+    expect(() => readLocalAuthToken(sealed.home)).toThrow(/Unsafe token/);
+    await expect(
+      startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries, token: sealed.fallbackToken }),
+    ).rejects.toThrow(/Unsafe token/);
+    fs.unlinkSync(sealed.tokenFile);
+    fs.renameSync(movedToken, sealed.tokenFile);
 
     // Tampered write-guard trigger on registry.db fails closed.
     const raw = new DatabaseSync(sealed.registryFile);
@@ -438,6 +471,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       enabled: true,
       home: env.home,
       projectIndex: env.entries,
+      token: env.fallbackToken,
       open: async (args) => {
         opened.push(args);
       },
@@ -447,7 +481,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     // Normal service reservation remains suspended (no second writer promoted).
     expect(() => reserveServiceProfile()).toThrow(/suspended/);
 
-    const auth = { authorization: `Bearer ${env.token}` };
+    const auth = { authorization: `Bearer ${env.fallbackToken}` };
     const get = (p: string, headers: Record<string, string> = {}) =>
       rawRequest(srv.port, { method: "GET", path: p, headers: { ...auth, ...headers } });
     const send = (method: "PUT" | "POST", p: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -500,7 +534,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     });
 
     // 3. Project view returns History records and empty new map without creating .local.
-    const initial = await get("/api/atlas/proj-drains-01");
+    const initial = await get("/api/fallback/atlas/proj-drains-01");
     expect(initial.status).toBe(200);
     expect(initial.json).toMatchObject({
       state: "ready",
@@ -517,11 +551,11 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     expect(fs.existsSync(path.join(env.home, ".local"))).toBe(false);
 
     // Project with historyPath: null never exposes unbound project-history files.
-    const noHist = await get("/api/atlas/proj-no-history");
+    const noHist = await get("/api/fallback/atlas/proj-no-history");
     expect(noHist.status).toBe(200);
     expect(noHist.json.records).toEqual([]);
     expect(
-      (await get(`/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=2026-03-05_hidden.md&from=record`)).status,
+      (await get(`/api/fallback/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=2026-03-05_hidden.md&from=record`)).status,
     ).toBe(404);
 
     // 4. Edit and save Notes via Research Manager lock/revision writer.
@@ -529,7 +563,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       notes: [note("n1", "First offline thought", { files: ["notes.md"], history: ["2026-02-01_baseline.md"] })],
       edges: [],
     };
-    const save1 = await send("PUT", "/api/atlas/proj-drains-01/map", {
+    const save1 = await send("PUT", "/api/fallback/atlas/proj-drains-01/map", {
       root: env.projectRootA,
       revision: "new",
       map: mapV1,
@@ -538,7 +572,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     expect(typeof save1.json.revision).toBe("string");
     expect(save1.json.revision).not.toBe("new");
 
-    const loaded = await get("/api/atlas/proj-drains-01");
+    const loaded = await get("/api/fallback/atlas/proj-drains-01");
     expect(loaded.json.revision).toBe(save1.json.revision);
     expect(loaded.json.map.notes[0].text).toBe("First offline thought");
 
@@ -546,31 +580,31 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     expect(decodeMap(fs.readFileSync(file)).view).toEqual({ x: 0, y: 0, zoom: 1 });
 
     // 5. Read local sources (project-relative and record-relative) and open allowed files safely.
-    const srcText = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`);
+    const srcText = await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`);
     expect(srcText.status).toBe(200);
     expect(srcText.json).toMatchObject({ path: "notes.md", title: "Field notes", kind: "text" });
 
-    const srcCurrent = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`);
+    const srcCurrent = await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`);
     expect(srcCurrent.status).toBe(200);
     expect(srcCurrent.json.text).toContain("Fallback serves Notes and History offline.");
 
-    const srcFromRecordParent = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=../notes.md&from=record`);
+    const srcFromRecordParent = await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=../notes.md&from=record`);
     expect(srcFromRecordParent.status).toBe(200);
     expect(srcFromRecordParent.json.path).toBe("notes.md");
 
-    const srcImage = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=plot.png`);
+    const srcImage = await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=plot.png`);
     expect(srcImage.status).toBe(200);
     expect(srcImage.json.kind).toBe("image");
 
-    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).json).toEqual({
+    expect((await send("POST", "/api/fallback/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).json).toEqual({
       result: "opened",
       path: path.join(env.projectRootA, "paper.pdf"),
     });
-    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "analyze.py" })).json).toEqual({
+    expect((await send("POST", "/api/fallback/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "analyze.py" })).json).toEqual({
       result: "opened",
       path: path.join(env.projectRootA, "analyze.py"),
     });
-    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "table.parquet" })).json).toEqual({
+    expect((await send("POST", "/api/fallback/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "table.parquet" })).json).toEqual({
       result: "revealed",
       path: path.join(env.projectRootA, "table.parquet"),
     });
@@ -597,6 +631,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       enabled: true,
       home: env.home,
       projectIndex: mutableIndex,
+      token: env.fallbackToken,
       lockWaitMs: 120,
       open: async (args) => {
         opened.push(args);
@@ -604,7 +639,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     });
     activeServers.push(srv);
 
-    const auth = { authorization: `Bearer ${env.token}` };
+    const auth = { authorization: `Bearer ${env.fallbackToken}` };
     const get = (p: string) => rawRequest(srv.port, { method: "GET", path: p, headers: auth });
     const send = (method: "PUT" | "POST", p: string, body: unknown) =>
       rawRequest(srv.port, {
@@ -617,7 +652,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     // Concurrent first saves: exactly one wins, others fail 409.
     const race = await Promise.all(
       ["one", "two", "three"].map((text) =>
-        send("PUT", "/api/atlas/proj-drains-01/map", {
+        send("PUT", "/api/fallback/atlas/proj-drains-01/map", {
           root: env.projectRootA,
           revision: "new",
           map: { notes: [note("n1", text)], edges: [] },
@@ -630,7 +665,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     const rev1 = winners[0]!.json.revision as string;
 
     // Save v2, then attempt stale revision v1 -> 409 and v2 stays intact.
-    const save2 = await send("PUT", "/api/atlas/proj-drains-01/map", {
+    const save2 = await send("PUT", "/api/fallback/atlas/proj-drains-01/map", {
       root: env.projectRootA,
       revision: rev1,
       map: { notes: [note("n1", "version-2")], edges: [] },
@@ -638,7 +673,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     expect(save2.status).toBe(200);
     const rev2 = save2.json.revision as string;
 
-    const staleRev = await send("PUT", "/api/atlas/proj-drains-01/map", {
+    const staleRev = await send("PUT", "/api/fallback/atlas/proj-drains-01/map", {
       root: env.projectRootA,
       revision: rev1,
       map: { notes: [note("n1", "clobber")], edges: [] },
@@ -664,7 +699,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     );
     try {
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
-      const lockedRes = await send("PUT", "/api/atlas/proj-drains-01/map", {
+      const lockedRes = await send("PUT", "/api/fallback/atlas/proj-drains-01/map", {
         root: env.projectRootA,
         revision: rev2,
         map: { notes: [note("n1", "blocked-by-lock")], edges: [] },
@@ -685,28 +720,28 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       historyPath: path.join(env.projectRootB, "project-history"),
     };
     expect(
-      (await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [note("n1", "wrong-project")], edges: [] } })).status,
+      (await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [note("n1", "wrong-project")], edges: [] } })).status,
     ).toBe(409);
-    expect((await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`)).status).toBe(409);
-    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).status).toBe(409);
+    expect((await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`)).status).toBe(409);
+    expect((await send("POST", "/api/fallback/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).status).toBe(409);
     expect(fs.existsSync(mapPath(env.projectRootB, env.home))).toBe(false);
     expect(opened).toEqual([]);
 
     // Missing root -> 400.
-    expect((await get("/api/atlas/proj-drains-01/source?path=notes.md")).status).toBe(400);
+    expect((await get("/api/fallback/atlas/proj-drains-01/source?path=notes.md")).status).toBe(400);
 
     // Mismatched notePath in trusted index -> unavailable on GET, 409 on PUT /map.
     currentEntry = { ...currentEntry, notePath: path.join(env.home, "wrong-map.md") };
-    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
-    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootB, revision: "new", map: { notes: [], edges: [] } })).status).toBe(409);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.projectRootB, revision: "new", map: { notes: [], edges: [] } })).status).toBe(409);
 
     // On-disk root replaced by symlink -> unavailable on GET, 409 on PUT /map.
     currentEntry = env.entries[0]!;
     const moved = path.join(env.home, "drains-moved");
     fs.renameSync(env.projectRootA, moved);
     fs.symlinkSync(moved, env.projectRootA);
-    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
-    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
 
     // Restore real folder, replace project-history with symlink -> unavailable on GET, 409 on from=record.
     fs.unlinkSync(env.projectRootA);
@@ -714,8 +749,8 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     const histMoved = path.join(env.home, "hist-moved");
     fs.renameSync(path.join(env.projectRootA, "project-history"), histMoved);
     fs.symlinkSync(histMoved, path.join(env.projectRootA, "project-history"));
-    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
-    expect((await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`)).status).toBe(409);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`)).status).toBe(409);
 
     // Restore project-history, verify symlinked map.md and home-root index bindings fail closed.
     fs.unlinkSync(path.join(env.projectRootA, "project-history"));
@@ -724,18 +759,18 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     const movedMap = path.join(env.scratch, "moved-map.md");
     fs.renameSync(mapFile, movedMap);
     fs.symlinkSync(movedMap, mapFile);
-    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
-    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
     fs.unlinkSync(mapFile);
     fs.renameSync(movedMap, mapFile);
 
     currentEntry = { projectId: "proj-drains-01", root: env.home, notePath: mapPath(env.home, env.home), historyPath: null };
-    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
-    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.home, revision: "new", map: { notes: [], edges: [] } })).status).toBe(400);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.home, revision: "new", map: { notes: [], edges: [] } })).status).toBe(400);
     currentEntry = env.entries[0]!;
 
     // Unknown projectId -> 404.
-    expect((await get("/api/atlas/proj-does-not-exist")).status).toBe(404);
+    expect((await get("/api/fallback/atlas/proj-does-not-exist")).status).toBe(404);
 
     // Runtime seal break -> immediate 503 fail-closed on health and routes.
     const authDb = new DatabaseSync(env.authorityFile);
@@ -747,7 +782,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     const brokenHealth = await get("/api/fallback/health");
     expect(brokenHealth.status).toBe(503);
     expect(brokenHealth.json).toMatchObject({ ok: false, legacyRegistry: { sealed: false } });
-    expect((await get("/api/atlas/proj-drains-01")).status).toBe(503);
+    expect((await get("/api/fallback/atlas/proj-drains-01")).status).toBe(503);
   });
 
   it("enforces local auth, Host/Origin checks, open-path restrictions, and denies coordination, mutations and dispatch", async () => {
@@ -758,13 +793,14 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       enabled: true,
       home: env.home,
       projectIndex: env.entries,
+      token: env.fallbackToken,
       open: async (args) => {
         opened.push(args);
       },
     });
     activeServers.push(srv);
 
-    const auth = { authorization: `Bearer ${env.token}` };
+    const auth = { authorization: `Bearer ${env.fallbackToken}` };
     const goodOrigin = `http://127.0.0.1:${srv.port}`;
 
     // 1. Host header checks (DNS rebinding defense).
@@ -807,19 +843,20 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     }
     const preflight = await rawRequest(srv.port, {
       method: "OPTIONS",
-      path: "/api/atlas/proj-drains-01/map",
+      path: "/api/fallback/atlas/proj-drains-01/map",
       hostHeader: `127.0.0.1:${srv.port}`,
       headers: { origin: "https://evil.example" },
     });
     expect(preflight.status).toBe(403);
     expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();
 
-    // 3. Authentication checks (Bearer only; never query-string tokens).
+    // 3. Authentication checks (Bearer only; never query-string tokens or normal server token).
     expect((await rawRequest(srv.port, { path: "/api/fallback/health" })).status).toBe(401);
     expect((await rawRequest(srv.port, { path: "/api/fallback/health", headers: { authorization: "Bearer wrong" } })).status).toBe(401);
-    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.token}` })).status).toBe(401);
-    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.token}`, headers: auth })).status).toBe(401);
-    expect((await rawRequest(srv.port, { path: `/api/fallback/health?access_token=${env.token}`, headers: auth })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${env.token}` } })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.fallbackToken}` })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.fallbackToken}`, headers: auth })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?access_token=${env.fallbackToken}`, headers: auth })).status).toBe(401);
 
     // 4. Open-path restrictions (including record-relative traversal).
     const rawOpen = await rawRequest(srv.port, {
@@ -854,26 +891,35 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     ] as const) {
       const openRes = await rawRequest(srv.port, {
         method: "POST",
-        path: "/api/atlas/proj-drains-01/source/open",
+        path: "/api/fallback/atlas/proj-drains-01/source/open",
         headers: { ...auth, "content-type": "application/json" },
         body: JSON.stringify({ root: env.projectRootA, path: badPath, ...(from ? { from } : {}) }),
       });
       expect(openRes.status, `open ${badPath}`).toBe(expectedStatus);
       const readRes = await rawRequest(srv.port, {
         method: "GET",
-        path: `/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=${encodeURIComponent(badPath)}${from ? `&from=${from}` : ""}`,
+        path: `/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=${encodeURIComponent(badPath)}${from ? `&from=${from}` : ""}`,
         headers: auth,
       });
       expect(readRes.status, `read ${badPath}`).toBe(expectedStatus);
     }
     expect(opened).toEqual([]);
 
-    // 5. Explicit fail-closed denial of shared coordination, agent mutations, dispatch, and registry-backed atlas mutations.
+    // 5. Explicit fail-closed denial of ALL /api/atlas/* routes (no compatibility alias),
+    // registry-backed fallback subroutes, shared coordination, agent mutations, and dispatch.
     const deniedRoutes: Array<[string, string, unknown?]> = [
+      ["GET", "/api/atlas/proj-drains-01"],
+      ["PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: "new", map: { notes: [note("n1", "alias-denied")], edges: [] } }],
+      ["GET", `/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`],
+      ["POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" }],
       ["PUT", "/api/atlas/proj-drains-01/project", { root: env.projectRootB }],
       ["DELETE", "/api/atlas/proj-drains-01/project"],
       ["PUT", "/api/atlas/proj-drains-01/links", { root: env.projectRootA, noteId: "n1", place: env.wsId, on: true }],
       ["GET", "/api/atlas/proj-drains-01/choices"],
+      ["PUT", "/api/fallback/atlas/proj-drains-01/project", { root: env.projectRootB }],
+      ["DELETE", "/api/fallback/atlas/proj-drains-01/project"],
+      ["PUT", "/api/fallback/atlas/proj-drains-01/links", { root: env.projectRootA, noteId: "n1", place: env.wsId, on: true }],
+      ["GET", "/api/fallback/atlas/proj-drains-01/choices"],
       ["POST", "/api/act/send", { from: "a", to: "b", text: "hi" }],
       ["POST", "/api/act/task", { agent: "a", task: "x" }],
       ["POST", "/api/act/handoff", { from: "a", to: "b" }],
@@ -908,45 +954,50 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       expect(res.status, `${method} ${route}`).toBe(403);
       expect(res.json.code, `${method} ${route}`).toBe("fallback_disabled");
     }
+    expect(fs.existsSync(mapPath(env.projectRootA, env.home))).toBe(false);
+    expect(opened).toEqual([]);
 
     // Wrong methods on allowlisted routes -> 405; non-/api routes -> 404; non-JSON writes -> 415.
     expect((await rawRequest(srv.port, { method: "POST", path: "/api/fallback/health", headers: auth })).status).toBe(405);
-    expect((await rawRequest(srv.port, { method: "POST", path: "/api/atlas/proj-drains-01/map", headers: auth })).status).toBe(405);
-    expect((await rawRequest(srv.port, { method: "GET", path: "/api/atlas/proj-drains-01/source/open", headers: auth })).status).toBe(405);
+    expect((await rawRequest(srv.port, { method: "POST", path: "/api/fallback/atlas/proj-drains-01/map", headers: auth })).status).toBe(405);
+    expect((await rawRequest(srv.port, { method: "GET", path: "/api/fallback/atlas/proj-drains-01/source/open", headers: auth })).status).toBe(405);
     expect((await rawRequest(srv.port, { method: "GET", path: "/", headers: auth })).status).toBe(404);
     expect(
       (await rawRequest(srv.port, {
         method: "PUT",
-        path: "/api/atlas/proj-drains-01/map",
+        path: "/api/fallback/atlas/proj-drains-01/map",
         headers: { ...auth, "content-type": "text/plain" },
         body: "{}",
       })).status,
     ).toBe(415);
 
     // Off-macOS platform disables write & open capabilities cleanly (501).
+    const linuxToken = generateFallbackToken();
+    const linuxAuth = { authorization: `Bearer ${linuxToken}` };
     const linuxSrv = await startLaptopFallbackServer({
       enabled: true,
       home: env.home,
       projectIndex: env.entries,
+      token: linuxToken,
       platform: "linux",
     });
     activeServers.push(linuxSrv);
-    const linuxHealth = await rawRequest(linuxSrv.port, { path: "/api/fallback/health", headers: auth });
+    const linuxHealth = await rawRequest(linuxSrv.port, { path: "/api/fallback/health", headers: linuxAuth });
     expect(linuxHealth.status).toBe(200);
     expect(linuxHealth.json.capabilities).toMatchObject({ notesRead: true, notesWrite: false, sourceOpen: false });
     expect(
       (await rawRequest(linuxSrv.port, {
         method: "PUT",
-        path: "/api/atlas/proj-drains-01/map",
-        headers: { ...auth, "content-type": "application/json" },
+        path: "/api/fallback/atlas/proj-drains-01/map",
+        headers: { ...linuxAuth, "content-type": "application/json" },
         body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [], edges: [] } }),
       })).status,
     ).toBe(501);
     expect(
       (await rawRequest(linuxSrv.port, {
         method: "POST",
-        path: "/api/atlas/proj-drains-01/source/open",
-        headers: { ...auth, "content-type": "application/json" },
+        path: "/api/fallback/atlas/proj-drains-01/source/open",
+        headers: { ...linuxAuth, "content-type": "application/json" },
         body: JSON.stringify({ root: env.projectRootA, path: "paper.pdf" }),
       })).status,
     ).toBe(501);
@@ -989,21 +1040,22 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       enabled: true,
       home: env.home,
       projectIndex: entries,
+      token: env.fallbackToken,
       open: async (args) => { opened.push(args); },
     });
     activeServers.push(srv);
-    const auth = { authorization: `Bearer ${env.token}` };
+    const auth = { authorization: `Bearer ${env.fallbackToken}` };
 
     // Ordinary non-history file in the unbound project still reads and opens normally.
     const allowedRead = await rawRequest(srv.port, {
-      path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=notes.md`,
+      path: `/api/fallback/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=notes.md`,
       headers: auth,
     });
     expect(allowedRead.status).toBe(200);
     expect(allowedRead.json.text).toContain("Public project note");
     const allowedOpen = await rawRequest(srv.port, {
       method: "POST",
-      path: "/api/atlas/proj-no-history/source/open",
+      path: "/api/fallback/atlas/proj-no-history/source/open",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({ root: env.noHistoryRoot, path: "notes.md" }),
     });
@@ -1013,14 +1065,14 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     for (const rel of ["2026-03-05_hidden.md", "../notes.md"]) {
       expect(
         (await rawRequest(srv.port, {
-          path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(rel)}&from=record`,
+          path: `/api/fallback/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(rel)}&from=record`,
           headers: auth,
         })).status,
       ).toBe(404);
       expect(
         (await rawRequest(srv.port, {
           method: "POST",
-          path: "/api/atlas/proj-no-history/source/open",
+          path: "/api/fallback/atlas/proj-no-history/source/open",
           headers: { ...auth, "content-type": "application/json" },
           body: JSON.stringify({ root: env.noHistoryRoot, path: rel, from: "record" }),
         })).status,
@@ -1038,13 +1090,13 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     ];
     for (const spelling of blockedNoHistory) {
       const readRes = await rawRequest(srv.port, {
-        path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(spelling)}`,
+        path: `/api/fallback/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(spelling)}`,
         headers: auth,
       });
       expect(readRes.status, `read ${spelling}`).toBe(403);
       const openRes = await rawRequest(srv.port, {
         method: "POST",
-        path: "/api/atlas/proj-no-history/source/open",
+        path: "/api/fallback/atlas/proj-no-history/source/open",
         headers: { ...auth, "content-type": "application/json" },
         body: JSON.stringify({ root: env.noHistoryRoot, path: spelling }),
       });
@@ -1055,7 +1107,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     for (const spelling of ["project-history/2026-03-06_secret.md", "real-hist/2026-03-06_secret.md", "alias-real.md"]) {
       expect(
         (await rawRequest(srv.port, {
-          path: `/api/atlas/proj-sym-history/source?root=${encodeURIComponent(symHistRoot)}&path=${encodeURIComponent(spelling)}`,
+          path: `/api/fallback/atlas/proj-sym-history/source?root=${encodeURIComponent(symHistRoot)}&path=${encodeURIComponent(spelling)}`,
           headers: auth,
         })).status,
         `sym read ${spelling}`,
@@ -1063,7 +1115,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       expect(
         (await rawRequest(srv.port, {
           method: "POST",
-          path: "/api/atlas/proj-sym-history/source/open",
+          path: "/api/fallback/atlas/proj-sym-history/source/open",
           headers: { ...auth, "content-type": "application/json" },
           body: JSON.stringify({ root: symHistRoot, path: spelling }),
         })).status,
@@ -1162,6 +1214,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         enabled: true,
         home: env.home,
         projectIndex: env.entries,
+        token: env.fallbackToken,
         open: async (args) => { opened.push(args); },
       });
       activeServers.push(srv);
@@ -1179,8 +1232,8 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         srv.port,
         {
           method: "PUT",
-          path: "/api/atlas/proj-drains-01/map",
-          token: env.token,
+          path: "/api/fallback/atlas/proj-drains-01/map",
+          token: env.fallbackToken,
           body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [note("n1", "blocked")], edges: [] } }),
         },
         mutateSeal,
@@ -1196,6 +1249,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         enabled: true,
         home: env2.home,
         projectIndex: env2.entries,
+        token: env2.fallbackToken,
         open: async (args) => { opened2.push(args); },
       });
       activeServers.push(srv2);
@@ -1203,8 +1257,8 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         srv2.port,
         {
           method: "POST",
-          path: "/api/atlas/proj-drains-01/source/open",
-          token: env2.token,
+          path: "/api/fallback/atlas/proj-drains-01/source/open",
+          token: env2.fallbackToken,
           body: JSON.stringify({ root: env2.projectRootA, path: "paper.pdf" }),
         },
         () => {
@@ -1219,7 +1273,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       expect(openRes.status, `OPEN body ${mode}`).toBe(503);
       expect(openRes.json.code).toBe("legacy_registry_unsealed");
       expect(opened2).toEqual([]);
-      expect((await rawRequest(srv2.port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${env2.token}` } })).status).toBe(503);
+      expect((await rawRequest(srv2.port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${env2.fallbackToken}` } })).status).toBe(503);
     }
 
     // 2. Release AND replacement while blocked waiting on map.md.lock (rechecked inside map lock before replace).
@@ -1229,14 +1283,15 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         enabled: true,
         home: env.home,
         projectIndex: env.entries,
+        token: env.fallbackToken,
         lockWaitMs: 3000,
       });
       activeServers.push(srv);
-      const auth = { authorization: `Bearer ${env.token}`, "content-type": "application/json" };
+      const auth = { authorization: `Bearer ${env.fallbackToken}`, "content-type": "application/json" };
 
       const seed = await rawRequest(srv.port, {
         method: "PUT",
-        path: "/api/atlas/proj-drains-01/map",
+        path: "/api/fallback/atlas/proj-drains-01/map",
         headers: auth,
         body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [note("n1", "keep-v1")], edges: [] } }),
       });
@@ -1248,7 +1303,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       const releaseLock = await holdMapLock(`${mapFile}.lock`);
       const pendingSave = rawRequest(srv.port, {
         method: "PUT",
-        path: "/api/atlas/proj-drains-01/map",
+        path: "/api/fallback/atlas/proj-drains-01/map",
         headers: auth,
         body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n1", "must-not-write")], edges: [] } }),
       });
@@ -1266,6 +1321,219 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       expect(res.json.code).toBe("legacy_registry_unsealed");
       expect(fs.readFileSync(mapFile).equals(beforeBytes)).toBe(true);
       expect(fs.readdirSync(path.dirname(mapFile)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    }
+  });
+
+  it("prevents writes and opens across server switches on the same port", async () => {
+    const sealed = createSyntheticProfile("sealed");
+    const active = createSyntheticProfile("active");
+    // Use the exact same UUID as both fallback projectId and live normal-server workstreamId
+    // to prove separation holds by both URL namespace and per-process secret, not by ID syntax.
+    const sharedId = active.wsId;
+    const sharedEntries: LaptopFallbackProjectEntry[] = [
+      {
+        projectId: sharedId,
+        name: "Drains",
+        root: sealed.projectRootA,
+        notePath: mapPath(sealed.projectRootA, sealed.home),
+        historyPath: path.join(sealed.projectRootA, "project-history"),
+      },
+    ];
+    const token1 = generateFallbackToken();
+    const token2 = generateFallbackToken();
+    const openedFallback1: string[][] = [];
+    const srv1 = await startLaptopFallbackServer({
+      enabled: true,
+      home: sealed.home,
+      projectIndex: sharedEntries,
+      token: token1,
+      open: async (args) => { openedFallback1.push(args); },
+    });
+    activeServers.push(srv1);
+    const sharedPort = srv1.port;
+
+    // Seed an initial map via valid fallback request so we can assert byte-identical zero-write preservation.
+    const seed = await rawRequest(sharedPort, {
+      method: "PUT",
+      path: `/api/fallback/atlas/${sharedId}/map`,
+      headers: { authorization: `Bearer ${token1}`, "content-type": "application/json" },
+      body: JSON.stringify({ root: sealed.projectRootA, revision: "new", map: { notes: [note("n1", "initial-v1")], edges: [] } }),
+    });
+    expect(seed.status).toBe(200);
+    const rev1 = seed.json.revision as string;
+    const sealedMapFile = mapPath(sealed.projectRootA, sealed.home);
+    const sealedMapBefore = fs.readFileSync(sealedMapFile);
+
+    // (a) Normal-server requests reaching fallback cause zero writes and zero opens:
+    // both with the normal server's token (401) and even with the fallback token on /api/atlas/* (403).
+    for (const [method, p, body] of [
+      ["PUT", `/api/atlas/${sharedId}/map`, { root: sealed.projectRootA, revision: rev1, map: { notes: [note("n1", "normal-clobber")], edges: [] } }],
+      ["POST", `/api/atlas/${sharedId}/source/open`, { root: sealed.projectRootA, path: "paper.pdf" }],
+      ["POST", "/api/open-file", { path: path.join(sealed.projectRootA, "paper.pdf") }],
+      ["POST", "/api/act/send", { from: "a", to: "b", text: "hi" }],
+      ["PUT", `/api/fallback/atlas/${sharedId}/map`, { root: sealed.projectRootA, revision: rev1, map: { notes: [note("n1", "wrong-secret")], edges: [] } }],
+      ["POST", `/api/fallback/atlas/${sharedId}/source/open`, { root: sealed.projectRootA, path: "paper.pdf" }],
+    ] as const) {
+      const res = await rawRequest(sharedPort, {
+        method,
+        path: p,
+        headers: { authorization: `Bearer ${sealed.token}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `normal token -> ${method} ${p}`).toBe(401);
+    }
+    expect(
+      (await rawRequest(sharedPort, {
+        method: "PUT",
+        path: `/api/atlas/${sharedId}/map`,
+        headers: { authorization: `Bearer ${token1}`, "content-type": "application/json" },
+        body: JSON.stringify({ root: sealed.projectRootA, revision: rev1, map: { notes: [note("n1", "alias-clobber")], edges: [] } }),
+      })).status,
+    ).toBe(403);
+    expect(
+      (await rawRequest(sharedPort, {
+        method: "POST",
+        path: `/api/atlas/${sharedId}/source/open`,
+        headers: { authorization: `Bearer ${token1}`, "content-type": "application/json" },
+        body: JSON.stringify({ root: sealed.projectRootA, path: "paper.pdf" }),
+      })).status,
+    ).toBe(403);
+    expect(fs.readFileSync(sealedMapFile).equals(sealedMapBefore)).toBe(true);
+    expect(openedFallback1).toEqual([]);
+
+    // (b1) Close fallback #1 and start replacement fallback #2 on the EXACT same port with a fresh secret (token2).
+    // Previous fallback client (token1) must fail 401 with zero writes and zero opens.
+    await srv1.close();
+    const openedFallback2: string[][] = [];
+    const srv2 = await startLaptopFallbackServer({
+      enabled: true,
+      home: sealed.home,
+      port: sharedPort,
+      projectIndex: sharedEntries,
+      token: token2,
+      open: async (args) => { openedFallback2.push(args); },
+    });
+    activeServers.push(srv2);
+    expect(srv2.port).toBe(sharedPort);
+
+    for (const [method, p, body] of [
+      ["GET", "/api/fallback/health", undefined],
+      ["GET", "/api/fallback/projects", undefined],
+      ["GET", `/api/fallback/atlas/${sharedId}`, undefined],
+      ["PUT", `/api/fallback/atlas/${sharedId}/map`, { root: sealed.projectRootA, revision: rev1, map: { notes: [note("n1", "stale-fallback-client")], edges: [] } }],
+      ["POST", `/api/fallback/atlas/${sharedId}/source/open`, { root: sealed.projectRootA, path: "paper.pdf" }],
+    ] as const) {
+      const res = await rawRequest(sharedPort, {
+        method,
+        path: p,
+        headers: {
+          authorization: `Bearer ${token1}`,
+          ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `stale token1 -> replacement fallback ${method} ${p}`).toBe(401);
+    }
+    expect(fs.readFileSync(sealedMapFile).equals(sealedMapBefore)).toBe(true);
+    expect(openedFallback2).toEqual([]);
+    // Sanity check: replacement fallback responds 200 to its own fresh token2.
+    expect((await rawRequest(sharedPort, { path: "/api/fallback/health", headers: { authorization: `Bearer ${token2}` } })).status).toBe(200);
+
+    // (b2) Close fallback #2 and bind a normal-server-shaped listener (tokenMatches(active.token) + real handleAtlasRoute)
+    // on the EXACT same port. Previous fallback client (token1 -> /api/fallback/atlas/*) must fail with zero writes and zero opens,
+    // and even with active.token, handleAtlasRoute must reject /api/fallback/atlas/* (404) with zero writes and zero opens.
+    await srv2.close();
+    const normalReg = new Registry(active.registryFile, { cacheFile: ":memory:" });
+    const openedNormal: string[][] = [];
+    const activeMapFile = mapPath(active.projectRootA, active.home);
+    const normalServer = http.createServer(async (req, res) => {
+      const rawAuth = req.headers.authorization;
+      const bearer = typeof rawAuth === "string" ? (/^Bearer ([!-~]+)$/.exec(rawAuth.trim())?.[1] ?? null) : null;
+      if (!tokenMatches(active.token, bearer)) {
+        res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      const url = new URL(req.url ?? "/", `http://127.0.0.1:${sharedPort}`);
+      const handled = await handleAtlasRoute(
+        {
+          store: normalReg.atlas,
+          folders: () => [active.projectRootA],
+          home: active.home,
+          open: async (args) => { openedNormal.push(args); },
+          sendJson: (r, status, body) => {
+            r.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+          },
+          readJson: (r) =>
+            new Promise((resolve, reject) => {
+              const chunks: Buffer[] = [];
+              r.on("data", (c: Buffer) => chunks.push(c));
+              r.on("end", () => {
+                try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (e) { reject(e); }
+              });
+              r.on("error", reject);
+            }),
+        },
+        req,
+        res,
+        url,
+        (req.method ?? "GET").toUpperCase(),
+      );
+      if (!handled) {
+        res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not found" }));
+      }
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        normalServer.once("error", reject);
+        normalServer.listen(sharedPort, "127.0.0.1", () => resolve());
+      });
+
+      // Previous fallback client (token2) hitting replacement normal server -> 401.
+      for (const [method, p, body] of [
+        ["GET", `/api/fallback/atlas/${sharedId}`, undefined],
+        ["PUT", `/api/fallback/atlas/${sharedId}/map`, { root: active.projectRootA, revision: "new", map: { notes: [note("n1", "cross-switch")], edges: [] } }],
+        ["POST", `/api/fallback/atlas/${sharedId}/source/open`, { root: active.projectRootA, path: "paper.pdf" }],
+      ] as const) {
+        const res = await rawRequest(sharedPort, {
+          method,
+          path: p,
+          headers: {
+            authorization: `Bearer ${token2}`,
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+        expect(res.status, `fallback token2 -> normal server ${method} ${p}`).toBe(401);
+      }
+
+      // Even if a request carries active.token, normal handleAtlasRoute does not match /api/fallback/atlas/* -> 404.
+      for (const [method, p, body] of [
+        ["PUT", `/api/fallback/atlas/${sharedId}/map`, { root: active.projectRootA, revision: "new", map: { notes: [note("n1", "fallback-path-on-normal")], edges: [] } }],
+        ["POST", `/api/fallback/atlas/${sharedId}/source/open`, { root: active.projectRootA, path: "paper.pdf" }],
+      ] as const) {
+        const res = await rawRequest(sharedPort, {
+          method,
+          path: p,
+          headers: { authorization: `Bearer ${active.token}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        expect(res.status, `normal token -> fallback path on normal server ${method} ${p}`).toBe(404);
+      }
+
+      expect(fs.existsSync(activeMapFile)).toBe(false);
+      expect(openedNormal).toEqual([]);
+
+      // Sanity check: genuine normal-server Atlas request succeeds on that same listener and UUID.
+      const normalOk = await rawRequest(sharedPort, {
+        path: `/api/atlas/${sharedId}`,
+        headers: { authorization: `Bearer ${active.token}` },
+      });
+      expect(normalOk.status).toBe(200);
+      expect(normalOk.json).toMatchObject({ state: "ready", root: active.projectRootA });
+    } finally {
+      normalServer.closeIdleConnections?.();
+      await new Promise<void>((resolve) => normalServer.close(() => resolve()));
+      normalReg.close();
     }
   });
 });

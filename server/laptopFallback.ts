@@ -1,12 +1,20 @@
 // Phase 5 isolated laptop fallback backend.
 //
-// Serves local Atlas research actions (editable Notes, browsable Project History,
-// project-scoped source read/open and fallback health) when the laptop's legacy
-// registry is sealed for Hub cutover, without opening registry.db or authority.db
-// for write and without requiring the Hub.
+// Serves local Atlas research actions under the dedicated /api/fallback/* namespace
+// (GET /api/fallback/health, GET /api/fallback/projects, GET /api/fallback/atlas/:id,
+// PUT /api/fallback/atlas/:id/map, GET /api/fallback/atlas/:id/source,
+// POST /api/fallback/atlas/:id/source/open) when the laptop's legacy registry is sealed
+// for Hub cutover, without opening registry.db or authority.db for write and without
+// requiring the Hub. Refuses /api/atlas/* with no compatibility alias.
+//
+// Launcher boundary: every fallback process MUST receive an explicit fresh per-process
+// secret (e.g. via generateFallbackToken()), never defaulting to or reusing the normal
+// server's ~/.config/agent-manager/token. This separates server switches on localhost:7777
+// by both URL namespace and per-process secret.
 //
 // Wiring stays disabled outside tests until follow-up UI and launcher integration.
 
+import { randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -91,8 +99,8 @@ export interface LaptopFallbackServerOptions {
   /** Must be explicitly true so fallback wiring remains disabled outside tests. */
   readonly enabled: boolean; readonly home: string;
   readonly projectIndex: LaptopFallbackProjectIndex | readonly LaptopFallbackProjectEntry[];
-  /** Optional local bearer token (>= 32 chars); otherwise read strictly read-only from ~/.config/agent-manager/token. */
-  readonly token?: string;
+  /** Required fresh per-process bearer secret (>= 32 chars, distinct from ~/.config/agent-manager/token). */
+  readonly token: string;
   /** Loopback bind address only ("127.0.0.1" default, or "::1"). */
   readonly host?: string;
   /** Loopback port 0..65535 (default 0). */
@@ -258,7 +266,11 @@ export function inspectSealedLegacyProfile(home: string): SealedLegacyProfile {
   return Object.freeze({ kind: "sealed", ...seal });
 }
 
-function validateToken(token: string): string {
+/** Generates a fresh 256-bit hex secret for a single fallback server process at the launcher boundary. */
+export const generateFallbackToken = (): string => randomBytes(32).toString("hex");
+
+function validateToken(token: unknown): string {
+  if (typeof token !== "string") throw new Error("Local fallback token must be an explicit non-empty string");
   const trimmed = token.trim();
   if (trimmed.length < MIN_TOKEN_LENGTH || /[\s\x00-\x1f\x7f]/.test(trimmed)) {
     throw new Error("Local fallback token must be at least 32 visible non-whitespace characters");
@@ -593,10 +605,10 @@ export function createLaptopFallbackHandler(
         return sendJson(res, 200, { mode: "laptop-fallback", projects });
       }
       if (url.pathname === "/api/open-file") {
-        return sendJson(res, 403, { error: "arbitrary file paths are disabled in laptop fallback mode; use project-scoped /api/atlas/:projectId/source/open", code: "fallback_open_restricted" });
+        return sendJson(res, 403, { error: "arbitrary file paths are disabled in laptop fallback mode; use project-scoped /api/fallback/atlas/:projectId/source/open", code: "fallback_open_restricted" });
       }
 
-      const atlasMatch = /^\/api\/atlas\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\/choices|\/project|\/map|\/links|\/source|\/source\/open)?$/.exec(url.pathname);
+      const atlasMatch = /^\/api\/fallback\/atlas\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(\/choices|\/project|\/map|\/links|\/source|\/source\/open)?$/.exec(url.pathname);
       if (atlasMatch && !atlasMatch[1]!.includes("..")) {
         const projectId = atlasMatch[1]!;
         const sub = atlasMatch[2] ?? "";
@@ -674,8 +686,9 @@ export function createLaptopFallbackHandler(
 
 /**
  * Isolated startup path for Phase 5 sealed-registry laptop fallback.
- * Refuses to start unless explicitly enabled, loopback-bound, authenticated, and
- * backed by a verified read-only sealed legacy profile.
+ * Refuses to start unless explicitly enabled, loopback-bound, backed by a verified
+ * read-only sealed legacy profile, and given a fresh per-process bearer secret at
+ * the launcher boundary (distinct from ~/.config/agent-manager/token).
  */
 export async function startLaptopFallbackServer(options: LaptopFallbackServerOptions): Promise<LaptopFallbackServer> {
   if (options.enabled !== true) throw new Error("Laptop fallback server is disabled unless explicitly enabled");
@@ -686,7 +699,15 @@ export async function startLaptopFallbackServer(options: LaptopFallbackServerOpt
 
   const realHome = realpathSync.native(options.home);
   const sealed = inspectSealedLegacyProfile(realHome);
-  const token = options.token !== undefined ? validateToken(options.token) : readLocalAuthToken(realHome);
+  const token = validateToken(options.token);
+  const normalTokenFile = path.join(realHome, ".config", "agent-manager", "token");
+  let normalTokenPresent = false;
+  try { lstatSync(normalTokenFile); normalTokenPresent = true; } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  if (normalTokenPresent && tokenMatches(readLocalAuthToken(realHome), token)) {
+    throw new Error("Laptop fallback server requires a fresh per-process secret distinct from the normal server token");
+  }
   const projectIndex: LaptopFallbackProjectIndex = isProjectIndex(options.projectIndex)
     ? options.projectIndex
     : createLaptopFallbackProjectIndex(options.projectIndex);
