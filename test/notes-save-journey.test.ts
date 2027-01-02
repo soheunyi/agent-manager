@@ -157,6 +157,87 @@ it("recovers the actual saved text after a lost response", async () => {
   await store.save();
   expect([await a.text(), store.atRisk, client.get().state]).toEqual([text, true, "stopped"]);
   await client.connect();
-  await store.save();
+  await store.load();
   expect([store.atRisk, store.get().saving, await a.text()]).toEqual([false, "saved", text]);
+  await store.save();
+  expect(state.puts).toBe(1);
+});
+
+it("keeps Undo of a committed deletion across reconnect, then restores it on explicit retry", async () => {
+  const { store, client, a, state } = await start();
+  state.drop = true;
+  store.remove("n");
+  await store.save();
+  expect((await loadMap(a.notePath)).map.notes).toEqual([]);
+  store.undo();
+  expect(store.get().map.notes[0]?.text).toBe("alpha");
+  expect(store.atRisk).toBe(true);
+  await client.connect();
+  await store.load();
+  expect(store.get()).toMatchObject({ saving: "failed", map: { notes: [{ text: "alpha" }] } });
+  expect([store.atRisk, state.puts]).toEqual([true, 1]);
+  await store.save();
+  expect([await a.text(), state.puts, store.atRisk]).toEqual(["alpha", 2, false]);
+});
+
+it("preserves a newer edit and its undo history when the older save is found", async () => {
+  const { store, client, a, state } = await start();
+  state.drop = true;
+  store.finish("n", text);
+  await store.save();
+  store.finish("n", "later");
+  await client.connect();
+  await store.load();
+  expect(store.get()).toMatchObject({ saving: "failed", canUndo: true, map: { notes: [{ text: "later" }] } });
+  expect([await a.text(), store.atRisk, state.puts]).toEqual([text, true, 1]);
+  await store.save();
+  expect([await a.text(), store.atRisk, state.puts]).toEqual(["later", false, 2]);
+});
+
+it("never reconciles a matching submission in a different folder", async () => {
+  const { store, client, a, b, state } = await start();
+  state.drop = true;
+  store.finish("n", text);
+  await store.save();
+  store.undo();
+  b.write(text);
+  state.current = b;
+  await client.connect();
+  await store.load();
+  await store.save();
+  expect(store.get()).toMatchObject({ saving: "moved", root: a.root, map: { notes: [{ text: "alpha" }] } });
+  expect([store.atRisk, state.puts]).toEqual([true, 1]);
+  state.current = a;
+  await store.load();
+  expect(store.get().saving).toBe("failed");
+  await store.save();
+  expect([await a.text(), await b.text(), state.puts]).toEqual(["alpha", text, 2]);
+});
+
+it("keeps an independent edit separate even when Undo restored the original object", async () => {
+  const { store, client, a, state } = await start();
+  state.drop = true;
+  store.remove("n");
+  await store.save();
+  store.undo();
+  a.write("independent");
+  await client.connect();
+  await store.load();
+  await store.save();
+  expect(store.get()).toMatchObject({ saving: "changed", map: { notes: [{ text: "alpha" }] } });
+  expect([store.atRisk, state.puts, await a.text()]).toEqual([true, 1, "independent"]);
+  await store.takeNewer();
+  expect(store.get().map.notes[0]?.text).toBe("independent");
+  expect(store.atRisk).toBe(false);
+});
+
+it("checks a lost receipt even when retry precedes the automatic reload", async () => {
+  const { store, client, a, state } = await start();
+  state.drop = true;
+  store.remove("n");
+  await store.save();
+  store.undo();
+  await client.connect();
+  await store.save();
+  expect([await a.text(), state.puts, store.atRisk]).toEqual(["alpha", 2, false]);
 });

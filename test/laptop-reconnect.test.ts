@@ -184,3 +184,70 @@ it("never dispatches a save if the session changes during serialization", async 
   expect(calls.some(c => c.path === map)).toBe(false);
   expect(client.get().state).toBe("open");
 });
+
+it("protects Undo during a delayed deletion receipt and a reconnect reload", async () => {
+  const { client, calls, pause, next, store } = fixture();
+  await client.connect("A");
+  await store.load();
+  const gate = pause(map, true);
+  store.remove("n");
+  const writing = store.save();
+  await gate.started;
+  store.undo();
+  expect(store.atRisk).toBe(true);
+  await client.connect("B");
+  const deleted = () => reply({ state: "ready", root: "/demo", project: "p", revision: "r2", records: [], skipped: [], links: [],
+    map: { notes: [], edges: [] } });
+  next.set(view, deleted);
+  await store.load();
+  next.set(view, deleted);
+  gate.resume(reply({ revision: "r2" }));
+  await writing;
+  await expect.poll(() => store.get().saving).toBe("failed");
+  await expect.poll(() => next.has(view)).toBe(false);
+  expect(store.get()).toMatchObject({ saving: "failed", map: { notes: [{ text: "on disk" }] } });
+  expect(store.atRisk).toBe(true);
+  expect(calls.filter(c => c.path === map)).toHaveLength(1);
+  await store.save();
+  const puts = calls.filter(c => c.path === map);
+  expect(puts).toHaveLength(2);
+  expect(JSON.parse(puts[1]!.body)).toMatchObject({ revision: "r2", map: { notes: [{ text: "on disk" }] } });
+  expect(store.atRisk).toBe(false);
+});
+
+it("does not treat a refused save as an uncertain write when it was never sent", async () => {
+  const { client, next, calls, store } = fixture();
+  await client.connect("A");
+  await store.load();
+  next.set(health, () => reply({}, 401));
+  store.remove("n");
+  await store.save();
+  store.undo();
+  await store.save();
+  expect(calls.filter(c => c.path === map)).toHaveLength(0);
+  expect(store.atRisk).toBe(false);
+  await client.connect("B");
+  await store.load();
+  expect(store.get().saving).toBe("saved");
+});
+
+it("keeps Undo if the health recheck fails after an inconclusive save response", async () => {
+  const { client, next, store, calls } = fixture();
+  await client.connect("A");
+  await store.load();
+  next.set(map, () => {
+    next.set(health, () => reply({}, 401));
+    return reply({}, 500);
+  });
+  store.remove("n");
+  await store.save();
+  store.undo();
+  expect(store.atRisk).toBe(true);
+  expect(client.get().state).toBe("stopped");
+  await client.connect("B");
+  next.set(view, () => reply({ state: "ready", root: "/demo", project: "p", revision: "r2", records: [], skipped: [], links: [],
+    map: { notes: [], edges: [] } }));
+  await store.load();
+  expect(store.get()).toMatchObject({ saving: "failed", map: { notes: [{ text: "on disk" }] } });
+  expect(calls.filter(c => c.path === map)).toHaveLength(1);
+});

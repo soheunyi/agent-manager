@@ -69,8 +69,8 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
   // Object identity distinguishes attempts even when the user reuses the same key.
   type Attempt = { readonly key: string };
   let current: Attempt = { key: "" };
-  const requireCurrent = (attempt: Attempt) => {
-    if (attempt !== current) throw failure("the laptop connection changed", 503);
+  const requireCurrent = (attempt: Attempt, saveSent = false) => {
+    if (attempt !== current) throw Object.assign(failure("the laptop connection changed", 503), { saveUncertain: saveSent });
   };
   let status: FallbackStatus = { state: "new", why: null, projects: null, canSave: false, canOpen: false, session: 0 };
   const listeners = new Set<() => void>();
@@ -96,13 +96,15 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
         method, headers: { authorization: `Bearer ${attempt.key}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...(openId && { "x-atlas-open-id": openId }) },
         body: payload, cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(ANSWER_MS),
       });
-      requireCurrent(attempt);
+      requireCurrent(attempt, method === "PUT");
       text = await res.text();
     } catch (err) {
-      requireCurrent(attempt);
-      throw openId ? err : stop(attempt, "silent");
+      // A PUT that reached fetch may have committed, even if its answer was lost.
+      requireCurrent(attempt, method === "PUT");
+      if (openId) throw err;
+      throw Object.assign(stop(attempt, "silent"), { saveUncertain: method === "PUT" });
     }
-    requireCurrent(attempt);
+    requireCurrent(attempt, method === "PUT");
     const answer = parsed(text);
     const data = fields(answer);
     if (res.status === 401) throw stop(attempt, "key");
@@ -128,15 +130,25 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
     requireCurrent(attempt);
     if (method === "PUT" && !can.canSave) throw failure("notes cannot be saved on this computer", 501);
     const { ok, code, data, json } = await send(attempt, method, route, body);
-    requireCurrent(attempt);
+    requireCurrent(attempt, method === "PUT");
     if (!ok) {
-      // A server that does not know this route refuses it too, so first see who that was.
-      await check(attempt);
-      requireCurrent(attempt);
-      throw failure(typeof data.error === "string" ? data.error : `request failed (${code})`, code);
+      // A map lock (503) or a rejected request did not write. An unexpected server
+      // error may follow a commit, even if the health recheck fails as well.
+      const saveUncertain = method === "PUT" && code >= 500 && code !== 503;
+      try {
+        await check(attempt);
+        requireCurrent(attempt);
+      } catch (err) {
+        if (saveUncertain && err instanceof Error) Object.assign(err, { saveUncertain });
+        throw err;
+      }
+      const error = failure(typeof data.error === "string" ? data.error : `request failed (${code})`, code);
+      throw Object.assign(error, { saveUncertain });
     }
     // Words count as saved only when this server says so.
-    if (!json || (method === "PUT" && typeof data.revision !== "string")) throw stop(attempt, "other");
+    if (!json || (method === "PUT" && typeof data.revision !== "string")) {
+      throw Object.assign(stop(attempt, "other"), { saveUncertain: method === "PUT" });
+    }
     return data;
   };
   /**

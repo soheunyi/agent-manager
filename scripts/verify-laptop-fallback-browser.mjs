@@ -93,7 +93,7 @@ const puts = () => asked.filter((a) => a.line.startsWith("PUT")).length;
 const textOf = (id, n = 0) => world.projects[id].map.notes[n].text;
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "am-laptop-fallback-"));
-const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain", "--password-store=basic", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 try {
   const port = await new Promise((ok, no) => {
     let out = "";
@@ -178,6 +178,10 @@ try {
     fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   };
 
+  const go = (n) => js(`(() => { const s = document.querySelector(".ov-pick select"); s.value = "${n}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  // The stopped banner disappears when validation starts. Only a validated session offers the menu.
+  const connected = () => until(`!!document.querySelector(".lf-top .ov-menu-text")`, "validated connection");
+
   // The key.
   await send("Page.navigate", { url: `${origin}/?token=${KEY}` });
   await until(`!!document.querySelector(".lf-key input")`, "first page");
@@ -242,10 +246,48 @@ try {
   await leave();
   await says("the server of this laptop does not answer");
   world.loseAnswer = false;
+  const submitted = puts();
   await press("Look again");
-  await press("Try again");
-  await until(`!document.querySelector(".rs-save")`, "settled");
+  await connected();
+  await until(`!document.querySelector(".rs-save")`, "lost receipt reconciled");
+  assert.equal(puts(), submitted, "Reload repeated a committed edit");
   assert.equal(world.projects["tides-1"].revision, "r3");
+
+  // Undo must stay at risk even when it restores the exact map from before the lost answer.
+  world.loseAnswer = true;
+  await js(`document.querySelector('[data-id="n1"] .rs-pick').click()`);
+  await press("More for this note");
+  await press("Delete note");
+  await says("the server of this laptop does not answer");
+  world.loseAnswer = false;
+  const tides = world.projects["tides-1"];
+  assert(!tides.map.notes.some(n => n.id === "n1"));
+  await press("Undo the last map change (⌘Z)");
+  await says("Saved without an answer");
+  const atRisk = () => js(`!window.dispatchEvent(new Event("beforeunload", { cancelable: true }))`);
+  assert(await atRisk(), "Undo was treated as saved before reconnect");
+  await go(1);
+  await until(`document.querySelector(".ov-pick").innerText.includes("tides, not saved")`, "unsaved Undo in another project");
+  // A new History title proves the editor used the fresh view before we press Try again.
+  tides.records[0].title = "After reconnect";
+  await press("Look again");
+  await connected();
+  await go(0);
+  await ready();
+  await press("Records and sources");
+  await says("After reconnect");
+  await press("Notes");
+  await says("Saved without an answer");
+  await says("Your last change is not saved yet.");
+  assert(await atRisk(), "Reload dropped Undo");
+  assert.equal(puts(), submitted + 1, "Reload attempted to save Undo without a user retry");
+  await shot("undo-after-reconnect");
+  await press("Try again");
+  await until(() => textOf("tides-1") === "Saved without an answer", "restored note saved on retry");
+  await until(`!document.querySelector(".rs-save")`, "restored note settled");
+  assert.equal(puts(), submitted + 2);
+  assert(!(await atRisk()));
+  console.log("PASS lost receipts reconcile without a duplicate save, and Undo survives switching and reconnect until explicit retry");
   // Another app holds the map for a moment.
   world.lock = true;
   await write("n1", "While another app saves");
@@ -291,7 +333,7 @@ try {
     assert((await text()).includes(`${mine}, and more`), "Words were lost");
     world.mode = "sealed";
     await press("Look again");
-    await until(`!document.querySelector(".lf-stop")`, "open again");
+    await connected();
     assert.equal(puts(), before, "Something was written without the user");
     await press("Try again");
     await until(() => textOf("tides-1") === `${mine}, and more`, "saved after the seal is back");
@@ -317,14 +359,13 @@ try {
     world.mode = "sealed";
     if (code === 401) await enter(KEY);
     else await press("Look again");
-    await until(`!document.querySelector(".lf-stop")`, "open again");
+    await connected();
     await press("Try again");
     await until(() => textOf("tides-1") === mine, "saved after the takeover");
   }
   console.log("PASS a normal server that takes over between the health answer and the save gets nothing it can act on");
 
   // Words in a project out of sight, when only this save fails.
-  const go = (n) => js(`(() => { const s = document.querySelector(".ov-pick select"); s.value = "${n}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   world.lock = true;
   await write("n1", "Left while another app saves");
   await go(1);
