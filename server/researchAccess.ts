@@ -11,8 +11,9 @@ import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { types } from "node:util";
 import { uniqueId } from "../shared/hubProtocol.ts";
-import type { PhoneCredentialStore } from "./phoneCredentials.ts";
+import { PhoneCredentialStore } from "./phoneCredentials.ts";
 import { extractPhoneTokenFromHeaders, type PhoneProjectionConfig } from "./phoneServer.ts";
 
 /** "assistant" includes "read", because an answer shows what the assistant read. It does not allow a compute job. */
@@ -25,6 +26,8 @@ export interface ResearchGrant {
   phone: string;
   /** The workstream ID of the project. */
   project: string;
+  /** What ResearchSources.projectEpoch() said when it was given. */
+  epoch: string;
   scope: ResearchScope;
   grantedAt: number;
 }
@@ -51,14 +54,20 @@ export interface ResearchCall {
 export type ResearchRefusal = "off" | "proxy" | "origin" | "credential" | "grant";
 export type ResearchResult<T> = { ok: true; value: T } | { ok: false; status: 401 | 403; reason: ResearchRefusal };
 
-/** An async function would go on after the permission was last checked. Store the work here, then start it with resume(). */
+/**
+ * Work under a permission only reads or stores, and ends before it returns. The caller must see to this: an async
+ * function is refused, but a plain function that leaves something running is found too late to stop it, or not at all.
+ */
 type Sync<T> = T extends PromiseLike<unknown> ? never : T;
 
 /** All that the phone side gets. */
 export interface ResearchGate {
-  /** Checks one request and runs `act` under the permission. A revocation comes before the check or after `act`. */
+  /** Checks one request and runs `act` under the permission. A revocation of the grant or the phone comes before the check or after `act`. */
   enter<T>(call: ResearchCall, need: { project: string; scope: ResearchScope }, act: (permit: ResearchPermit) => Sync<T>): ResearchResult<T>;
-  /** Checks again for work that an accepted request left behind: before an assistant turn, and before each event of a stream. */
+  /**
+   * Checks again for work that an accepted request left behind: before an assistant turn, and before each event of a
+   * stream. Only mark the step here, and start it after this returns.
+   */
   resume<T>(permit: ResearchPermit, act: () => Sync<T>): ResearchResult<T>;
   /** The projects that this phone may read. */
   projects(call: ResearchCall): ResearchResult<string[]>;
@@ -71,6 +80,24 @@ export interface ResearchOwner {
   /** One project, or all projects of this phone. Returns how many grants ended. */
   revoke(phone: string, project?: string): number;
   list(): ResearchGrant[];
+  /**
+   * Runs a change of the phones or projects while no request is between its check and its work, then deletes the grants
+   * that no longer fit. Needed if another process makes the change. `fn` cannot begin a transaction on the registry.
+   * With an empty `fn` it only deletes those grants. Do that after each revocation of a phone or removal of a project.
+   */
+  change<T>(fn: () => Sync<T>): T;
+}
+
+/** What a grant depends on. Both sides get the same one. */
+export interface ResearchSources {
+  grants: ResearchGrants;
+  /** The open registry with the phone credentials. Each check locks it, so that no process can revoke a phone during `act`. */
+  registry: DatabaseSync;
+  /**
+   * Null if the Hub does not have this project now. Otherwise an ID that is new each time the project is added, also if
+   * it was there before. Null deletes the grants, so throw if the answer is not known.
+   */
+  projectEpoch(project: string): string | null;
 }
 
 const isScope = (value: unknown): value is ResearchScope => value === "read" || value === "assistant";
@@ -80,7 +107,7 @@ const covers = (has: ResearchScope, need: ResearchScope) => has === need || (has
 const APPLICATION = 0x41524772;
 const SCHEMA = `
 CREATE TABLE research_grants(
-  phone TEXT NOT NULL, project TEXT NOT NULL,
+  phone TEXT NOT NULL, project TEXT NOT NULL, epoch TEXT NOT NULL,
   id TEXT NOT NULL UNIQUE, scope TEXT NOT NULL CHECK(scope IN ('read','assistant')), granted_at INTEGER NOT NULL,
   PRIMARY KEY(phone, project)
 ) STRICT;
@@ -115,15 +142,7 @@ export class ResearchGrants {
 
   /** Runs `fn` while no other process can change a grant. It fails, and `fn` does not run, if the file stays busy. */
   locked<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = fn();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (err) {
-      if (this.db.isTransaction) this.db.exec("ROLLBACK");
-      throw err;
-    }
+    return inTransaction(this.db, fn);
   }
 
   find(phone: string, project: string): ResearchGrant | null {
@@ -138,15 +157,14 @@ export class ResearchGrants {
     return rows.map(toGrant);
   }
 
-  put(phone: string, project: string, scope: ResearchScope, now: number): ResearchGrant {
-    return this.locked(() => {
-      const old = this.find(phone, project);
-      if (old?.scope === scope) return old;
-      const grant: ResearchGrant = { id: randomUUID(), phone, project, scope, grantedAt: now };
-      this.db.prepare("INSERT OR REPLACE INTO research_grants(phone,project,id,scope,granted_at) VALUES(?,?,?,?,?)")
-        .run(phone, project, grant.id, scope, now);
-      return grant;
-    });
+  /** Call it inside locked(). */
+  put(phone: string, project: string, epoch: string, scope: ResearchScope, now: number): ResearchGrant {
+    const old = this.find(phone, project);
+    if (old?.scope === scope && old.epoch === epoch) return old;
+    const grant: ResearchGrant = { id: randomUUID(), phone, project, epoch, scope, grantedAt: now };
+    this.db.prepare("INSERT OR REPLACE INTO research_grants(phone,project,epoch,id,scope,granted_at) VALUES(?,?,?,?,?,?)")
+      .run(phone, project, epoch, grant.id, scope, now);
+    return grant;
   }
 
   remove(phone: string, project?: string): number {
@@ -157,9 +175,47 @@ export class ResearchGrants {
   }
 }
 
+function inTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+/**
+ * Runs `fn` while no phone credential and no grant can change, in this or another process. First it deletes each grant
+ * whose phone was revoked or whose project was removed, so that neither comes back with its old access.
+ * The registry is always locked first. Another order could make two processes wait for each other.
+ */
+function settled<T>({ grants, registry, projectEpoch }: ResearchSources, fn: (phones: PhoneCredentialStore) => T): T {
+  const phones = new PhoneCredentialStore(registry);
+  const prune = () => {
+    for (const { phone, project, epoch } of grants.list()) {
+      if (!phones.isActive(phone) || projectEpoch(project) !== epoch) grants.remove(phone, project);
+    }
+  };
+  return inTransaction(registry, () => grants.locked(() => {
+    prune();
+    return fn(phones);
+  }));
+}
+
+/** Refuses an async function before it starts. For a promise from any other function it is too late: that work goes on. */
+function runSync<A extends unknown[], T>(fn: (...args: A) => T, ...args: A): T {
+  if (types.isAsyncFunction(fn)) throw new Error("Work under a research grant cannot be async");
+  const value = fn(...args);
+  if (typeof (value as { then?: unknown } | null | undefined)?.then === "function") throw new Error("Work under a research grant was async and can still run");
+  return value;
+}
+
 function toGrant(row: Record<string, unknown>): ResearchGrant {
   if (!isScope(row.scope)) throw new Error("Unexpected scope of a research grant");
-  return { id: String(row.id), phone: String(row.phone), project: String(row.project), scope: row.scope, grantedAt: Number(row.granted_at) };
+  return { id: String(row.id), phone: String(row.phone), project: String(row.project), epoch: String(row.epoch), scope: row.scope, grantedAt: Number(row.granted_at) };
 }
 
 // Looks before SQLite opens the file, because opening a database can already change files next to it.
@@ -191,39 +247,40 @@ function isPrivate(file: string, folder: boolean): boolean {
   return true;
 }
 
-/**
- * The owner side. Use it only behind the desktop control token or in a command of the local account.
- * `hasProject` says if the Hub knows this project, so that a wrong ID gets no grant.
- */
-export function researchOwner(
-  grants: ResearchGrants,
-  phones: Pick<PhoneCredentialStore, "isActive">,
-  hasProject: (project: string) => boolean,
-  now: () => number = Date.now,
-): ResearchOwner {
+/** The owner side. Use it only behind the desktop control token or in a command of the local account. */
+export function researchOwner(sources: ResearchSources, now: () => number = Date.now): ResearchOwner {
+  const { grants, projectEpoch } = sources;
   return {
     grant(phone, project, scope) {
-      if (!uniqueId.test(phone) || !phones.isActive(phone)) throw new Error("Unknown or revoked phone credential");
-      if (!uniqueId.test(project) || !hasProject(project)) throw new Error("Unknown project");
       if (!isScope(scope)) throw new Error("Expected the scope read or assistant");
-      return grants.put(phone, project, scope, now());
+      return settled(sources, (phones) => {
+        if (!uniqueId.test(phone) || !phones.isActive(phone)) throw new Error("Unknown or revoked phone credential");
+        const epoch = uniqueId.test(project) ? projectEpoch(project) : null;
+        if (!epoch) throw new Error("Unknown project");
+        return grants.put(phone, project, epoch, scope, now());
+      });
     },
+    // It needs no answer from the registry or the projects, so that it also works while one of them fails.
     revoke: (phone, project) => grants.remove(phone, project),
-    list: () => grants.list(),
+    list: () => settled(sources, () => grants.list()),
+    change(fn) {
+      const result = settled(sources, () => runSync(fn));
+      settled(sources, () => undefined);
+      return result;
+    },
   };
 }
 
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 /**
- * The phone side. `grants` is null while the feature is off, and then every answer is no.
+ * The phone side. `sources` is null while the feature is off, and then every answer is no.
  * `origin` is the private HTTPS address of the page, such as https://hub.example.ts.net:8443.
  */
 export function researchGate(
   config: PhoneProjectionConfig,
   origin: string,
-  phones: Pick<PhoneCredentialStore, "verify" | "isActive">,
-  grants: ResearchGrants | null,
+  sources: ResearchSources | null,
 ): ResearchGate {
   const page = new URL(origin);
   const owner = config.trustedTailscaleUsers[0]?.toLowerCase();
@@ -237,50 +294,46 @@ export function researchGate(
   const no = (reason: ResearchRefusal): { ok: false; status: 401 | 403; reason: ResearchRefusal } =>
     ({ ok: false, status: reason === "credential" ? 401 : 403, reason });
 
-  /** The ID of the phone credential, or why there is none. */
-  function identify({ headers, remoteAddress }: ResearchCall, writes: boolean): { phone: string } | ResearchRefusal {
+  /** Null if the request comes from the page of the owner. The credential is checked later, under the lock. */
+  function outside({ headers, remoteAddress }: ResearchCall, writes: boolean): ResearchRefusal | null {
     const login = headers["tailscale-user-login"];
     if (!loopback.has(remoteAddress ?? "") || headers.host?.toLowerCase() !== page.host ||
         typeof login !== "string" || login.trim().toLowerCase() !== owner) return "proxy";
     // Another port of this host shares the cookie, so a write must prove that it comes from this page.
     if (headers.origin === undefined ? writes : headers.origin !== origin) return "origin";
-    if (writes && headers["x-am-research"] !== "1") return "origin";
-    const phone = phones.verify(extractPhoneTokenFromHeaders(headers));
-    return phone ? { phone: phone.id } : "credential";
-  }
-
-  function run<T>(store: ResearchGrants, allowed: () => ResearchPermit | null, act: (permit: ResearchPermit) => T): ResearchResult<T> {
-    return store.locked(() => {
-      const permit = allowed();
-      if (!permit) return no("grant");
-      const value = act(permit);
-      if (typeof (value as { then?: unknown } | null | undefined)?.then === "function") throw new Error("Work under a research grant cannot be async");
-      return { ok: true, value };
-    });
+    return writes && headers["x-am-research"] !== "1" ? "origin" : null;
   }
 
   return {
     enter(call, { project, scope }, act) {
-      if (!grants) return no("off");
+      if (!sources) return no("off");
       if (!isScope(scope)) throw new Error("Expected the scope read or assistant");
-      const caller = identify(call, scope === "assistant");
-      if (typeof caller === "string") return no(caller);
-      return run(grants, () => {
-        const grant = grants.find(caller.phone, project);
-        return grant && covers(grant.scope, scope) ? { grant: grant.id, phone: caller.phone, project, scope } : null;
-      }, act);
+      const refusal = outside(call, scope === "assistant");
+      if (refusal) return no(refusal);
+      return settled(sources, (phones) => {
+        const phone = phones.verify(extractPhoneTokenFromHeaders(call.headers));
+        if (!phone) return no("credential");
+        const grant = sources.grants.find(phone.id, project);
+        if (!grant || !covers(grant.scope, scope)) return no("grant");
+        return { ok: true, value: runSync(act, { grant: grant.id, phone: phone.id, project, scope }) };
+      });
     },
     resume(permit, act) {
-      if (!grants) return no("off");
-      return run(grants, () => {
-        const grant = grants.find(permit.phone, permit.project);
-        return grant?.id === permit.grant && covers(grant.scope, permit.scope) && phones.isActive(permit.phone) ? permit : null;
-      }, act);
+      if (!sources) return no("off");
+      return settled(sources, () => {
+        const grant = sources.grants.find(permit.phone, permit.project);
+        if (grant?.id !== permit.grant || !covers(grant.scope, permit.scope)) return no("grant");
+        return { ok: true, value: runSync(act) };
+      });
     },
     projects(call) {
-      if (!grants) return no("off");
-      const caller = identify(call, false);
-      return typeof caller === "string" ? no(caller) : { ok: true, value: grants.list(caller.phone).map((grant) => grant.project) };
+      if (!sources) return no("off");
+      const refusal = outside(call, false);
+      if (refusal) return no(refusal);
+      return settled(sources, (phones) => {
+        const phone = phones.verify(extractPhoneTokenFromHeaders(call.headers));
+        return phone ? { ok: true, value: sources.grants.list(phone.id).map((grant) => grant.project) } : no("credential");
+      });
     },
   };
 }
