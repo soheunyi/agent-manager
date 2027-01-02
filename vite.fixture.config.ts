@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -13,6 +14,8 @@ export default defineConfig({
   build: {
     outDir: "../dist-fixture/web",
     emptyOutDir: true,
+    // The phone view of the Hub is a page of its own. The normal build does not contain it.
+    rolldownOptions: { input: [join(import.meta.dirname, "web/index.html"), join(import.meta.dirname, "web/hub-phone.html")] },
   },
   server: {
     host: "127.0.0.1",
