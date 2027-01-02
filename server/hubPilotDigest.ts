@@ -3,14 +3,11 @@
 import { createHash } from "node:crypto";
 import { canonical, type ContextSnapshot } from "../shared/hubPilot.ts";
 
-/**
- * Of the UTF-8 bytes. Read a file with `new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`, so that the
- * text gives back the same bytes, and a map keeps its revision.
- */
+/** Of a projected text in UTF-8. The digest of a source file never leaves the laptop. */
 export const textDigest = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
-/** The identity of a copy: its title, files and omissions, in any order. Not its time or its place in the sequence. */
-export function contextDigest({ title, files, omitted }: Pick<ContextSnapshot, "title" | "files" | "omitted">): string {
-  const sorted = <T extends { name: string }>(items: readonly T[]) => [...items].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return textDigest(canonical({ title, files: sorted(files), omitted: sorted(omitted) }));
+/** The identity of a copy: all its content, in any order. Not its time or its place in the sequence. */
+export function contextDigest({ title, items, edges, leftOut }: Pick<ContextSnapshot, "title" | "items" | "edges" | "leftOut">): string {
+  const sorted = (list: readonly unknown[]) => list.map(canonical).sort();
+  return textDigest(canonical({ title, items: sorted(items), edges: sorted(edges), leftOut: sorted(leftOut) }));
 }

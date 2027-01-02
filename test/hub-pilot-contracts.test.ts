@@ -1,78 +1,139 @@
 import { describe, expect, it } from "vitest";
 import { contextDigest, textDigest } from "../server/hubPilotDigest.ts";
-import { decodeMap, readRecord } from "../server/researchMap.ts";
 import {
-  acceptContext, admit, advanceTask, authorityFound, confirmContext, CONTEXT_FRESH_MS, contextFreshness, jobName, mayPilot, parseContextUpdate,
-  parseHandback, parsePhoneRequest, parseTaskReceipt, REVOKED, sealSession, sessionBlock, type ContextHead, type ContextUpdate, type PilotPrincipal,
+  acceptContext, admit, advanceTask, confirmContext, CONTEXT_FRESH_MS, contextFreshness, grantFromPolicy, grantFromUser, isProjected, jobName,
+  MAX_HANDBACK_BYTES, MAX_TASK_BYTES, MAX_TASKS, mayDraft, mayPilot, maySend, parseContextCheck, parseContextUpdate, parseHandback, parseHandbackDraft,
+  parsePhoneRequest, parseTaskApproval, parseTaskReceipt, PATH_CUT, projectText, REVOKED, sealSession, sessionBlock,
+  type AssistantSession, type ContextCheck, type ContextHead, type ContextUpdate, type PilotPrincipal, type TaskReceipt, type TaskRecords,
 } from "../shared/hubPilot.ts";
-import { handback, ids, laptop, prepared, request, revocation, session, snapshot, step, t0, texts, versionOf } from "./fixtures/hubPilotProject.ts";
+import {
+  approval, assistant, draft, first, granted, ids, laptop, notes, owner, prepared, request, revocation, second, session, snapshot, source, sources, step,
+  submitting, t0, taskId, uncertain, versionOf,
+} from "./fixtures/hubPilotProject.ts";
 
 const wire = (value: unknown) => JSON.parse(JSON.stringify(value)) as unknown;
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const stranger: PilotPrincipal = { kind: "source", machine: "other-mac" };
 function accepted(head: ContextHead | null, update: ContextUpdate, now = t0): ContextHead {
-  const result = acceptContext(head, update, laptop, now);
+  const result = acceptContext(source, laptop, head, update, now);
   if (result.outcome !== "accepted") throw new Error(result.outcome);
   return result.head;
 }
 
-describe("the copy of a project", () => {
-  const first = snapshot();
-  const edited = snapshot(versionOf(first), { ...texts, "CURRENT.md": "# Tide pools\n\nEdited.\n" });
-
-  it("uses files that Atlas itself can read", () => {
-    expect(parseContextUpdate(wire(first))).toEqual(first);
-    expect(decodeMap(Buffer.from(texts["map.md"]!)).notes).toHaveLength(1);
-    expect(readRecord("2027-01-02_tide-pools-recounted.md", texts["2027-01-02_tide-pools-recounted.md"]!)).toMatchObject({ significance: "major", title: "Recount at low tide" });
+describe("the projection", () => {
+  it("leaves out local paths where the reader can see it, and keeps every other character", () => {
+    for (const [text, cut] of [
+      ["in `/Users/example/My files/a b.md`, done", `in \`${PATH_CUT}\`, done`],
+      ["[log](/home/example/run 1/log.md) ok", `[log](${PATH_CUT}) ok`],
+      ["see file:///Users/example/a.md now", `see ${PATH_CUT} now`],
+      ["copied from hub:/Users/example/a then ~/b/c", `copied from hub:${PATH_CUT} then ${PATH_CUT}`],
+      ["폴더는/Users/example/가 아니다", `폴더는${PATH_CUT} 아니다`],
+      ["/Volumes/My\\ Disk/x end", `${PATH_CUT} end`],
+      ["\"/scratch/example/out\"\n/tmp/x", `"${PATH_CUT}"\n${PATH_CUT}`],
+    ] as const) {
+      const projected = projectText(text)!;
+      expect(projected.text).toBe(cut);
+      expect(isProjected(text)).toBe(false);
+      expect(isProjected(projected.text)).toBe(true);
+    }
+    for (const text of ["https://example.com/data/x and ../home/a, ./data/b", "and/or 1/2 ~ 3\r\n\uFEFF기록", ""]) expect(projectText(text)).toEqual({ text, cuts: 0 });
   });
 
+  it.each([
+    "Bearer private-canary", "amd_" + "a".repeat(64), "token ghp_" + "A1".repeat(18), "-----BEGIN OPENSSH PRIVATE KEY-----", "api_key = \"abcdefgh12\"", "PASSWORD: correct-horse",
+  ])("sends nothing of a text with a credential: %s", (secret) => {
+    expect(projectText(`Before\n${secret}\nAfter`)).toBeNull();
+    expect(isProjected(secret)).toBe(false);
+  });
+
+  it("never carries the source text, its digest or its name", () => {
+    const copy = snapshot();
+    const changed = copy.items.find((i) => i.id === second)!;
+    expect(changed).toMatchObject({ cuts: 1, sha256: textDigest(projectText(sources[second]!)!.text) });
+    const sent = JSON.stringify(copy);
+    for (const local of ["/Users", "Tide photos", textDigest(sources[second]!), "tide-pools-recounted", ".md"]) expect(sent).not.toContain(local);
+    for (const extra of [{ root: "/synthetic" }, { mapDigest: copy.digest }, { files: [] }]) expect(() => parseContextUpdate({ ...copy, ...extra })).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...copy, title: "~/tide" })).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...copy, items: [{ ...copy.items[0], sourceDigest: copy.digest }] })).toThrow(TypeError);
+  });
+});
+
+describe("the copy of a project", () => {
+  const one = snapshot();
+  const edited = snapshot(versionOf(one), { ...sources, current: "# Tide pools\n\nEdited.\n" });
+  const check = (head: ContextHead, more: Partial<ContextCheck> = {}): ContextCheck =>
+    parseContextCheck(wire({ protocol: one.protocol, projectId: ids.project, version: head.version, previous: head.confirmedAt, held: [], ...more }));
+
   it("has one identity for the same content, in any order", () => {
-    expect(contextDigest({ ...first, files: [...first.files].reverse() })).toBe(first.digest);
-    expect(edited.digest).not.toBe(first.digest);
-    const bom = "\uFEFF# 기록\r\n";
-    const read = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(bom));
-    expect(textDigest(read)).toBe(textDigest(bom));
+    expect(parseContextUpdate(wire(one))).toEqual(one);
+    expect(contextDigest({ ...one, items: [...one.items].reverse() })).toBe(one.digest);
+    expect(edited.digest).not.toBe(one.digest);
+    expect(contextDigest({ ...one, leftOut: [{ kind: "history", reason: "link", count: 1 }] })).not.toBe(one.digest);
+  });
+
+  it("comes only from the laptop that the operator allowed, also the first time", () => {
+    for (const [who, allowed] of [[stranger, laptop], [source, null], [source, "other-mac"], [owner, laptop], [assistant, laptop]] as const) {
+      expect(maySend(who, allowed, null, ids.project)).toBe(false);
+      expect(acceptContext(who, allowed, null, one, t0)).toEqual({ outcome: "wrong-source" });
+    }
+    const head = accepted(null, one);
+    // A new setting alone does not move a project that another machine sent.
+    expect(acceptContext(stranger, "other-mac", head, edited, t0)).toEqual({ outcome: "wrong-source" });
+    expect(confirmContext(stranger, "other-mac", head, check(head), t0)).toBeNull();
   });
 
   it("moves forward only from the version that the laptop saw", () => {
-    const one = accepted(null, first);
-    const two = accepted(one, edited);
-    expect(two.version).toEqual(versionOf(edited));
-    // A lost reply, then a late copy of the first update.
-    expect(acceptContext(two, edited, laptop, t0 + 5)).toMatchObject({ outcome: "duplicate", head: { receivedAt: t0, confirmedAt: t0 + 5 } });
-    expect(acceptContext(two, first, laptop, t0)).toEqual({ outcome: "stale", head: two });
-    expect(acceptContext(null, edited, laptop, t0)).toEqual({ outcome: "stale", head: null });
-    expect(acceptContext(two, snapshot(two.version), "other-mac", t0)).toEqual({ outcome: "wrong-source" });
+    const head = accepted(accepted(null, one), edited);
+    expect(head.version).toEqual(versionOf(edited));
+    expect(acceptContext(source, laptop, head, one, t0)).toEqual({ outcome: "stale", head });
+    expect(acceptContext(source, laptop, null, edited, t0)).toEqual({ outcome: "stale", head: null });
   });
 
   it("does not bring back a revoked copy when an older update arrives late", () => {
-    const gone = accepted(accepted(null, first), revocation(versionOf(first)));
+    const gone = accepted(accepted(null, one), revocation(versionOf(one)));
     expect(contextFreshness(gone, t0)).toBe("revoked");
-    expect(acceptContext(gone, edited, laptop, t0).outcome).toBe("stale");
+    expect(acceptContext(source, laptop, gone, edited, t0).outcome).toBe("stale");
     expect(sessionBlock(gone, request, null)).toBe("revoked");
     // The user turns it on again.
     expect(contextFreshness(accepted(gone, snapshot({ seq: 2, digest: REVOKED })), t0)).toBe("current");
   });
 
-  it("is current only while the laptop confirms it", () => {
-    const head = accepted(null, first);
+  it("is current only after a new check, never after a repeated packet", () => {
+    const head = accepted(null, one);
+    const late = t0 + CONTEXT_FRESH_MS + 1;
     expect(contextFreshness(null, t0)).toBe("none");
-    expect(contextFreshness(head, t0 + CONTEXT_FRESH_MS)).toBe("current");
-    expect(contextFreshness(head, t0 + CONTEXT_FRESH_MS + 1)).toBe("last-known");
+    expect(contextFreshness(head, late - 1)).toBe("current");
+    expect(contextFreshness(head, late)).toBe("last-known");
     expect(contextFreshness(head, t0 - 1)).toBe("last-known");
-    expect(confirmContext(head, head.version, laptop, t0 + 9)).toEqual({ ...head, confirmedAt: t0 + 9 });
-    expect(confirmContext(head, versionOf(edited), laptop, t0)).toBeNull();
-    expect(confirmContext(head, head.version, "other-mac", t0)).toBeNull();
+    const again = acceptContext(source, laptop, head, one, late);
+    expect(again).toEqual({ outcome: "duplicate", head });
+    const confirmed = confirmContext(source, laptop, head, check(head), late)!;
+    expect(contextFreshness(confirmed, late)).toBe("current");
+    // The same check, delivered once more much later.
+    expect(confirmContext(source, laptop, confirmed, check(head), late * 2)).toBeNull();
+    expect(confirmContext(source, laptop, head, check(head, { version: versionOf(edited) }), late)).toBeNull();
+  });
+
+  it("keeps the last complete version and says why a newer one is missing", () => {
+    const head = accepted(null, one);
+    const held = [{ kind: "history" as const, reason: "secret-like" as const, count: 1 }];
+    const waiting = confirmContext(source, laptop, head, check(head, { held }), t0 + 5)!;
+    expect(waiting).toEqual({ ...head, held });
+    expect(contextFreshness(waiting, t0 + 5)).toBe("last-known");
+    expect(accepted(waiting, edited).held).toEqual([]);
+    expect(confirmContext(source, laptop, waiting, check(waiting), t0 + 6)!.held).toEqual([]);
+    expect(() => check(head, { held: [{ kind: "history", reason: "secret-like", count: 1, name: "x" } as never] })).toThrow(TypeError);
   });
 
   it.each([
-    ["a path", { files: [{ ...first.files[0], name: "../2027-01-01_x.md" }] }],
-    ["a History name with a folder", { files: [{ ...first.files[0], name: "2027-01-01_a/b.md" }] }],
-    ["another file", { files: [{ ...first.files[2], name: ".env" }] }],
-    ["the same file twice", { files: [first.files[0], first.files[0]] }],
+    ["a file name as ID", { items: [{ ...one.items[0], id: "2027-01-01_x.md" }] }],
+    ["the same item twice", { items: [one.items[0], one.items[0]], edges: [] }],
+    ["a link to a record that is not there", { items: one.items.filter((i) => i.id !== first) }],
+    ["a line to a note that is not there", { items: one.items.filter((i) => i.id !== notes[1]) }],
     ["a skipped version", { seq: 3 }],
-    ["an unknown field", { root: "/synthetic" }],
     ["another protocol", { protocol: "atlas-hub-pilot-v2" }],
   ])("refuses %s", (_what, change) => {
-    expect(() => parseContextUpdate({ ...first, ...change })).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...one, ...change })).toThrow(TypeError);
   });
 });
 
@@ -86,94 +147,191 @@ describe("phone requests", () => {
     expect(() => parsePhoneRequest({ ...request, text: " " })).toThrow(TypeError);
   });
 
-  it("starts at most one open session, and only with a copy", () => {
+  it("starts at most one live session, and only with a copy", () => {
     const head = accepted(null, snapshot());
     expect(sessionBlock(null, request, null)).toBe("no-context");
     expect(sessionBlock({ ...head, projectId: ids.otherProject }, request, null)).toBe("no-context");
-    expect(sessionBlock(head, request, session)).toBe("session-open");
-    expect(sessionBlock(head, request, { ...session, state: "sealed" })).toBeNull();
+    for (const state of ["open", "closing"] as const) expect(sessionBlock(head, request, { ...session, state })).toBe("session-open");
+    for (const state of ["sealed", "handed-back"] as const) expect(sessionBlock(head, request, { ...session, state })).toBeNull();
   });
 });
 
-it("keeps each credential inside its part", () => {
-  const owner: PilotPrincipal = { kind: "owner", phoneId: ids.phone };
-  const source: PilotPrincipal = { kind: "source", machine: laptop };
-  const assistant: PilotPrincipal = { kind: "assistant", sessionId: ids.session, projectId: ids.project };
-  expect(mayPilot(owner, "request:write", ids.project)).toBe(true);
-  expect(mayPilot(owner, "context:write", ids.project)).toBe(false);
-  expect(mayPilot(source, "context:write", ids.project)).toBe(true);
-  expect(mayPilot(source, "conversation:read", ids.project)).toBe(false);
-  expect(mayPilot(assistant, "task:write", ids.project)).toBe(true);
-  expect(mayPilot(assistant, "context:read", ids.otherProject)).toBe(false);
-  for (const action of ["context:write", "request:write", "handback:accept"] as const) expect(mayPilot(assistant, action, ids.project)).toBe(false);
+const records = (more: Partial<TaskRecords> = {}): TaskRecords => ({ session, tasks: [], requests: [request], grant: null, ...more });
+const other: AssistantSession = { ...session, sessionId: ids.otherSession };
+
+describe("who may do what", () => {
+  const target = { projectId: ids.project, sessionId: ids.session, source: laptop };
+
+  it("keeps each credential inside its part", () => {
+    expect(mayPilot(owner, "request:write", target)).toBe(true);
+    expect(mayPilot(source, "context:write", target)).toBe(true);
+    for (const action of ["context:write", "task:write", "handback:write"] as const) expect(mayPilot(owner, action, target)).toBe(false);
+    for (const action of ["conversation:read", "task:approve"] as const) expect(mayPilot(source, action, target)).toBe(false);
+    for (const action of ["context:write", "request:write", "task:approve", "handback:accept"] as const) expect(mayPilot(assistant, action, target)).toBe(false);
+    expect(mayPilot(assistant, "context:read", { ...target, projectId: ids.otherProject })).toBe(false);
+  });
+
+  it("lets an assistant read a waiting handback of its project, and write only in its own session", () => {
+    const theirs = { ...target, sessionId: ids.otherSession };
+    expect(mayPilot(assistant, "handback:read", theirs)).toBe(true);
+    for (const action of ["task:write", "reply:write", "handback:write"] as const) {
+      expect(mayPilot(assistant, action, target)).toBe(true);
+      expect(mayPilot(assistant, action, theirs)).toBe(false);
+      expect(mayPilot(assistant, action, { ...target, sessionId: null })).toBe(false);
+    }
+  });
+
+  it("refuses a sealed assistant that writes into the next session of the same project", () => {
+    const task: TaskReceipt = { ...prepared, sessionId: ids.otherSession };
+    const grant = granted(task);
+    const next = { ...assistant, sessionId: ids.otherSession };
+    expect(advanceTask(assistant, records({ session: other }), task)).toBe("refused");
+    expect(advanceTask(assistant, records({ session: other, tasks: [task], grant }), step(task, "submitting", { grant }))).toBe("refused");
+    expect(advanceTask(next, records({ session: other }), task)).toBe("new");
+    expect(mayDraft(assistant, other, [task], { ...draft, sessionId: ids.otherSession, findings: [] })).toBe(false);
+    expect(mayDraft(next, session, [prepared], draft)).toBe(false);
+    expect(mayDraft(assistant, session, [prepared], draft)).toBe(true);
+    expect(mayDraft(assistant, session, [], draft)).toBe(false);
+  });
+});
+
+describe("what allows a job", () => {
+  const go = (grant: TaskReceipt["grant"], task = prepared, sent = grant) => advanceTask(assistant, records({ tasks: [task], grant }), step(task, "submitting", { grant: sent }));
+
+  it("is the user's answer to exactly this job", () => {
+    const grant = grantFromUser(owner, prepared, parseTaskApproval(wire(approval(prepared))), t0);
+    expect(go(grant)).toBe("new");
+    expect(go(null, prepared, grant)).toBe("refused");
+    expect(go(grant, prepared, { ...grant!, grantedAt: t0 + 1 })).toBe("refused");
+    for (const who of [assistant, source]) expect(grantFromUser(who, prepared, approval(prepared), t0)).toBeNull();
+    expect(grantFromUser(owner, submitting, approval(prepared), t0)).toBeNull();
+  });
+
+  it.each<[string, Partial<TaskReceipt>]>([
+    ["task", { taskId: taskId(1) }],
+    ["request", { requestId: ids.approval }],
+    ["host", { host: "other-cluster" }],
+    ["script", { script: { ...prepared.script, sha256: textDigest("another script") } }],
+    ["arguments", { script: { ...prepared.script, args: ["--pools", "1400"] } }],
+    ["resources", { resources: { ...prepared.resources, gpus: 8 } }],
+  ])("does not cover another %s", (_what, change) => {
+    const changed = { ...prepared, ...change };
+    expect(grantFromUser(owner, changed, approval(prepared), t0)).toBeNull();
+    expect(go(granted(prepared), changed)).toBe("refused");
+    expect(() => parseTaskReceipt({ ...submitting, ...change })).toThrow("grant for this task");
+  });
+
+  it("can be a trusted rule outside the copy, and otherwise the job waits", () => {
+    const rule = { policyId: "small-jobs", sha256: textDigest("a rule of the user for Main") };
+    expect(grantFromPolicy(prepared, null, t0)).toBeNull();
+    const grant = grantFromPolicy(prepared, rule, t0)!;
+    expect(go(grant)).toBe("new");
+    expect(parseTaskReceipt(wire(step(prepared, "submitting", { grant })))).toMatchObject({ grant });
+  });
+
+  it("is never a text of the copy", () => {
+    const projected = snapshot().items.find((i) => i.id === second)!;
+    for (const basis of [{ kind: "project-rule", file: second, sha256: projected.sha256 }, { kind: "policy", policyId: second, sha256: projected.sha256 }, { kind: "policy", policyId: "current", file: "current", sha256: projected.sha256 }]) {
+      expect(() => parseTaskReceipt({ ...submitting, grant: { ...submitting.grant, basis } })).toThrow(TypeError);
+    }
+  });
+
+  it("starts from a request that the user made in this conversation", () => {
+    expect(advanceTask(assistant, records(), prepared)).toBe("new");
+    expect(advanceTask(assistant, records({ requests: [] }), prepared)).toBe("refused");
+    expect(advanceTask(assistant, records({ requests: [{ ...request, conversationId: ids.phone }] }), prepared)).toBe("refused");
+    expect(advanceTask(assistant, records({ requests: [{ ...request, projectId: ids.otherProject }] }), prepared)).toBe("refused");
+  });
 });
 
 describe("remote jobs", () => {
-  const submitting = step(prepared, "submitting");
-  const uncertain = step(submitting, "uncertain");
+  const go = (before: TaskReceipt, next: TaskReceipt, more: Partial<TaskRecords> = {}) => advanceTask(assistant, records({ tasks: [before], grant: granted(prepared), ...more }), next);
 
-  it("records a job from start to end", () => {
+  it("are recorded from start to end", () => {
     const submitted = step(submitting, "submitted", { jobId: "4242" });
     const finished = step(submitted, "finished", { outcome: "succeeded" });
-    expect(advanceTask(session, null, prepared)).toBe("new");
-    for (const [before, next] of [[prepared, submitting], [submitting, submitted], [submitted, finished]] as const) {
-      expect(advanceTask(session, before, parseTaskReceipt(wire(next)))).toBe("new");
-    }
-    expect(advanceTask(session, submitted, submitted)).toBe("duplicate");
-    expect(advanceTask(session, submitted, step(submitted, "finished", { outcome: "failed", jobId: "4243" }))).toBe("refused");
+    for (const [before, next] of [[prepared, submitting], [submitting, submitted], [submitted, finished]] as const) expect(go(before, parseTaskReceipt(wire(next)))).toBe("new");
+    expect(go(submitted, submitted)).toBe("duplicate");
+    expect(go(submitted, step(submitted, "finished", { outcome: "failed", jobId: "4243" }))).toBe("refused");
+    expect(go(submitted, step(submitted, "finished", { outcome: "failed", grant: null }))).toBe("refused");
     expect(jobName(ids.task)).toBe(`atlas-${ids.task}`);
   });
 
-  it("never submits a task again after a lost reply", () => {
-    for (const before of [submitting, uncertain, step(uncertain, "not-submitted", { note: "No such job name" })]) {
-      expect(advanceTask(session, before, step(before, "submitting"))).toBe("refused");
+  it("are never submitted again after a lost reply", () => {
+    for (const before of [submitting, uncertain, step(uncertain, "not-submitted", { note: "The cluster says it never took it" })]) {
+      expect(go(before, step(before, "submitting"))).toBe("refused");
     }
-    expect(advanceTask(session, uncertain, step(uncertain, "submitted", { jobId: "4242" }))).toBe("new");
+    expect(go(uncertain, step(uncertain, "submitted", { jobId: "4242" }))).toBe("new");
     expect(() => parseTaskReceipt(step(uncertain, "not-submitted"))).toThrow(TypeError);
   });
 
-  it("cannot change what was allowed, or act outside an open session", () => {
-    const other = textDigest("another script");
-    expect(advanceTask(session, prepared, step(prepared, "submitting", { script: { ...prepared.script, sha256: other } }))).toBe("refused");
-    expect(() => parseTaskReceipt({ ...prepared, script: { ...prepared.script, sha256: other } })).toThrow("authority");
-    expect(() => parseTaskReceipt({ ...prepared, host: "other-cluster" })).toThrow("authority");
-    expect(advanceTask({ ...session, state: "sealed" }, prepared, submitting)).toBe("refused");
-    expect(advanceTask({ ...session, sessionId: ids.phone }, prepared, submitting)).toBe("refused");
-  });
-
-  it("finds the basis of a job in the conversation or the copy, and never in Notes", () => {
-    const copy = snapshot();
-    const rule = (name: string) => ({ ...prepared, authority: { kind: "project-rule" as const, file: name, sha256: textDigest(texts[name]!) } });
-    expect(authorityFound(prepared, copy, new Set([ids.request]))).toBe(true);
-    expect(authorityFound(prepared, copy, new Set())).toBe(false);
-    expect(authorityFound(rule("2027-01-02_tide-pools-recounted.md"), copy, new Set())).toBe(true);
-    expect(authorityFound(rule("map.md"), copy, new Set())).toBe(false);
-    expect(() => parseTaskReceipt(rule("map.md"))).toThrow(TypeError);
+  it("do not start while the laptop is back, but what runs may end", () => {
+    const closing = { ...session, state: "closing" as const };
+    expect(go(prepared, submitting, { session: closing })).toBe("refused");
+    expect(advanceTask(assistant, records({ session: closing }), prepared)).toBe("refused");
+    expect(go(submitting, uncertain, { session: closing })).toBe("new");
+    expect(go(submitting, uncertain, { session: { ...session, state: "sealed" } })).toBe("refused");
   });
 });
 
 describe("the handback", () => {
-  const submitting = step(prepared, "submitting");
-  const uncertain = step(submitting, "uncertain");
+  const many = (n: number, from = prepared) => Array.from({ length: n }, (_, i) => ({ ...from, taskId: taskId(i) }));
 
-  it("waits until no submission is in progress, and never opens again", () => {
-    expect(sealSession(session, [submitting])).toBeNull();
-    const sealed = sealSession(session, [uncertain]);
-    expect(sealed?.state).toBe("sealed");
-    expect(sealSession(sealed!, [uncertain])).toBeNull();
-    expect(() => parseHandback(handback([submitting]))).toThrow(TypeError);
+  it("waits until the turn and every submission have ended, and never opens again", () => {
+    for (const turn of ["running", "unknown"] as const) expect(sealSession({ ...session, turn }, [uncertain], draft)).toEqual({ blocked: "turn" });
+    expect(sealSession(session, [submitting], draft)).toEqual({ blocked: "submitting" });
+    const result = sealSession({ ...session, state: "closing" }, [uncertain], draft);
+    if ("blocked" in result) throw new Error(result.blocked);
+    expect(result.sealed.state).toBe("sealed");
+    expect(result.handback).toMatchObject({ sessionId: ids.session, context: session.context, tasks: [{ grant: granted(prepared) }] });
+    expect(sealSession(result.sealed, [uncertain], draft)).toEqual({ blocked: "not-open" });
+    expect(() => parseHandback({ ...result.handback, tasks: [submitting] })).toThrow(TypeError);
+  });
+
+  it("does not seal what it cannot hand back", () => {
+    expect(sealSession(session, many(MAX_TASKS + 1), null)).toEqual({ blocked: "invalid" });
+    expect(sealSession(session, [{ ...uncertain, sessionId: ids.otherSession }], null)).toEqual({ blocked: "invalid" });
+    expect(sealSession(session, [], draft)).toEqual({ blocked: "invalid" });
+    expect(sealSession(other, [], { ...draft, findings: [] })).toEqual({ blocked: "invalid" });
+  });
+
+  it("limits new tasks, never a retry or the next state of a stored one", () => {
+    const full = many(MAX_TASKS);
+    expect(advanceTask(assistant, records({ tasks: full.slice(1) }), full[0]!)).toBe("new");
+    expect(advanceTask(assistant, records({ tasks: full }), { ...prepared, taskId: taskId(MAX_TASKS) })).toBe("full");
+    expect(advanceTask(assistant, records({ tasks: full }), full[5]!)).toBe("duplicate");
+    const grant = granted(full[5]!);
+    expect(advanceTask(assistant, records({ tasks: full, grant }), step(full[5]!, "submitting", { grant }))).toBe("new");
+  });
+
+  it("fits in one request with the largest tasks and the largest draft", () => {
+    // Grow the scope, then the note, until the parser refuses one more character.
+    const grow = <T,>(make: (n: number) => T, parse: (v: unknown) => unknown, high: number): T => {
+      let low = 1;
+      while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        try { parse(wire(make(mid))); low = mid; } catch { high = mid; }
+      }
+      return make(low);
+    };
+    const wide = grow((n) => ({ ...prepared, host: "h".repeat(63), script: { ...prepared.script, args: ["가".repeat(n)] } }), parseTaskReceipt, 5000);
+    const grant = { ...granted(wide), basis: { kind: "policy" as const, policyId: "p".repeat(63), sha256: "a".repeat(64) } };
+    const last = grow((n) => step(wide, "finished", { revision: 9_999_999, grant, jobId: "9".repeat(64), outcome: "succeeded", note: "\t가".repeat(n) }), parseTaskReceipt, 5000);
+    expect(bytes(last)).toBeGreaterThan(6_500);
+    expect(bytes(last)).toBeLessThanOrEqual(MAX_TASK_BYTES);
+    const long = grow((n) => ({ ...draft, findings: [], outstanding: Array.from({ length: n }, () => "가".repeat(1000)) }), parseHandbackDraft, 500);
+    expect(bytes(long)).toBeGreaterThan(180_000);
+    const result = sealSession(session, many(MAX_TASKS, last).map((t) => ({ ...t, grant: { ...t.grant!, scope: { ...t.grant!.scope, taskId: t.taskId } } })), long);
+    if ("blocked" in result) throw new Error(result.blocked);
+    expect(bytes(result.handback)).toBeLessThanOrEqual(MAX_HANDBACK_BYTES);
+    expect(parseHandback(wire(result.handback))).toEqual(result.handback);
   });
 
   it("reaches Main once, also when the reply is lost", () => {
-    const sent = handback([uncertain]);
-    const stored = parseHandback(wire(sent));
-    expect(stored).toEqual(sent);
-    expect(admit(stored, parseHandback(wire(sent)))).toBe("duplicate");
-    expect(admit(stored, { ...sent, summary: "Changed" })).toBe("conflict");
-  });
-
-  it("holds only the tasks of its own session", () => {
-    expect(() => parseHandback(handback([{ ...uncertain, sessionId: ids.phone }]))).toThrow(TypeError);
-    expect(() => parseHandback({ ...handback([uncertain]), findings: [{ text: "x", taskId: ids.phone, evidence: [] }] })).toThrow(TypeError);
+    const result = sealSession(session, [uncertain], null);
+    if ("blocked" in result) throw new Error(result.blocked);
+    const stored = parseHandback(wire(result.handback));
+    expect(admit(stored, parseHandback(wire(result.handback)))).toBe("duplicate");
+    expect(admit(stored, { ...result.handback, summary: "Changed" })).toBe("conflict");
   });
 });

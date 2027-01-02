@@ -19,18 +19,33 @@ export type PilotPrincipal =
   | { kind: "assistant"; sessionId: string; projectId: string };
 
 const ACTIONS = {
-  owner: ["context:read", "conversation:read", "request:write"],
+  owner: ["context:read", "conversation:read", "handback:read", "request:write", "task:approve"],
   source: ["context:write", "handback:accept"],
-  assistant: ["context:read", "conversation:read", "reply:write", "task:write", "handback:write"],
+  assistant: ["context:read", "conversation:read", "handback:read", "reply:write", "task:write", "handback:write"],
 } as const;
 export type PilotAction = (typeof ACTIONS)[keyof typeof ACTIONS][number];
 
-/** For "source", also compare the machine with the project's `source` (acceptContext does). */
-export function mayPilot(who: PilotPrincipal, action: PilotAction, projectId: string): boolean {
-  return (ACTIONS[who.kind] as readonly string[]).includes(action) && (who.kind !== "assistant" || who.projectId === projectId);
+/** What the action touches. Look it up in stored records, never in the request body. */
+export interface PilotTarget {
+  projectId: string;
+  /** The session that owns the record, or null if none does. */
+  sessionId: string | null;
+  /** The laptop that the operator allowed on this Hub, or null before that. It does not come from a ContextHead. */
+  source: string | null;
+}
+
+/** An assistant can read its project, including a handback that waits, but writes only in its own session. */
+export function mayPilot(who: PilotPrincipal, action: PilotAction, target: PilotTarget): boolean {
+  if (!(ACTIONS[who.kind] as readonly string[]).includes(action)) return false;
+  if (who.kind === "source") return who.machine === target.source;
+  if (who.kind === "owner") return true;
+  return who.projectId === target.projectId && (action.endsWith(":read") || who.sessionId === target.sessionId);
 }
 
 // ---- The copy of a project, laptop to Hub -----------------------------------------------------------------
+//
+// The Hub gets a projection, never a source file. The bytes, names, paths, revisions and digests of the sources stay
+// on the laptop. There is no raw form to fall back to.
 
 /** `seq` orders the versions of one project. `digest` is contextDigest(), or REVOKED. */
 export interface ContextVersion {
@@ -39,20 +54,59 @@ export interface ContextVersion {
 }
 export const REVOKED = "revoked";
 
-export interface ContextFile {
-  kind: "history" | "current" | "notes";
-  /** A History file name, "CURRENT.md" or "map.md". Never a path. */
-  name: string;
+/** One projected text. IDs are those of the laptop's source reader, so no file name or note field is needed. */
+export interface ContextItem {
+  kind: "history" | "current" | "note";
+  /** "record-" or "note-" and a hash, or "current". The same through edits. */
+  id: string;
+  /** Of the projected text in UTF-8, as projectText() returned it. */
   bytes: number;
-  /** Of the exact bytes. For Notes this is also the map revision of server/researchMap.ts. */
   sha256: string;
+  /** How many local paths projectText() replaced. The page shows this. */
+  cuts: number;
+  /** IDs of History items that this one names. */
+  links: string[];
+  /** For History only, otherwise null. */
+  record: { date: string; significance: "major" | "standard" | "minor" | ""; superseded: boolean } | null;
 }
 
-/** A file that can never be copied as it is. A file that failed to read for now stops the whole update instead. */
+/** Sources that cannot be projected. It has no names, because a name can be private too. The laptop shows which ones. */
 export interface ContextOmission {
-  name: string;
-  reason: "too-large" | "link" | "not-text";
+  kind: "history" | "current" | "notes";
+  reason: "too-large" | "link" | "not-text" | "secret-like";
+  count: number;
 }
+
+export const PATH_CUT = "[local path left out]";
+// A path in quotes, backticks or brackets can have spaces. A bare one ends at the first space or bracket.
+const PLACE = "(?:(?:file:\\/\\/)?\\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\\/|~\\/)";
+const LOCAL_PATH = new RegExp(
+  `(?<=\`)${PLACE}[^\`\\n]*|(?<=")${PLACE}[^"\\n]*|(?<=')${PLACE}[^'\\n]*|(?<=\\()${PLACE}[^)\\n]*|(?<=<)${PLACE}[^>\\n]*|(?<![\\w.~/-])${PLACE}(?:\\\\ |[^\\s\`"'()<>\\]])*`,
+  "gi",
+);
+const SECRET_LIKE = new RegExp(
+  [
+    "-----BEGIN [A-Z ]*PRIVATE KEY",
+    "\\b(?:am[dpr]_[0-9a-f]{64}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\\w{30,}|sk-[\\w-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\\w-]{10,}|hf_[A-Za-z0-9]{30,}|AIza[\\w-]{35})",
+    "\\bBearer\\s+[\\w.~+/-]{8,}",
+    "\\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token)[\"']?\\s*[:=]\\s*[\"']?[^\\s\"']{8,}",
+  ].join("|"),
+  "i",
+);
+
+/**
+ * The only way from a source text to the Hub. Each local path becomes PATH_CUT, which the reader sees. Null if the
+ * text looks like it holds a credential: then nothing of it is sent, because a cut could leave a part behind.
+ * It knows common forms only, so a clean result does not prove that a text is harmless.
+ */
+export function projectText(source: string): { text: string; cuts: number } | null {
+  if (SECRET_LIKE.test(source)) return null;
+  let cuts = 0;
+  const text = source.replace(LOCAL_PATH, () => (cuts++, PATH_CUT));
+  return { text, cuts };
+}
+/** The Hub's own check. It refuses a text that projectText() would still change. */
+export const isProjected = (text: string): boolean => projectText(text)?.cuts === 0;
 
 interface ContextChange {
   protocol: typeof HUB_PILOT;
@@ -62,12 +116,16 @@ interface ContextChange {
   base: ContextVersion | null;
   seq: number;
 }
+/** A complete copy. If a source cannot be projected, the laptop sends no snapshot but a ContextCheck with `held`. */
 export interface ContextSnapshot extends ContextChange {
   kind: "snapshot";
   title: string;
   digest: string;
-  files: ContextFile[];
-  omitted: ContextOmission[];
+  items: ContextItem[];
+  /** Lines between notes. */
+  edges: { from: string; to: string }[];
+  /** What the user decided on the laptop to leave out of this copy. The page always shows it. */
+  leftOut: ContextOmission[];
 }
 /** The user turned the copy off. The Hub deletes the content and keeps only this marker. */
 export interface ContextRevocation extends ContextChange {
@@ -77,13 +135,15 @@ export type ContextUpdate = ContextSnapshot | ContextRevocation;
 
 export interface ContextHead {
   projectId: string;
-  /** The one machine that may update this project. Only an operator may change it. */
+  /** The machine that sent it. Only an operator may move a project to another one. */
   source: string;
   version: ContextVersion;
   /** Hub clock. When this version arrived. */
   receivedAt: number;
-  /** Hub clock. When the laptop last said that this is still its newest version. */
+  /** Hub clock. When the laptop last showed that this is its newest version. A repeated update does not change it. */
   confirmedAt: number;
+  /** Why the laptop's newer version is not here. Empty if nothing holds it back. */
+  held: ContextOmission[];
 }
 
 export type ContextOutcome =
@@ -95,30 +155,51 @@ export type ContextOutcome =
 export const sameVersion = (a: ContextVersion | null, b: ContextVersion | null): boolean =>
   a === b || (a !== null && b !== null && a.seq === b.seq && a.digest === b.digest);
 
-/** The Hub's decision. Run it in the transaction that stores the head, after every file of the update is stored. */
-export function acceptContext(head: ContextHead | null, update: ContextUpdate, source: string, now: number): ContextOutcome {
-  if (head && (head.projectId !== update.projectId || head.source !== source)) return { outcome: "wrong-source" };
+/**
+ * The Hub's decision. Run it in the transaction that stores the head, after every text of the update is stored.
+ * `allowed` is the laptop that the operator set. It must exist before the first update, also after the Hub was lost.
+ */
+export function acceptContext(who: PilotPrincipal, allowed: string | null, head: ContextHead | null, update: ContextUpdate, now: number): ContextOutcome {
+  if (!maySend(who, allowed, head, update.projectId)) return { outcome: "wrong-source" };
   const version = { seq: update.seq, digest: update.kind === "revoke" ? REVOKED : update.digest };
-  // A lost reply: the laptop sends the same update again.
-  if (head && sameVersion(head.version, version)) return { outcome: "duplicate", head: { ...head, confirmedAt: now } };
+  // A lost reply, or an old packet that arrives late. It says nothing about the laptop now.
+  if (head && sameVersion(head.version, version)) return { outcome: "duplicate", head };
   if (!sameVersion(head?.version ?? null, update.base)) return { outcome: "stale", head };
-  return { outcome: "accepted", head: { projectId: update.projectId, source, version, receivedAt: now, confirmedAt: now } };
+  return { outcome: "accepted", head: { projectId: update.projectId, source: who.machine, version, receivedAt: now, confirmedAt: now, held: [] } };
 }
 
-/** "Nothing changed" from the laptop. Null when the Hub holds another version, so the laptop must look again. */
-export function confirmContext(head: ContextHead | null, version: ContextVersion, source: string, now: number): ContextHead | null {
-  return head && head.source === source && sameVersion(head.version, version) ? { ...head, confirmedAt: now } : null;
+/** Also check this before storing a text. */
+export function maySend(who: PilotPrincipal, allowed: string | null, head: ContextHead | null, projectId: string): who is Extract<PilotPrincipal, { kind: "source" }> {
+  return mayPilot(who, "context:write", { projectId, sessionId: null, source: allowed }) && (!head || (head.projectId === projectId && head.source === allowed));
+}
+
+/** The laptop reads the head, checks its own files, then sends the head's `confirmedAt` back. */
+export interface ContextCheck {
+  protocol: typeof HUB_PILOT;
+  projectId: string;
+  version: ContextVersion;
+  /** The `confirmedAt` that this check replaces, so that one check counts once. */
+  previous: number;
+  /** Empty: nothing changed. Otherwise a newer version exists, and this is why it cannot be sent. */
+  held: ContextOmission[];
+}
+
+/** Null when the Hub holds another version or a later check, so the laptop must look again. */
+export function confirmContext(who: PilotPrincipal, allowed: string | null, head: ContextHead | null, check: ContextCheck, now: number): ContextHead | null {
+  if (!head || !maySend(who, allowed, head, check.projectId)) return null;
+  if (!sameVersion(head.version, check.version) || head.confirmedAt !== check.previous) return null;
+  return check.held.length ? { ...head, held: check.held } : { ...head, confirmedAt: now, held: [] };
 }
 
 export const CONTEXT_FRESH_MS = 120_000;
 export type Freshness = "none" | "revoked" | "current" | "last-known";
 
-/** "last-known" is still readable. Show `confirmedAt` with it, because the laptop can have newer edits. */
+/** "last-known" is still readable. Show `confirmedAt` and `held` with it, because the laptop can have newer edits. */
 export function contextFreshness(head: ContextHead | null, now: number): Freshness {
   if (!head) return "none";
   if (head.version.digest === REVOKED) return "revoked";
   const age = now - head.confirmedAt;
-  return age >= 0 && age <= CONTEXT_FRESH_MS ? "current" : "last-known";
+  return head.held.length === 0 && age >= 0 && age <= CONTEXT_FRESH_MS ? "current" : "last-known";
 }
 
 // ---- Phone requests and the assistant ----------------------------------------------------------------------
@@ -153,43 +234,92 @@ export interface AssistantSession {
   openedBy: string;
   /** Fixed for the life of the session. */
   context: ContextVersion;
-  /** "sealed": nothing may be submitted any more, and the handback waits for the laptop. It never opens again. */
-  state: "open" | "sealed" | "handed-back";
+  /**
+   * "idle": no turn was given, or the last one has certainly ended. "unknown": it may still run. Silence proves nothing.
+   */
+  turn: "idle" | "running" | "unknown";
+  /**
+   * "closing": the laptop is back. No turn and no submission starts, and what runs may end. It can go back to "open"
+   * if the laptop leaves first. "sealed": the handback waits for the laptop. It never opens again.
+   */
+  state: "open" | "closing" | "sealed" | "handed-back";
 }
 
-/** Null when a request may start a session. `open` is the project's open session, if it has one. */
-export function sessionBlock(head: ContextHead | null, request: PhoneRequest, open: AssistantSession | null): "no-context" | "revoked" | "session-open" | null {
+const isLive = (session: AssistantSession): boolean => session.state === "open" || session.state === "closing";
+
+/** Null when a request may start a session. `last` is the project's latest session, if it has one. */
+export function sessionBlock(head: ContextHead | null, request: PhoneRequest, last: AssistantSession | null): "no-context" | "revoked" | "session-open" | null {
   if (!head || head.projectId !== request.projectId) return "no-context";
   if (head.version.digest === REVOKED) return "revoked";
-  return open?.state === "open" ? "session-open" : null;
+  return last && isLive(last) ? "session-open" : null;
 }
 
 // ---- Remote jobs -------------------------------------------------------------------------------------------
 
-/** What allowed this one job. The record names the basis. It does not prove that the basis is enough. */
-export type ComputeAuthority =
-  /** The user's own message, about exactly this script on this host. */
-  | { kind: "user-message"; requestId: string; scriptSha256: string; host: string }
-  /** A standing rule in a History file or CURRENT.md of the session's copy. Notes are tentative and never count. */
-  | { kind: "project-rule"; file: string; sha256: string };
+/** Totals for the whole submission. Null means the cluster's default, and the page must say that. */
+export interface ComputeResources {
+  partition: string | null;
+  account: string | null;
+  qos: string | null;
+  /** More than 1 for a job array. */
+  jobs: number;
+  nodes: number;
+  cpus: number;
+  gpus: number;
+  memoryGb: number;
+  minutes: number;
+}
 
-export type TaskState = "prepared" | "submitting" | "uncertain" | "submitted" | "not-submitted" | "finished";
-
-export interface TaskReceipt {
-  protocol: typeof HUB_PILOT;
+/** Exactly what may run, once. None of it changes after the task is prepared. */
+export interface ComputeScope {
   taskId: string;
   sessionId: string;
   projectId: string;
-  /** The request that this job serves. */
+  /** The user's request that this job serves. */
   requestId: string;
-  /** Starts at 1 and grows by 1 with each change. */
-  revision: number;
   /** An SSH alias of the Hub, never an address or a user name. */
   host: string;
-  /** `path` is on `host`. */
-  script: { path: string; sha256: string };
-  authority: ComputeAuthority;
+  /** `path` is on `host`. The hash covers this file, not what it loads. */
+  script: { path: string; sha256: string; args: string[] };
+  resources: ComputeResources;
+}
+
+/**
+ * Evidence that this one scope may run. The server makes it with grantFromUser() or grantFromPolicy() and keeps it.
+ * An assistant cannot make one. Text from History, CURRENT.md or Notes is never a basis.
+ */
+export interface ComputeGrant {
+  scope: ComputeScope;
+  basis:
+    /** The user saw this scope and allowed it. */
+    | { kind: "user"; phoneId: string; approvalId: string }
+    /** An existing rule of the user for Main, from a place that neither the copy nor an assistant can write. */
+    | { kind: "policy"; policyId: string; sha256: string };
+  /** Hub clock. */
+  grantedAt: number;
+}
+
+/** What the phone sends when the user allows a job: the scope that was on the screen. */
+export interface TaskApproval {
+  protocol: typeof HUB_PILOT;
+  approvalId: string;
+  scope: ComputeScope;
+}
+
+/** Finds a rule that covers this exact scope. Null means ask the user and hold the job. No rule is built in. */
+export interface ComputePolicy {
+  permit(scope: ComputeScope): Promise<{ policyId: string; sha256: string } | null>;
+}
+
+export type TaskState = "prepared" | "submitting" | "uncertain" | "submitted" | "not-submitted" | "finished";
+
+export interface TaskReceipt extends ComputeScope {
+  protocol: typeof HUB_PILOT;
+  /** Starts at 1 and grows by 1 with each change. */
+  revision: number;
   state: TaskState;
+  /** Null until the job is submitted. Then the stored grant, unchanged, so that it reaches Main. */
+  grant: ComputeGrant | null;
   jobId: string | null;
   outcome: "succeeded" | "failed" | "cancelled" | null;
   /** Required for "not-submitted": how someone checked that no job exists, or why it was dropped. */
@@ -198,6 +328,25 @@ export interface TaskReceipt {
 
 /** Give the job this name, so that a submission with a lost reply can be found on the host. */
 export const jobName = (taskId: string): string => `atlas-${taskId}`;
+
+export const scopeOf = ({ taskId, sessionId, projectId, requestId, host, script, resources }: ComputeScope): ComputeScope => ({
+  taskId, sessionId, projectId, requestId, host, script, resources,
+});
+const same = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
+
+/** `task` is the stored one. Null if the user saw another scope, or the job no longer waits. */
+export function grantFromUser(who: PilotPrincipal, task: TaskReceipt, approval: TaskApproval, now: number): ComputeGrant | null {
+  const { projectId, sessionId } = task;
+  if (who.kind !== "owner" || !mayPilot(who, "task:approve", { projectId, sessionId, source: null })) return null;
+  if (task.state !== "prepared" || !same(scopeOf(task), approval.scope)) return null;
+  return { scope: scopeOf(task), basis: { kind: "user", phoneId: who.phoneId, approvalId: approval.approvalId }, grantedAt: now };
+}
+
+/** `match` is the answer of ComputePolicy for this stored task. Ask it again right before the submission. */
+export function grantFromPolicy(task: TaskReceipt, match: { policyId: string; sha256: string } | null, now: number): ComputeGrant | null {
+  if (!match || task.state !== "prepared") return null;
+  return { scope: scopeOf(task), basis: { kind: "policy", policyId: match.policyId, sha256: match.sha256 }, grantedAt: now };
+}
 
 const NEXT: Record<TaskState, readonly TaskState[]> = {
   prepared: ["submitting", "not-submitted"],
@@ -208,36 +357,38 @@ const NEXT: Record<TaskState, readonly TaskState[]> = {
   finished: [],
 };
 
+/** Stored records, all read in the transaction that saves the next one. Nothing here comes from the request body. */
+export interface TaskRecords {
+  session: AssistantSession;
+  /** Every task of the session. */
+  tasks: readonly TaskReceipt[];
+  /** The user's requests in the session's conversation. */
+  requests: readonly PhoneRequest[];
+  /** The grant for the task that changes, if there is one. */
+  grant: ComputeGrant | null;
+}
+
 /**
  * Store "submitting" before the SSH call starts. After a crash or a lost reply it becomes "uncertain", and no state
  * leads back to "submitting", so one task is submitted at most once. A retry is a new task.
+ * "full": the session has MAX_TASKS. Its existing tasks can still change, so the handback always fits.
  */
-export function advanceTask(session: AssistantSession, before: TaskReceipt | null, next: TaskReceipt): Admission | "refused" {
-  if (next.sessionId !== session.sessionId || next.projectId !== session.projectId) return "refused";
-  if (before && admit(before, next) === "duplicate") return "duplicate";
-  if (session.state !== "open") return "refused";
-  if (!before) return next.revision === 1 && next.state === "prepared" ? "new" : "refused";
-  const fixed = ({ revision: _r, state: _s, jobId: _j, outcome: _o, note: _n, ...rest }: TaskReceipt) => canonical(rest);
-  const jobKept = before.jobId === null || before.jobId === next.jobId;
-  return next.revision === before.revision + 1 && NEXT[before.state].includes(next.state) && fixed(before) === fixed(next) && jobKept ? "new" : "refused";
-}
-
-/**
- * Whether the named basis exists: a message of the user in this conversation, or a file of the session's copy.
- * Check it before "submitting". The assistant must still judge whether the rule covers this job.
- */
-export function authorityFound(task: TaskReceipt, copy: ContextSnapshot, userRequests: ReadonlySet<string>): boolean {
-  const basis = task.authority;
-  if (basis.kind === "user-message") return userRequests.has(basis.requestId);
-  return copy.projectId === task.projectId && copy.files.some((f) => f.kind !== "notes" && f.name === basis.file && f.sha256 === basis.sha256);
-}
-
-/**
- * The safe point. Null while a submission has no known end: first record it as "uncertain". Run this in the
- * transaction that stores the session, with the tasks read in the same transaction.
- */
-export function sealSession(session: AssistantSession, tasks: readonly TaskReceipt[]): AssistantSession | null {
-  return session.state === "open" && tasks.every((t) => t.state !== "submitting") ? { ...session, state: "sealed" } : null;
+export function advanceTask(who: PilotPrincipal, { session, tasks, requests, grant }: TaskRecords, next: TaskReceipt): Admission | "refused" | "full" {
+  const { sessionId, projectId, conversationId } = session;
+  if (!mayPilot(who, "task:write", { projectId, sessionId, source: null })) return "refused";
+  if ([next, ...tasks].some((t) => t.sessionId !== sessionId || t.projectId !== projectId)) return "refused";
+  const before = tasks.find((t) => t.taskId === next.taskId);
+  if (before && same(before, next)) return "duplicate";
+  if (!isLive(session) || (session.state === "closing" && (!before || next.state === "submitting"))) return "refused";
+  if (!before) {
+    const asked = requests.some((r) => r.requestId === next.requestId && r.projectId === projectId && r.conversationId === conversationId);
+    if (!asked || next.revision !== 1 || next.state !== "prepared") return "refused";
+    return tasks.length < MAX_TASKS ? "new" : "full";
+  }
+  if (next.revision !== before.revision + 1 || !NEXT[before.state].includes(next.state) || !same(scopeOf(before), scopeOf(next))) return "refused";
+  if (before.jobId !== null && before.jobId !== next.jobId) return "refused";
+  if (next.state !== "submitting") return same(before.grant, next.grant) ? "new" : "refused";
+  return grant && same(grant.scope, scopeOf(before)) && same(grant, next.grant) ? "new" : "refused";
 }
 
 // ---- Handback, Hub to laptop -------------------------------------------------------------------------------
@@ -250,7 +401,23 @@ export interface ReportedFinding {
   evidence: string[];
 }
 
-/** One per session, so `sessionId` is its ID. Its content never changes after the session is sealed. */
+/** What the assistant writes. It can replace its draft until the session is sealed. */
+export interface HandbackDraft {
+  protocol: typeof HUB_PILOT;
+  sessionId: string;
+  summary: string;
+  findings: ReportedFinding[];
+  outstanding: string[];
+}
+
+/** Whether to store this draft. Tasks are never deleted, so a stored draft still fits when the session is sealed. */
+export function mayDraft(who: PilotPrincipal, session: AssistantSession, tasks: readonly TaskReceipt[], draft: HandbackDraft): boolean {
+  const { projectId, sessionId } = session;
+  return mayPilot(who, "handback:write", { projectId, sessionId, source: null }) && isLive(session) && draft.sessionId === sessionId &&
+    draft.findings.every((f) => f.taskId === null || tasks.some((t) => t.taskId === f.taskId));
+}
+
+/** One per session, so `sessionId` is its ID. The Hub builds it from stored tasks. Its content never changes after the session is sealed. */
 export interface Handback {
   protocol: typeof HUB_PILOT;
   sessionId: string;
@@ -263,19 +430,42 @@ export interface Handback {
   outstanding: string[];
 }
 
+/**
+ * The safe point. The Hub runs this, not an assistant, in one transaction that reads the tasks and the draft and
+ * stores both results. It seals only if the complete handback passes the laptop's own parser.
+ * "turn": the assistant's turn has not certainly ended. "submitting": first record each one as "uncertain". "invalid": nothing was sealed, so keep everything and show it.
+ */
+export function sealSession(session: AssistantSession, tasks: readonly TaskReceipt[], draft: HandbackDraft | null):
+  | { sealed: AssistantSession; handback: Handback }
+  | { blocked: "not-open" | "turn" | "submitting" | "invalid" } {
+  if (!isLive(session)) return { blocked: "not-open" };
+  if (session.turn !== "idle") return { blocked: "turn" };
+  if (tasks.some((t) => t.state === "submitting")) return { blocked: "submitting" };
+  if (draft && draft.sessionId !== session.sessionId) return { blocked: "invalid" };
+  const { sessionId, projectId, conversationId, context } = session;
+  const { summary, findings, outstanding } = draft ?? { summary: "The assistant left no summary.", findings: [], outstanding: [] };
+  try {
+    const handback = parseHandback({ protocol: HUB_PILOT, sessionId, projectId, conversationId, context, summary, tasks, findings, outstanding });
+    return { sealed: { ...session, state: "sealed" }, handback };
+  } catch {
+    return { blocked: "invalid" };
+  }
+}
+
 /** "conflict": the laptop holds another handback with this ID. Stop and show both. */
 export type HandbackOutcome = "accepted" | "duplicate" | "conflict";
 
 // ---- What each part implements. Each can sit behind any transport. --------------------------------------------
+// The Hub makes each of these for one verified caller and checks that caller on every call.
 
 /** Hub side of the copy. The laptop is the only caller that writes. */
 export interface ContextReceiver {
   head(projectId: string): Promise<ContextHead | null>;
-  /** Stores one file by its hash. Readers see it only after a commit that names it. */
-  putFile(projectId: string, sha256: string, text: string): Promise<void>;
-  /** All or nothing. Fails if a file is missing or a digest is wrong, and then the last complete version stays. */
+  /** Checks maySend() and isProjected(), then stores one text by its hash. Readers see it only after a commit names it. */
+  putText(projectId: string, sha256: string, text: string): Promise<void>;
+  /** All or nothing. Fails if a text is missing or a digest is wrong. Then the last complete version stays. */
   commit(update: ContextUpdate): Promise<ContextOutcome>;
-  confirm(projectId: string, version: ContextVersion): Promise<ContextHead | null>;
+  confirm(check: ContextCheck): Promise<ContextHead | null>;
 }
 
 /** What the phone page and the assistant read. */
@@ -283,18 +473,21 @@ export interface ContextReader {
   projects(): Promise<{ head: ContextHead; title: string }[]>;
   /** Null when that version is gone, also because the copy was revoked. */
   manifest(projectId: string, version: ContextVersion): Promise<ContextSnapshot | null>;
-  file(projectId: string, version: ContextVersion, name: string): Promise<string | null>;
+  text(projectId: string, version: ContextVersion, id: string): Promise<string | null>;
 }
 
 export interface RequestDesk {
   submit(request: PhoneRequest): Promise<Admission>;
   messages(projectId: string, conversationId: string): Promise<ConversationMessage[]>;
+  /** "changed": the job is not the one on the screen, or no longer waits. Show it again. */
+  approve(approval: TaskApproval): Promise<Admission | "changed">;
 }
 
 /** Hub side. `save` must be on disk before it resolves. */
 export interface TaskLedger {
-  save(receipt: TaskReceipt): Promise<Admission | "refused">;
+  save(receipt: TaskReceipt): Promise<Admission | "refused" | "full">;
   list(sessionId: string): Promise<TaskReceipt[]>;
+  saveDraft(draft: HandbackDraft): Promise<"saved" | "refused">;
 }
 
 /** Laptop side. Stores the handback and one message to Main in the same transaction. */
@@ -329,9 +522,18 @@ export function admit<T>(stored: T | null, incoming: T): Admission {
 // ---- Checks for everything that arrives from another machine or from the phone -----------------------------------
 
 type Fields = Record<string, unknown>;
-const LIMITS = { history: 2_000_000, current: 2_000_000, notes: 12 * 1024 * 1024 };
-const MAX_FILES = 5000;
-const historyName = /^\d{4}-\d\d-\d\d_[^/\\\x00-\x1f\x7f]*\.md$/;
+const MAX_TEXT_BYTES = 12 * 1024 * 1024;
+const MAX_ITEMS = 10_000;
+/** Together these keep every handback under the 1 MB that one request may have: 100 x 8,000 + 190,000 and its frame. */
+export const MAX_TASKS = 100;
+export const MAX_TASK_BYTES = 8_000;
+export const MAX_DRAFT_BYTES = 190_000;
+export const MAX_HANDBACK_BYTES = 1_000_000;
+/** A task holds its scope twice, the second time in its grant. So a prepared task always has room for its later states. */
+const MAX_SCOPE_BYTES = 2_600;
+const MAX_NOTE_BYTES = 2_000;
+const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+const itemId = { history: /^record-[0-9a-f]{64}$/, current: /^current$/, note: /^note-[0-9a-f]{64}$/ };
 const sha = /^[0-9a-f]{64}$/;
 const hostAlias = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
@@ -360,38 +562,60 @@ function version(value: unknown): ContextVersion {
   return { seq: v.seq, digest: v.digest as string };
 }
 
-function contextFile(value: unknown): ContextFile {
-  const f = fields(value, "kind name bytes sha256", "file");
-  const { kind, name, bytes, sha256 } = f;
-  need(kind === "history" || kind === "current" || kind === "notes", "file kind");
-  need(typeof name === "string" && name.length <= 255, "file name");
-  need(kind === "history" ? historyName.test(name) : name === (kind === "current" ? "CURRENT.md" : "map.md"), "file name");
-  need(isCount(bytes, 0) && bytes <= LIMITS[kind] && isSha(sha256), "file");
-  return { kind, name, bytes, sha256 };
+function contextItem(value: unknown): ContextItem {
+  const { kind, id, bytes, sha256, cuts, links, record } = fields(value, "kind id bytes sha256 cuts links record", "item");
+  need(kind === "history" || kind === "current" || kind === "note", "item kind");
+  need(typeof id === "string" && itemId[kind].test(id), "item ID");
+  need(isCount(bytes, 0) && bytes <= MAX_TEXT_BYTES && isSha(sha256) && isCount(cuts, 0), "item");
+  const named = list(links, MAX_ITEMS, "item links", (v) => {
+    need(typeof v === "string" && itemId.history.test(v), "item link");
+    return v;
+  });
+  need((record !== null) === (kind === "history"), "item record");
+  if (record === null) return { kind, id, bytes, sha256, cuts, links: named, record };
+  const { date, significance, superseded } = fields(record, "date significance superseded", "record");
+  need(typeof date === "string" && /^\d{4}(-\d\d(-\d\d)?)?$/.test(date) && typeof superseded === "boolean", "record");
+  need(significance === "major" || significance === "standard" || significance === "minor" || significance === "", "record");
+  return { kind, id, bytes, sha256, cuts, links: named, record: { date, significance, superseded } };
 }
 
-function omission(value: unknown): ContextOmission {
-  const { name, reason } = fields(value, "name reason", "omission");
-  need(typeof name === "string" && name.length <= 255 && (historyName.test(name) || name === "CURRENT.md" || name === "map.md"), "omission name");
-  need(reason === "too-large" || reason === "link" || reason === "not-text", "omission reason");
-  return { name, reason };
+function omissions(value: unknown): ContextOmission[] {
+  const all = list(value, 20, "omissions", (v): ContextOmission => {
+    const { kind, reason, count } = fields(v, "kind reason count", "omission");
+    need(kind === "history" || kind === "current" || kind === "notes", "omission kind");
+    need(reason === "too-large" || reason === "link" || reason === "not-text" || reason === "secret-like", "omission reason");
+    need(isCount(count, 1), "omission count");
+    return { kind, reason, count };
+  });
+  need(new Set(all.map((o) => `${o.kind} ${o.reason}`)).size === all.length, "omissions");
+  return all;
 }
 
 /** Does not check digests, because the page has no synchronous hash. The receiver compares contextDigest() and textDigest(). */
 export function parseContextUpdate(value: unknown): ContextUpdate {
   const snapshot = (value as Fields | null)?.kind === "snapshot";
-  const u = fields(value, `protocol projectId base seq kind${snapshot ? " title digest files omitted" : ""}`, "update");
+  const u = fields(value, `protocol projectId base seq kind${snapshot ? " title digest items edges leftOut" : ""}`, "update");
   need(u.protocol === HUB_PILOT && (snapshot || u.kind === "revoke") && isId(u.projectId), "update");
   const base = u.base === null ? null : version(u.base);
   need(isCount(u.seq, 1) && u.seq === (base?.seq ?? 0) + 1, "update order");
   const change = { protocol: HUB_PILOT, projectId: u.projectId, base, seq: u.seq } as const;
   if (!snapshot) return { ...change, kind: "revoke" };
-  need(isText(u.title, 200) && isSha(u.digest), "snapshot");
-  const files = list(u.files, MAX_FILES, "files", contextFile);
-  const omitted = list(u.omitted, MAX_FILES, "omissions", omission);
-  const names = [...files, ...omitted].map((f) => f.name);
-  need(new Set(names).size === names.length, "file list");
-  return { ...change, kind: "snapshot", title: u.title, digest: u.digest, files, omitted };
+  need(isText(u.title, 200) && isProjected(u.title) && isSha(u.digest), "snapshot");
+  const items = list(u.items, MAX_ITEMS, "items", contextItem);
+  const ids = new Set(items.map((i) => i.id));
+  need(ids.size === items.length && items.every((i) => i.links.every((l) => ids.has(l))), "item list");
+  const edges = list(u.edges, MAX_ITEMS, "edges", (v) => {
+    const { from, to } = fields(v, "from to", "edge");
+    need([from, to].every((id) => typeof id === "string" && itemId.note.test(id) && ids.has(id)), "edge");
+    return { from: from as string, to: to as string };
+  });
+  return { ...change, kind: "snapshot", title: u.title, digest: u.digest, items, edges, leftOut: omissions(u.leftOut) };
+}
+
+export function parseContextCheck(value: unknown): ContextCheck {
+  const c = fields(value, "protocol projectId version previous held", "check");
+  need(c.protocol === HUB_PILOT && isId(c.projectId) && isCount(c.previous, 0), "check");
+  return { protocol: HUB_PILOT, projectId: c.projectId, version: version(c.version), previous: c.previous, held: omissions(c.held) };
 }
 
 export function parsePhoneRequest(value: unknown): PhoneRequest {
@@ -401,59 +625,109 @@ export function parsePhoneRequest(value: unknown): PhoneRequest {
   return { protocol: HUB_PILOT, requestId, projectId, conversationId, text, seen: r.seen === null ? null : version(r.seen) };
 }
 
-function authority(value: unknown, host: string, scriptSha256: string): ComputeAuthority {
-  if ((value as Fields | null)?.kind === "user-message") {
-    const a = fields(value, "kind requestId scriptSha256 host", "authority");
-    need(isId(a.requestId) && a.scriptSha256 === scriptSha256 && a.host === host, "authority for this script and host");
-    return { kind: "user-message", requestId: a.requestId, scriptSha256, host };
+const SCOPE = "taskId sessionId projectId requestId host script resources";
+const slurmName = (v: unknown): v is string | null => v === null || (typeof v === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v));
+
+function scope(value: Fields): ComputeScope {
+  const { taskId, sessionId, projectId, requestId, host } = value;
+  need(isId(taskId) && isId(sessionId) && isId(projectId) && isId(requestId), "scope");
+  need(typeof host === "string" && hostAlias.test(host), "host");
+  const s = fields(value.script, "path sha256 args", "script");
+  need(isText(s.path, 1000) && isSha(s.sha256), "script");
+  const args = list(s.args, 50, "script arguments", (v) => {
+    need(typeof v === "string" && !/[\x00-\x1f\x7f]/.test(v), "script argument");
+    return v;
+  });
+  const r = fields(value.resources, "partition account qos jobs nodes cpus gpus memoryGb minutes", "resources");
+  const { partition, account, qos, jobs, nodes, cpus, gpus, memoryGb, minutes } = r;
+  need(slurmName(partition) && slurmName(account) && slurmName(qos), "resources");
+  need(isCount(jobs, 1) && isCount(nodes, 1) && isCount(cpus, 1) && isCount(gpus, 0) && isCount(memoryGb, 1) && isCount(minutes, 1), "resources");
+  const result = {
+    taskId, sessionId, projectId, requestId, host, script: { path: s.path, sha256: s.sha256, args },
+    resources: { partition, account, qos, jobs, nodes, cpus, gpus, memoryGb, minutes },
+  };
+  need(jsonBytes(result) <= MAX_SCOPE_BYTES, "scope size");
+  return result;
+}
+
+export function parseTaskApproval(value: unknown): TaskApproval {
+  const a = fields(value, "protocol approvalId scope", "approval");
+  need(a.protocol === HUB_PILOT && isId(a.approvalId), "approval");
+  return { protocol: HUB_PILOT, approvalId: a.approvalId, scope: scope(fields(a.scope, SCOPE, "scope")) };
+}
+
+/** Checks the shape only. advanceTask() compares it with the grant that the server stored. */
+function grantOf(value: unknown): ComputeGrant {
+  const g = fields(value, "scope basis grantedAt", "grant");
+  need(isCount(g.grantedAt, 0), "grant");
+  const user = (g.basis as Fields | null)?.kind === "user";
+  const b = fields(g.basis, user ? "kind phoneId approvalId" : "kind policyId sha256", "grant basis");
+  const covered = scope(fields(g.scope, SCOPE, "scope"));
+  if (user) {
+    need(isId(b.phoneId) && isId(b.approvalId), "grant basis");
+    return { scope: covered, basis: { kind: "user", phoneId: b.phoneId, approvalId: b.approvalId }, grantedAt: g.grantedAt };
   }
-  const a = fields(value, "kind file sha256", "authority");
-  need(a.kind === "project-rule" && isSha(a.sha256) && typeof a.file === "string" && a.file.length <= 255, "authority");
-  need(historyName.test(a.file) || a.file === "CURRENT.md", "authority file");
-  return { kind: "project-rule", file: a.file, sha256: a.sha256 };
+  need(b.kind === "policy" && typeof b.policyId === "string" && /^[a-z0-9][a-z0-9-]{0,62}$/.test(b.policyId) && isSha(b.sha256), "grant basis");
+  return { scope: covered, basis: { kind: "policy", policyId: b.policyId, sha256: b.sha256 }, grantedAt: g.grantedAt };
 }
 
 export function parseTaskReceipt(value: unknown): TaskReceipt {
-  const t = fields(value, "protocol taskId sessionId projectId requestId revision host script authority state jobId outcome note", "task");
-  need(t.protocol === HUB_PILOT && isId(t.taskId) && isId(t.sessionId) && isId(t.projectId) && isId(t.requestId), "task");
-  need(isCount(t.revision, 1) && typeof t.host === "string" && hostAlias.test(t.host), "task");
-  const script = fields(t.script, "path sha256", "script");
-  need(isText(script.path, 1000) && isSha(script.sha256), "script");
+  const t = fields(value, `protocol revision state grant jobId outcome note ${SCOPE}`, "task");
+  need(t.protocol === HUB_PILOT && isCount(t.revision, 1), "task");
   need(typeof t.state === "string" && Object.hasOwn(NEXT, t.state), "task state");
   const state = t.state as TaskState;
   const { jobId, outcome, note } = t;
+  const mine = scope(t);
+  const grant = t.grant === null ? null : grantOf(t.grant);
+  need(grant === null || same(grant.scope, mine), "grant for this task");
+  need(state === "not-submitted" || (grant !== null) === (state !== "prepared"), "grant for this state");
   need(jobId === null || (typeof jobId === "string" && /^[A-Za-z0-9_.+-]{1,64}$/.test(jobId)), "job ID");
   need((jobId !== null) === (state === "submitted" || state === "finished"), "job ID for this state");
   need(outcome === null || outcome === "succeeded" || outcome === "failed" || outcome === "cancelled", "task outcome");
   need((outcome !== null) === (state === "finished"), "task outcome for this state");
-  need(note === null || isText(note, 4000), "task note");
+  need(note === null || (isText(note, MAX_NOTE_BYTES) && jsonBytes(note) <= MAX_NOTE_BYTES), "task note");
   need(note !== null || state !== "not-submitted", "task without a note");
-  return {
-    protocol: HUB_PILOT, taskId: t.taskId, sessionId: t.sessionId, projectId: t.projectId, requestId: t.requestId,
-    revision: t.revision, host: t.host, script: { path: script.path, sha256: script.sha256 },
-    authority: authority(t.authority, t.host, script.sha256), state, jobId, outcome, note,
-  };
+  const task = { protocol: HUB_PILOT, ...mine, revision: t.revision, state, grant, jobId, outcome, note } as const;
+  need(jsonBytes(task) <= MAX_TASK_BYTES, "task size");
+  return task;
+}
+
+const REPORT = "summary findings outstanding";
+function report(h: Fields): Pick<HandbackDraft, "summary" | "findings" | "outstanding"> {
+  const { summary } = h;
+  need(isText(summary, 20_000), "summary");
+  const findings = list(h.findings, 500, "findings", (v): ReportedFinding => {
+    const { text, taskId, evidence } = fields(v, "text taskId evidence", "finding");
+    need(isText(text, 20_000) && (taskId === null || isId(taskId)), "finding");
+    return { text, taskId, evidence: list(evidence, 50, "evidence", textItem) };
+  });
+  return { summary, findings, outstanding: list(h.outstanding, 500, "outstanding", textItem) };
+}
+
+export function parseHandbackDraft(value: unknown): HandbackDraft {
+  const d = fields(value, `protocol sessionId ${REPORT}`, "draft");
+  need(d.protocol === HUB_PILOT && isId(d.sessionId), "draft");
+  const draft = { protocol: HUB_PILOT, sessionId: d.sessionId, ...report(d) } as const;
+  need(jsonBytes(draft) <= MAX_DRAFT_BYTES, "draft size");
+  return draft;
 }
 
 export function parseHandback(value: unknown): Handback {
-  const h = fields(value, "protocol sessionId projectId conversationId context summary tasks findings outstanding", "handback");
-  need(h.protocol === HUB_PILOT && isId(h.sessionId) && isId(h.projectId) && isId(h.conversationId) && isText(h.summary, 20_000), "handback");
-  const { sessionId, projectId, conversationId, summary } = h;
+  const h = fields(value, `protocol sessionId projectId conversationId context tasks ${REPORT}`, "handback");
+  need(h.protocol === HUB_PILOT && isId(h.sessionId) && isId(h.projectId) && isId(h.conversationId), "handback");
+  const { sessionId, projectId, conversationId } = h;
   const context = version(h.context);
   need(context.digest !== REVOKED, "handback context");
-  const tasks = list(h.tasks, 500, "tasks", parseTaskReceipt);
+  const tasks = list(h.tasks, MAX_TASKS, "tasks", parseTaskReceipt);
   const ids = new Set(tasks.map((t) => t.taskId));
   need(ids.size === tasks.length && tasks.every((t) => t.sessionId === sessionId && t.projectId === projectId), "handback tasks");
   // Nobody may still be waiting for an SSH reply. Record it as uncertain first.
   need(tasks.every((t) => t.state !== "submitting"), "handback with a submission in progress");
-  const findings = list(h.findings, 500, "findings", (v): ReportedFinding => {
-    const f = fields(v, "text taskId evidence", "finding");
-    const taskId = f.taskId as string | null;
-    need(isText(f.text, 20_000) && (taskId === null || ids.has(taskId)), "finding");
-    return { text: f.text, taskId, evidence: list(f.evidence, 50, "evidence", textItem) };
-  });
-  const outstanding = list(h.outstanding, 500, "outstanding", textItem);
-  return { protocol: HUB_PILOT, sessionId, projectId, conversationId, context, summary, tasks, findings, outstanding };
+  const { summary, findings, outstanding } = report(h);
+  need(findings.every((f) => f.taskId === null || ids.has(f.taskId)), "finding for another task");
+  const handback = { protocol: HUB_PILOT, sessionId, projectId, conversationId, context, summary, tasks, findings, outstanding } as const;
+  need(jsonBytes(handback) <= MAX_HANDBACK_BYTES, "handback size");
+  return handback;
 }
 function textItem(value: unknown): string {
   need(isText(value, 4000), "text");
