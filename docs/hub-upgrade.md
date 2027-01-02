@@ -29,6 +29,16 @@ A local Node 24.23.0 build passed while a 25.9.0 build lacked both methods.
 | `source-status` | Reads writer status without the image helpers. |
 | `reserve-hub`, `activate-hub`, `reject-hub`, `install-workstreams`, `retire-hub`, `retirement-receipt` | These receiver paths use the exported projection, files or SQLite backup. They do not require these two methods. |
 
+### Rehearsed runtime combination
+
+Two operator rehearsals used disposable profiles on one laptop. Node 24.23.0
+handled the laptop backup, preparation, `pair-hub`, directory export, hold,
+offer, seal and restore. Node 25.9.0 handled the Hub checkpoint, verification,
+recovery, reservation, activation, workstream installation, retirement and
+receipt retrieval with the enrollment pin. An acknowledged edit survived
+rollback. These were synthetic runs from checkout `42e6d359`. They did not
+exercise a packaged release or a live Hub.
+
 Keep the Hub service runtime and the source executable separate when needed.
 The probe cannot verify backups, transfer authority, data compatibility or
 recovery. Rehearse the [offline transfer and return](hub-access.md) separately.
