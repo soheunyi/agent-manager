@@ -25,6 +25,8 @@ export interface Research {
   map: AtlasMap;
   records: AtlasRecord[];
   skipped: string[];
+  /** Why no record can be read, in the words of the server. Null when the history was read or there is none. */
+  historyAway: string | null;
   links: AtlasLink[];
   /**
    * `changed` means that another window saved this map, and `moved` that it chose another project. Nothing more is
@@ -88,6 +90,8 @@ export class ResearchStore {
   private revision: string | null = null;
   /** The map as the file has it. */
   private saved: AtlasMap = EMPTY;
+  /** Keep the attempted write until its receipt or a fresh read establishes what reached disk. */
+  private submitted: AtlasMapSaveRequest | null = null;
   private past: AtlasMap[] = [];
   /** Goes up when the page takes over what the server has, so that a save from before leaves it alone. */
   private turn = 0;
@@ -100,7 +104,7 @@ export class ResearchStore {
     this.api = api;
     this.kept = readKept(ws);
     this.value = {
-      state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved",
+      state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], historyAway: null, links: [], saving: "saved",
       mode: this.kept.mode, selected: null, more: [], line: null, editing: null, fresh: null, reading: [], canUndo: false,
     };
   }
@@ -135,7 +139,8 @@ export class ResearchStore {
   }
 
   get unsaved(): boolean {
-    return this.value.map !== this.saved;
+    // Undo may have restored the exact saved object while a deletion is reaching disk.
+    return this.submitted !== null || this.value.map !== this.saved;
   }
   /** The words in the open note as they are typed. They stay here when its field goes away with the page around it. */
   private draft: { id: string; text: string } | null = null;
@@ -160,8 +165,13 @@ export class ResearchStore {
     const look = this.look;
     try {
       const view = await this.api.load(this.ws);
-      // While a save is under way this can be its own result, or a map it is about to be refused for. The save finds out.
-      if (look === this.look && !this.busy) this.take(view);
+      if (look !== this.look) return;
+      if (!this.busy) this.take(view);
+      // A reconnect can finish before the old save learns that its receipt is stale.
+      // If that happens, re-read after the save settles, never reuse this snapshot.
+      else if (this.submitted) void this.busy.then(() => {
+        if (look === this.look && this.submitted) void this.load();
+      });
     } catch (err) {
       if (look !== this.look) return;
       if (statusOf(err) === 404) {
@@ -196,14 +206,29 @@ export class ResearchStore {
         this.revision = null;
         this.past = [];
         this.keep({ view: null });
-        this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
+        this.set({ project: null, map: EMPTY, records: [], skipped: [], historyAway: null, links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
       }
       this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
       return true;
     }
     // Another map starts at its own notes.
     this.keep({ known: true, ...(other ? { view: null } : {}) });
-    const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped: view.skipped, links: view.links };
+    const historyAway = view.historyUnavailableReason ?? null;
+    // The server lists the same reason as a file that could not be read.
+    const skipped = view.skipped.filter((name) => name !== historyAway);
+    const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped, historyAway, links: view.links };
+    const sent = this.submitted;
+    if (!other && sent && sent.root === view.root && sent.revision === this.revision &&
+        (view.revision === sent.revision || sameMap(view.map, sent.map))) {
+      // Either the old revision is intact or this is our own write. Keep newer edits
+      // (including Undo), the text being typed and the undo stack on the page.
+      if (view.revision !== sent.revision) this.saved = sent.map;
+      if (sameMap(map, view.map)) this.saved = map;
+      this.revision = view.revision;
+      this.submitted = null;
+      this.set({ ...base, saving: this.unsaved ? "failed" : "saved" });
+      return true;
+    }
     if (!other && view.revision === this.revision) {
       // What the user had to choose about is gone: the file and the project are the ones the edits were made on.
       this.set({ ...base, ...(this.held ? { saving: this.unsaved ? "failed" : "saved" } : {}) });
@@ -233,14 +258,14 @@ export class ResearchStore {
     if (map === this.value.map) return this.set(more);
     this.past = [...this.past, this.value.map].slice(-UNDO_LIMIT);
     this.set({ ...more, map, canUndo: true });
-    void this.save();
+    if (!this.submitted) void this.save();
   }
   undo(): void {
     const map = this.past.pop();
     if (!map) return;
     this.set({ map, canUndo: this.past.length > 0, ...this.chosenIn(map), line: null, editing: null, fresh: null });
     this.settle();
-    void this.save();
+    if (!this.submitted) void this.save();
   }
   /** With nothing of the user's left to lose, there is nothing to choose either. */
   private settle(): void {
@@ -261,20 +286,33 @@ export class ResearchStore {
     }));
   }
   private async write(): Promise<void> {
+    if (this.submitted) {
+      // Try again can precede the reconnect refresh. Check the earlier write before
+      // sending a newer one, and never send changes made during this check.
+      const { turn } = this;
+      const retry = this.value.map;
+      this.look++;
+      const view = await this.api.load(this.ws).catch(() => null);
+      if (!view || turn !== this.turn || !this.take(view) || this.submitted || this.value.map !== retry) return;
+    }
     while (this.unsaved) {
       const { map, root } = this.value;
       if (root === null) return;
       this.look++;
       const { turn } = this;
+      const submitted = { root, revision: this.revision ?? "", map };
+      this.submitted = submitted;
       this.set({ saving: "saving" });
       try {
-        const { revision } = await this.api.save(this.ws, { root, revision: this.revision ?? "", map });
+        const { revision } = await this.api.save(this.ws, submitted);
         if (turn !== this.turn) return;
+        this.submitted = null;
         this.revision = revision;
         this.saved = map;
       } catch (err) {
         if (turn !== this.turn) return;
-        if (statusOf(err) !== 409) return this.set({ saving: "failed" });
+        if (!(err as { saveUncertain?: boolean } | null)?.saveUncertain) this.submitted = null;
+        if (statusOf(err) !== 409) return this.set({ saving: this.unsaved ? "failed" : "saved" });
         // An answer that got lost looks the same as a change by someone else, but then the file holds this very map.
         const view = await this.api.load(this.ws).catch(() => null);
         if (turn !== this.turn) return;
@@ -302,6 +340,7 @@ export class ResearchStore {
     if (this.value.map !== map || this.value.editing !== editing || this.value.fresh !== fresh || this.draft !== draft) {
       throw new Error("Nothing was dropped. You changed the map while the other version was loading");
     }
+    this.submitted = null;
     this.saved = map;
     this.revision = null;
     this.set({ saving: "saved", editing: null, fresh: null });
@@ -417,14 +456,30 @@ const stores = new Map<string, ResearchStore>();
 // The browser asks before it closes a page with a note that is not in the file, also one of a workstream out of sight.
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (e) => {
-    if ([...stores.values()].some((s) => s.atRisk)) e.preventDefault();
+    if (unsavedIn().length > 0) e.preventDefault();
   });
 }
 const live: ResearchApi = { load: loadAtlas, save: saveAtlasMap, link: linkAtlasNote };
 
-export function useResearch(ws: string): { store: ResearchStore; research: Research } {
+/** Where closing the page now would lose something, also out of sight. */
+export const unsavedIn = (): string[] => [...stores.values()].filter((s) => s.atRisk).map((s) => s.ws);
+const watchers = new Set<() => void>();
+const watch = (run: () => void) => {
+  watchers.add(run);
+  return () => void watchers.delete(run);
+};
+const unsavedNow = () => JSON.stringify(unsavedIn());
+/** The same, kept up to date on the page. */
+export const useUnsaved = (): string[] => JSON.parse(useSyncExternalStore(watch, unsavedNow, unsavedNow)) as string[];
+
+/** `known`: the page has it from the server that there is a project, so a map that cannot be read says so. */
+export function useResearch(ws: string, known = false): { store: ResearchStore; research: Research } {
   let store = stores.get(ws);
-  if (!store) stores.set(ws, (store = new ResearchStore(ws, live)));
+  if (!store) {
+    stores.set(ws, (store = new ResearchStore(ws, live)));
+    if (known) store.kept.known = true;
+    store.subscribe(() => watchers.forEach((run) => run()));
+  }
   const at = store;
   const research = useSyncExternalStore(at.subscribe, at.get, at.get);
   useEffect(() => {

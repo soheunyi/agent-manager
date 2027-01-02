@@ -89,6 +89,8 @@ export interface LaptopFallbackHandlerOptions {
   readonly platform?: string; readonly lockWaitMs?: number;
   readonly inspectSeal?: () => SealedLegacyProfile;
   readonly verifySeal?: (current: SealedLegacyProfile) => void;
+  /** Latch a failure at detection, even if the profile is valid again by the time the response arrives. */
+  readonly onSealFailure?: () => void;
   readonly pinnedSeal?: SealedLegacyProfile;
   readonly syntheticSealForTests?: () => SealedLegacyProfile;
   readonly onBeforeMapReplace?: () => void;
@@ -571,6 +573,10 @@ export function createLaptopFallbackHandler(
   const readSeal = options.syntheticSealForTests ?? options.inspectSeal ?? (() => inspectSealedLegacyProfile(realHome));
   const pinnedSeal = options.pinnedSeal;
 
+  const sealFailure = (err: unknown) => {
+    options.onSealFailure?.();
+    return err instanceof FallbackSealError ? err : new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
+  };
   const assertIdenticalSeal = (expected: SealedLegacyProfile): SealedLegacyProfile => {
     let current: SealedLegacyProfile;
     try {
@@ -578,8 +584,7 @@ export function createLaptopFallbackHandler(
       if (!isSameSeal(expected, current)) throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
       options.verifySeal?.(current);
     } catch (err) {
-      if (err instanceof FallbackSealError) throw err;
-      throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
+      throw sealFailure(err);
     }
     return current;
   };
@@ -691,6 +696,7 @@ export function createLaptopFallbackHandler(
       options.verifySeal?.(current);
       sealed = current;
     } catch (err) {
+      options.onSealFailure?.();
       const message = err instanceof FallbackSealError ? err.message : "legacy registry is no longer sealed";
       if (url.pathname === "/api/fallback/health" && method === "GET") {
         return sendJson(res, 503, buildHealth(null, message));
@@ -776,13 +782,16 @@ export function createLaptopFallbackHandler(
                 if (!inReplace && !checkedExtra && options.inspectSeal) {
                   try { options.inspectSeal(); } catch { /* latch caller stop */ }
                 }
-                if (inReplace || err instanceof FallbackSealError) throw err;
-                throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
+                if (inReplace) throw err;
+                throw sealFailure(err);
               }
             },
           });
           // A no-op save returns directly from the locked read, bypassing replace.
-          if (saved.revision === body.revision) assertCurrentBinding(entry);
+          if (saved.revision === body.revision) {
+            assertIdenticalSeal(sealed);
+            assertCurrentBinding(entry);
+          }
           return sendJson(res, 200, saved);
         }
         if (sub === "/source") {

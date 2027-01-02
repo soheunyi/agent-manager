@@ -82,7 +82,15 @@ export function setToken(t: string | null): void {
   token = t;
 }
 
+export type Transport = <T>(method: string, path: string, body?: unknown) => Promise<T>;
+let transport: Transport | null = null;
+/** Hands every request of this page to `next`. For a page that may reach only a few routes, with a token of its own. */
+export function setTransport(next: Transport | null): void {
+  transport = next;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (transport) return transport<T>(method, path, body);
   const fixture = getRuntimeFixture();
   if (fixture.active) {
     if (!fixture.store) {
