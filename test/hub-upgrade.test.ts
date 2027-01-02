@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -7,6 +7,10 @@ import { hubEnvironment, hubPorts, launchAgent } from "../scripts/hub.ts";
 
 const root = mkdtempSync(join(realpathSync(tmpdir()), "private-upgrade-"));
 const home = join(root, "home"), stage = join(root, "new"), old = join(root, "prior");
+const recoveryTools = [
+  ["scripts/hub-machine-registry.ts", /Expected one of\nsource-status\nretire-hub/],
+  ["scripts/hub-coordinator.ts", /Expected status WORKSTREAM, bind WORKSTREAM/],
+] as const;
 const label = "local.agent-manager.hub";
 const profile = join(home, ".config/agent-manager");
 const plist = join(home, "Library/LaunchAgents", label + ".plist");
@@ -47,7 +51,7 @@ beforeAll(() => {
   }
   cpSync(resolve("node_modules/ws"), join(stage, "node_modules/ws"), { recursive: true });
   cpSync(stage, old, { recursive: true });
-  for (const path of ["SHA256SUMS", "scripts/check-hub-upgrade.ts"]) rmSync(join(old, path));
+  for (const path of ["SHA256SUMS", "scripts/check-hub-upgrade.ts", ...recoveryTools.map(([file]) => file)]) rmSync(join(old, path));
   privateFile(join(old, "REVISION"), prior);
   mkdirSync(profile, { recursive: true });
   mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
@@ -205,4 +209,48 @@ it("checks writable directories, scopes fresh reports and calls out the legacy r
   check({ home: other, installed: null, service: null, listeners: [] }, 3, /supplied home only/);
   check(observations, 0, /Structural checks only/);
   temporarilyMove(join(old, "server/registry.ts"), () => check(observations, 1, /fallback release/));
+});
+
+it("loads packaged recovery commands with only ws and stops at argument validation", () => {
+  const emptyHome = join(root, "operator-home");
+  mkdirSync(emptyHome);
+  const invoke = (args: string[]) => spawnSync(process.execPath, args, {
+    cwd: stage, env: { HOME: emptyHome, PATH: "" }, encoding: "utf8", timeout: 8000,
+  });
+  for (const [tool, usage] of recoveryTools) {
+    for (const args of [[], ["--invalid"]]) {
+      const result = invoke([tool, ...args]);
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toMatch(usage);
+      expect(result.stdout).toBe("");
+    }
+  }
+  // The registry CLI imports these lazily after argument checks. Never call them.
+  const recovery = invoke(["--input-type=module", "-e", [
+    'import { retireHub, retirementReceipt } from "./server/hubRecovery.ts";',
+    'if ([retireHub, retirementReceipt].some(fn => typeof fn !== "function")) process.exitCode = 1;',
+  ].join("\n")]);
+  expect(recovery.status, recovery.stderr).toBe(0);
+  expect(readdirSync(emptyHome)).toEqual([]);
+});
+
+it("requires both staged recovery tools and their checksums, even if an inventory entry was omitted", () => {
+  const sums = join(stage, "SHA256SUMS");
+  const inventory = readFileSync(sums, "utf8");
+  for (const [tool] of recoveryTools) {
+    const file = join(stage, tool);
+    temporarilyMove(file, () => check(observations, 1, /Missing file in staged release/));
+    const original = readFileSync(file);
+    try {
+      writeFileSync(file, "changed");
+      check(observations, 1, /checksum mismatch/);
+      writeFileSync(file, original);
+      writeFileSync(sums, inventory.split("\n").filter(line => !line.endsWith("  " + tool)).join("\n"));
+      check(observations, 1, /Incomplete release inventory/);
+    } finally {
+      writeFileSync(file, original);
+      writeFileSync(sums, inventory);
+    }
+  }
+  check(observations, 0, /Legacy fallback/);
 });

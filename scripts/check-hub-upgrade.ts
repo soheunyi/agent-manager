@@ -80,7 +80,9 @@ function verifyFiles(dir: string, assets: string[], checkParents: (name: string)
     const actual = createHash("sha256").update(bytes(join(dir, name))).digest("hex");
     requireCheck(actual === match![1], "Release checksum mismatch. Verify the archive and extract a clean copy.");
   }
-  requireCheck([...required, "scripts/check-hub-upgrade.ts", ...assets].every(f => seen.has(f)),
+  // Legacy releases without an inventory predate the packaged recovery commands.
+  const tools = ["scripts/check-hub-upgrade.ts", "scripts/hub-machine-registry.ts", "scripts/hub-coordinator.ts"];
+  requireCheck([...required, ...tools, ...assets].every(f => seen.has(f)),
     "Incomplete release inventory. Rebuild from the approved commit.");
 }
 
