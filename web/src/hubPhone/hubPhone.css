@@ -7,7 +7,9 @@
 .hp-project:focus-within { box-shadow: var(--ov-focus); }
 .hp h1 { min-width: 0; overflow: hidden; font-size: 20px; line-height: 26px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .hp-project select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
-.hp-when { color: var(--ov-ink-3); font-size: 13px; line-height: 18px; }
+.hp-when { display: flex; flex-wrap: wrap; gap: 4px 28px; margin: 2px 0 0; font-size: 13px; line-height: 18px; }
+.hp-when dt { color: var(--ov-ink-3); }
+.hp-when dd { margin: 0; font-size: 15px; line-height: 20px; }
 .hp-warn { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--ov-fill); font-size: 14px; line-height: 19px; list-style: none; }
 .hp-warn li + li { margin-top: 6px; }
 .hp .ov-tabs { margin-top: 12px; }

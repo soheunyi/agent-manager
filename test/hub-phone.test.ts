@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { HubPhone, type Tab } from "../web/src/hubPhone/HubPhone.tsx";
 import { NOW, projectsOf, SCENES, type Scene } from "../web/src/hubPhone/fixtures.ts";
-import { isStale, jobLines, STALE_AFTER, warnings, type HubProject } from "../web/src/hubPhone/model.ts";
+import { DEMO_QUIET_AFTER, isQuiet, jobLines, warnings, type HubProject } from "../web/src/hubPhone/model.ts";
 import { createOutbox, type Outgoing, type SendResult } from "../web/src/hubPhone/outbox.ts";
 
 const never = vi.fn(async (): Promise<SendResult> => "accepted");
@@ -15,26 +15,28 @@ const show = (scene: Scene, tab: Tab = SCENES[scene].tab, outbox = createOutbox(
 
 describe("the copy", () => {
   it("always says when the last complete one was saved, and warns only when something is wrong", () => {
-    expect(show("up-to-date")).toContain("Last complete copy: 18:42");
+    expect(show("up-to-date")).toContain("Complete copy from 18:42 Laptop last seen 21:28");
+    expect(show("stale")).toContain("Complete copy from 18:42 Laptop last seen 18:43");
     expect(warnings(projectsOf("up-to-date")[0]!, NOW)).toEqual([]);
-    expect(warnings(projectsOf("stale")[0]!, NOW)).toEqual(["Laptop last seen: 18:43. Anything it saved after that is not here."]);
+    expect(warnings(projectsOf("stale")[0]!, NOW)).toEqual(["No recent word from the laptop. Its later changes may be missing here."]);
   });
 
-  it("is stale only after a while without the laptop", () => {
+  it("hints at a quiet laptop after a while, and never says why it is quiet or who acts for it", () => {
     const seen = (laptopSeenAt: number | null): HubProject => ({ ...projectsOf("stale")[0]!, laptopSeenAt });
-    expect([isStale(seen(NOW - STALE_AFTER), NOW), isStale(seen(NOW - STALE_AFTER - 1), NOW), isStale(seen(null), NOW)]).toEqual([false, true, true]);
+    expect([isQuiet(seen(NOW - DEMO_QUIET_AFTER), NOW), isQuiet(seen(NOW - DEMO_QUIET_AFTER - 1), NOW), isQuiet(seen(null), NOW)]).toEqual([false, true, true]);
+    for (const tab of ["History", "Notes", "Conversation"] as const) expect(show("stale", tab)).not.toMatch(/asleep|sleeping|offline|took over|taking over/i);
   });
 
   it("stays the last complete one when a newer one is incomplete, and says what is missing", () => {
     const said = show("partial");
     expect(said).toContain("A newer copy did not arrive whole. Missing: 2 records, Notes. You see the last complete one.");
-    expect(said).toContain("Last complete copy: 18:42");
+    expect(said).toContain("Complete copy from 18:42");
     expect(said).toContain("Correct the readings for air pressure first");
   });
 
   it("can be missing, and then no assistant can start", () => {
     expect(show("empty")).toContain("This project shows here once the laptop has saved a complete copy.");
-    expect(warnings(projectsOf("empty")[0]!, NOW)).toEqual(["The first copy did not arrive whole. Missing: Notes.", "Laptop last seen: 18:43."]);
+    expect(warnings(projectsOf("empty")[0]!, NOW)).toEqual(["The first copy did not arrive whole. Missing: Notes."]);
     const talk = show("empty", "Conversation");
     expect(talk).toContain("An assistant needs a complete copy of the project first.");
     expect(talk).not.toContain("Send and start assistant");
@@ -71,14 +73,42 @@ describe("the conversation", () => {
       expect(html).toContain(`${words} Your unsent words are kept here to copy.`);
       expect(html).toContain("One more thing");
       expect(html).not.toContain('type="submit"');
+      // What was said stays to read.
+      expect(html).toContain("splits the nights at 0 °C");
     }
   });
 
   it("tells what Main gets, with jobs that go on and one that must not be sent twice", () => {
     const said = show("returning");
-    for (const words of ["The assistant first finishes this: checking job 4101.", "1 job keeps running.", "1 job was sent without an answer. Main checks before it tries again.", "split_nights.py, revision 3", "Still open"]) expect(said).toContain(words);
+    for (const words of ["The assistant first finishes this: checking job 4101.", "1 job keeps running.", "1 submission has no answer. Main checks before it tries again.", "split_nights.py, revision 3", "Still open"]) expect(said).toContain(words);
     expect(show("returned")).toContain("Main took over: 21:24");
     expect(jobLines([])).toEqual([]);
+  });
+
+  it("tells one story in the example: what was asked, allowed, reported and handed over", () => {
+    const { messages, handover } = SCENES.returning.project.talk, [asked, report] = messages.map((m) => m.text) as [string, string];
+    expect(SCENES.returned.project.talk.handover).toBe(handover);
+    expect(SCENES.talking.project.talk.messages).toBe(messages);
+    // The user asked for these jobs, and allowed as many as there are.
+    expect(asked).toMatch(/cold nights.*other nights.*second sensor.*up to three short jobs on the small queue/);
+    expect(handover.task).toMatch(/cold nights.*other nights.*second sensor/);
+    expect(handover.approvals).toEqual(["Up to three short jobs on the small queue, 20:02"]);
+    expect(handover.jobs).toHaveLength(3);
+    expect(report).toContain("submitted three jobs");
+    expect(handover.script).toContain("split_nights.py");
+    expect(report).toContain("split_nights.py");
+    // The report has one line for each job, with the same state.
+    const lines = report.split("\n").filter((l) => l.startsWith("- "));
+    const words = { running: "running", finished: "finished", unsure: "no answer from the cluster" };
+    expect(lines).toHaveLength(handover.jobs.length);
+    handover.jobs.forEach((j, i) => {
+      expect(lines[i]).toMatch(new RegExp(`^- ${j.id ? `\`${j.id}\` ` : ""}${j.name}: ${words[j.state]}`));
+      // Only a submission without an answer lacks a number, and only a finished job is evidence.
+      expect(j.id === null).toBe(j.state === "unsure");
+      if (j.id) expect(handover.evidence.some((e) => e.includes(j.id!))).toBe(j.state === "finished");
+    });
+    expect(handover.evidence).toHaveLength(1);
+    expect(handover.issues.join(" ")).toContain("before submitting it again");
   });
 
   it("sends nothing by being shown", () => {

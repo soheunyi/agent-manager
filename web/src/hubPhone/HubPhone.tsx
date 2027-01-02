@@ -1,11 +1,11 @@
-// A project on the phone, while the laptop sleeps: what was decided, what is only a thought, and a private
+// A project on the phone, while the laptop is away: what was decided, what is only a thought, and a private
 // conversation. Everything here is a copy to read. Nothing runs until the user sends a first message.
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Icon } from "../icons.tsx";
 import { clock } from "../overview/model.ts";
 import { HubText } from "./HubText.tsx";
-import { isStale, jobLines, warnings, type Handover, type HubCopy, type HubProject, type Talk } from "./model.ts";
+import { isQuiet, jobLines, warnings, type Handover, type HubCopy, type HubProject, type Talk } from "./model.ts";
 import type { Outbox } from "./outbox.ts";
 
 const TABS = ["History", "Notes", "Conversation"] as const;
@@ -37,7 +37,10 @@ export function HubPhone({ projects, now, outbox, startTab = "History" }: { proj
             </select>
           )}
         </div>
-        <p className="hp-when">{copy ? <>Last complete copy: <time>{clock(copy.savedAt, now)}</time> · read only</> : "No complete copy yet"}</p>
+        <dl className="hp-when">
+          <div><dt>Complete copy from</dt><dd>{copy ? <time>{clock(copy.savedAt, now)}</time> : "None yet"}</dd></div>
+          <div><dt>Laptop last seen</dt><dd>{project.laptopSeenAt === null ? "Not yet" : <time>{clock(project.laptopSeenAt, now)}</time>}</dd></div>
+        </dl>
         {warned.length > 0 && <ul className="hp-warn" aria-label="About this copy">{warned.map((w) => <li key={w}>{w}</li>)}</ul>}
         <div className="ov-tabs" role="tablist" aria-label="Project parts" onKeyDown={(e) => {
           if (e.key === "ArrowRight") move(1);
@@ -100,10 +103,16 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
   // A conversation opens at its end, and stays there as it grows.
   const page = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!messages || !page.current) return;
-    page.current.scrollTop = page.current.scrollHeight;
-    // On a low screen the page scrolls, and not this part of it.
-    page.current.scrollIntoView({ block: "end" });
+    if (!messages) return;
+    const toEnd = () => {
+      if (!page.current) return;
+      page.current.scrollTop = page.current.scrollHeight;
+      // On a low screen the page scrolls, and not this part of it.
+      page.current.scrollIntoView({ block: "end" });
+    };
+    toEnd();
+    // The text can get longer once its font is there.
+    if (document.fonts.status === "loading") void document.fonts.ready.then(toEnd);
   }, [messages?.length, talk.state]);
   const first = talk.state === "none";
   const closed = talk.state === "returning" ? "Sending is paused while Main takes over."
@@ -112,7 +121,7 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
   return (
     <>
       <div className="hp-scroll" ref={page}>
-        {first && copy && <Before title={box.sending ? "Starting the assistant…" : box.unclear ? "The assistant may have started" : "Nothing is running"} copy={copy} stale={isStale(project, now)} now={now} />}
+        {first && copy && <Before title={box.sending ? "Starting the assistant…" : box.unclear ? "The assistant may have started" : "Nothing is running"} copy={copy} quiet={isQuiet(project, now)} now={now} />}
         {talk.state !== "none" && <p className="ov-since">Private to you · from the copy of {clock(talk.savedAt, now)}</p>}
         <ol className="hp-talk" aria-label="Messages">
           {messages?.map((m) => (
@@ -141,13 +150,13 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
   );
 }
 
-function Before({ title, copy, stale, now }: { title: string; copy: HubCopy; stale: boolean; now: number }) {
+function Before({ title, copy, quiet, now }: { title: string; copy: HubCopy; quiet: boolean; now: number }) {
   return (
     <section className="hp-before">
       <h2>{title}</h2>
       <p>Your first message starts a temporary assistant on the Hub. Reading and writing a draft do not.</p>
       <ul>
-        <li>It knows the copy of {clock(copy.savedAt, now)}{stale && ", not what the laptop saved later"}.</li>
+        <li>It knows the copy of {clock(copy.savedAt, now)}{quiet && ", not what the laptop saved later"}.</li>
         <li>It can look at results, write scripts and submit jobs under this project’s rules. Starting it approves no computation.</li>
         <li>When the laptop is back, Main takes over by itself.</li>
       </ul>
@@ -177,7 +186,7 @@ function Carried({ of }: { of: Handover }) {
     ["Task", [of.task]],
     ["Your approvals", of.approvals],
     ["Script", of.script ? [of.script] : []],
-    ["Jobs", of.jobs.map((j) => `${j.id}, ${j.name}: ${JOB[j.state]}`)],
+    ["Jobs", of.jobs.map((j) => `${j.id ?? "No number"}, ${j.name}: ${JOB[j.state]}`)],
     ["Evidence", of.evidence],
     ["Still open", of.issues],
   ];

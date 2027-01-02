@@ -23,26 +23,27 @@ const other: HubProject = { id: "ovens", name: "Bread oven timer", copy: { saved
 const gauges: HubProject = { id: "gauges", name: "Tide gauges", copy, missing: null, laptopSeenAt: at(21, 28), talk: { state: "none" } };
 
 const messages: Said[] = [
-  { id: "m1", from: "you", at: at(20, 2), text: "Run the cold nights separately and tell me whether the drift stays." },
-  { id: "m2", from: "assistant", at: at(20, 9), text: "I wrote a script that splits the nights at 0 °C and sent two jobs under the project’s rules.\n\n- `4101` cold nights: running\n- `4102` other nights: finished, no drift" },
+  { id: "m1", from: "you", at: at(20, 2), text: "Compare the cold nights with the other nights, and check the cold ones on the second sensor too. Does the drift stay? You may use up to three short jobs on the small queue." },
+  { id: "m2", from: "assistant", at: at(20, 9), text: "I wrote `split_nights.py`, which splits the nights at 0 °C, and submitted three jobs.\n\n- `4101` cold nights: running\n- `4102` other nights: finished, no drift\n- cold nights, second sensor: no answer from the cluster, so I do not know whether it took the job. I have not tried again." },
 ];
+// The same three jobs as in the messages above.
 const handover: Handover = {
-  task: "Compare the drift on cold nights with the other nights",
-  approvals: ["Two short jobs on the small queue, 20:04"],
+  task: "Compare the drift on cold nights with the other nights, and check the cold nights on the second sensor",
+  approvals: ["Up to three short jobs on the small queue, 20:02"],
   script: "split_nights.py, revision 3",
   jobs: [
     { id: "4101", name: "cold nights", state: "running" },
     { id: "4102", name: "other nights", state: "finished" },
-    { id: "No number yet", name: "cold nights, second sensor", state: "unsure" },
+    { id: null, name: "cold nights, second sensor", state: "unsure" },
   ],
   evidence: ["Result of job 4102: no drift, 212 nights"],
-  issues: ["Cold nights are not done, so nothing is concluded"],
+  issues: ["Cold nights are not done, so nothing is concluded", "Look for the second sensor’s job on the cluster before submitting it again"],
 };
 const savedAt = copy.savedAt, away = at(18, 43);
 
 export const SCENES = {
   "up-to-date": { label: "Up to date", tab: "History", project: gauges },
-  stale: { label: "Laptop asleep", tab: "History", project: { ...gauges, laptopSeenAt: away } },
+  stale: { label: "Laptop not seen lately", tab: "History", project: { ...gauges, laptopSeenAt: away } },
   partial: { label: "Newer copy incomplete", tab: "History", project: { ...gauges, laptopSeenAt: away, missing: ["2 records", "Notes"] } },
   empty: { label: "No complete copy", tab: "History", project: { ...gauges, copy: null, missing: ["Notes"], laptopSeenAt: away } },
   first: { label: "Before the first message", tab: "Conversation", project: { ...gauges, laptopSeenAt: away } },

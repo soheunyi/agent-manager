@@ -1,8 +1,6 @@
 // What the phone view shows, as plain data. These types belong to this preview only. The real ones come with the
 // shared interfaces of the Hub.
 
-import { clock } from "../overview/model.ts";
-
 export interface HubRecord {
   name: string;
   title: string;
@@ -34,7 +32,8 @@ export interface Said {
   text: string;
 }
 export interface Job {
-  id: string;
+  /** null: the cluster gave no number. */
+  id: string | null;
   name: string;
   /** "unsure": nobody knows yet whether the cluster took it. */
   state: "running" | "finished" | "unsure";
@@ -66,14 +65,14 @@ export interface HubProject {
   talk: Talk;
 }
 
-/** After this long without a sign of the laptop, the page says so. */
-export const STALE_AFTER = 15 * 60_000;
-export const isStale = (p: HubProject, now: number): boolean => p.laptopSeenAt === null || now - p.laptopSeenAt > STALE_AFTER;
+/** When this preview shows a hint. It is a guess. A silent laptop need not be asleep, and its silence gives nobody its role. */
+export const DEMO_QUIET_AFTER = 15 * 60_000;
+export const isQuiet = (p: HubProject, now: number): boolean => p.laptopSeenAt === null || now - p.laptopSeenAt > DEMO_QUIET_AFTER;
 
 export function warnings(p: HubProject, now: number): string[] {
   const out: string[] = [];
   if (p.missing) out.push(`${p.copy ? "A newer" : "The first"} copy did not arrive whole. Missing: ${p.missing.join(", ")}.${p.copy ? " You see the last complete one." : ""}`);
-  if (isStale(p, now)) out.push(p.laptopSeenAt === null ? "The laptop has not reported yet." : `Laptop last seen: ${clock(p.laptopSeenAt, now)}.${p.copy ? " Anything it saved after that is not here." : ""}`);
+  if (p.copy && isQuiet(p, now)) out.push("No recent word from the laptop. Its later changes may be missing here.");
   return out;
 }
 
@@ -83,6 +82,6 @@ export function jobLines(jobs: readonly Job[]): string[] {
   const running = n("running"), unsure = n("unsure");
   return [
     ...(running ? [running === 1 ? "1 job keeps running." : `${running} jobs keep running.`] : []),
-    ...(unsure ? [`${unsure === 1 ? "1 job was" : `${unsure} jobs were`} sent without an answer. Main checks before it tries again.`] : []),
+    ...(unsure ? [`${unsure === 1 ? "1 submission has" : `${unsure} submissions have`} no answer. Main checks before it tries again.`] : []),
   ];
 }
