@@ -5,6 +5,8 @@ Laptop agents will appear only after machine reporting is configured in a later 
 Use an unused macOS account with no existing Agent Manager installation. Keep the
 laptop server running. Never copy its token, registry or chat directories.
 
+For an existing Hub, use the [offline upgrade checks](hub-upgrade.md).
+
 ## Prepare the release on the laptop
 
 After review and merge, check out the approved revision and run
