@@ -8,6 +8,8 @@ import { watchResearch } from "./researchWatch.ts";
 interface Project {
   readonly projectId: string;
   readonly root: string;
+  /** A selection stamp distinguishes a later choice of the same folder while stopped. */
+  readonly chosenAt?: number;
 }
 
 export type ResearchInventory =
@@ -20,6 +22,8 @@ export interface ResearchSyncOptions {
   home: string;
   /** Only an authoritative complete set can retire a binding. Never filter out unreadable roots. */
   bindings(): ResearchInventory | Promise<ResearchInventory>;
+  /** Schedule a local pass when work is newly eligible, including after a revoke. */
+  onPending?(): void;
 }
 
 /** Laptop adapter only. Return the offered ticket after confirmation, null for retry.
@@ -32,13 +36,15 @@ function inventory(input: ResearchInventory, home: string) {
   if (input.state !== "complete" || !Array.isArray(input.projects) ||
       !Number.isSafeInteger(input.sourceGeneration) || input.sourceGeneration < 1) return null;
   const roots = new Map<string, string>();
-  for (const { projectId, root } of input.projects) {
+  const fingerprints = new Map<string, string>();
+  for (const { projectId, root, chosenAt } of input.projects) {
     if (typeof projectId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId) ||
         roots.has(projectId) || typeof root !== "string" || !path.isAbsolute(root) ||
-        root.includes("\0") || path.resolve(root) !== root) return null;
+        root.includes("\0") || path.resolve(root) !== root ||
+        (chosenAt !== undefined && !Number.isSafeInteger(chosenAt))) return null;
     roots.set(projectId, root);
+    fingerprints.set(projectId, digest(JSON.stringify(chosenAt === undefined ? [home, root] : [home, root, chosenAt])));
   }
-  const fingerprints = new Map([...roots].map(([id, root]) => [id, digest(JSON.stringify([home, root]))] as const));
   const hash = digest(JSON.stringify([...fingerprints].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
   return { source: input.sourceGeneration, hash, roots, fingerprints };
 }
@@ -50,7 +56,7 @@ interface Active {
   ready: boolean;
 }
 
-export function openResearchSync({ directory, home, bindings }: ResearchSyncOptions) {
+export function openResearchSync({ directory, home, bindings, onPending }: ResearchSyncOptions) {
   const queue = new ResearchQueue(directory);
   const active = new Map<string, Active>();
   const sending = new Map<string, { controller: AbortController; generation: string; revoke: boolean }>();
@@ -84,6 +90,7 @@ export function openResearchSync({ directory, home, bindings }: ResearchSyncOpti
       const replaced = queue.enqueue(id, generation, value, time);
       entry.ready = true;
       if (replaced) cancel(id);
+      onPending?.();
     } catch (error) {
       cancel(id);
       throw error;
@@ -126,7 +133,10 @@ export function openResearchSync({ directory, home, bindings }: ResearchSyncOpti
     const mine = ++request;
     let next;
     try {
-      next = inventory(await bindings(), home);
+      // Apply a synchronous snapshot before the next mutation can reattach the same
+      // folder. Only asynchronous providers need to yield and guard against late results.
+      const input = bindings();
+      next = inventory("then" in input ? await input : input, home);
     } catch {
       next = null;
     }
@@ -190,8 +200,10 @@ export function openResearchSync({ directory, home, bindings }: ResearchSyncOpti
         } catch {
           return false;
         }
-        return !closed && !signal.aborted && sending.get(id)?.controller === controller && reply === work.ticket &&
+        const accepted = !closed && !signal.aborted && sending.get(id)?.controller === controller && reply === work.ticket &&
           queue.acknowledge(work.ticket, generation);
+        if (accepted && work.kind === "revoke") onPending?.();
+        return accepted;
       } finally {
         signal.removeEventListener("abort", interrupt);
         release();
@@ -202,6 +214,12 @@ export function openResearchSync({ directory, home, bindings }: ResearchSyncOpti
 
   return {
     refresh,
+    get sourceGeneration() { return queue.sourceGeneration; },
+    suspend() {
+      checkOpen();
+      request++;
+      pause(true);
+    },
     setEnabled,
     drain,
     pending: () => queue.pending(),

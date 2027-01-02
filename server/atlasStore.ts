@@ -22,9 +22,23 @@ export function deleteIdeaAtlasLinks(db: DatabaseSync, ideaId: string): void {
 
 export class AtlasStore {
   private readonly db: DatabaseSync;
+  private readonly listeners = new Set<(event: "bindings" | "close") => void>();
 
   constructor(db: DatabaseSync) {
     this.db = db;
+  }
+
+  /** Local observers reread the committed selection. No paths or snapshots in events. */
+  observeBindings(listener: (event: "bindings" | "close") => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  notifyBindings(event: "bindings" | "close") {
+    for (const listener of this.listeners) {
+      try { listener(event); } catch { /* An observer cannot undo a committed choice. */ }
+    }
+    if (event === "close") this.listeners.clear();
   }
 
   private needWorkstream(id: string): void {
@@ -65,12 +79,14 @@ export class AtlasStore {
          on conflict (workstream_id) do update set root = excluded.root, chosen_at = excluded.chosen_at`,
       )
       .run(workstreamId, root, now);
+    this.notifyBindings("bindings");
   }
 
   /** Its links stay, so choosing the same folder again brings them back. */
   forget(workstreamId: string): void {
     this.needWorkstream(workstreamId);
     if (hasTables(this.db)) this.db.prepare("delete from atlas_projects where workstream_id = ?").run(workstreamId);
+    this.notifyBindings("bindings");
   }
 
   /**

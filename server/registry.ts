@@ -501,6 +501,7 @@ export class Registry {
   }
 
   close(): void {
+    this.atlas.notifyBindings("close");
     this.transcripts.close();
     this.db.close();
   }
@@ -1522,6 +1523,7 @@ export class Registry {
       this.db.exec("rollback");
       throw err;
     }
+    this.atlas.notifyBindings("bindings");
   }
 
   /** Throws when this agent cannot join a workstream as Main or as the chat of an Idea. */

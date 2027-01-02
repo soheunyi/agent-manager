@@ -1,6 +1,22 @@
 # Laptop research sync queue
 
-This is an opt-in library. Nothing in Atlas opens the store, runs the watches or contacts a Hub by default. A later laptop host can use `openResearchSync` in `server/researchSync.ts` without a browser.
+This is an opt-in library. Nothing in Atlas opens the store, runs the watches or contacts a Hub by default.
+
+## Composition before cutover
+
+The integration point is `startLaptopResearchSync` in `server/laptopResearchSync.ts`. Call it only after the laptop service has reserved its local profile and constructed its existing `Registry`. Pass that same object, a canonical home, a private queue directory and a local delivery callback. No startup call or transport is installed here.
+
+```ts
+const host = await startLaptopResearchSync(enabled
+  ? { enabled: true, registry, home, directory, deliver }
+  : { enabled: false });
+```
+
+The host borrows `registry.getDatabase()`. It reads the complete committed selection from `atlas_projects` and checks membership in `workstreams`. The offline index can omit unavailable folders and cannot establish disconnection. An absent table, orphaned binding or uncommitted transaction pauses sync. Retry `host.refresh()` after recovery. A missing folder remains connected and reports an incomplete read.
+
+The first complete inventory on each start and each changed selection advance the private queue's persisted counter. The choice timestamp helps detect a later choice of the same folder during downtime. It does not order updates. The in-process notifications from `registry.atlas.choose`, `registry.atlas.forget` and a committed `registry.deleteWorkstream` capture consecutive changes synchronously. An explicit refresh always reads current bindings again. An unobserved detach and reattachment with identical stored values while the host is stopped cannot be distinguished.
+
+Forward laptop sleep, wake and connector recovery to `host.sleep()`, `await host.wake()` and `await host.reconnect()`. These hooks cancel stale attempts. New observations and acknowledged revocations schedule delivery locally. A lost reply can be retried on reconnect. Close the host before cutover. Closing the borrowed registry also closes the host. Closing the host alone never closes the registry. The host does not open a suspended profile or start in fallback mode.
 
 ## Laptop responsibilities
 

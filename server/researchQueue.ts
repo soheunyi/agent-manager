@@ -79,6 +79,10 @@ export class ResearchQueue {
 
   close() { this.db.close(); }
 
+  get sourceGeneration() {
+    return Number(this.db.prepare("SELECT source FROM inventory WHERE id=1").get()?.source ?? 0);
+  }
+
   private write<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
