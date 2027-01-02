@@ -26,6 +26,7 @@ const MAX_INDEX_BYTES = 1024 * 1024;
 const MAX_PROJECTS = 1000;
 const MAX_NAME_LENGTH = 200;
 const HEX64 = /^[a-f0-9]{64}$/;
+const UINT64_STR = /^(?:0|[1-9][0-9]{0,19})$/;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_GENERATION_ID = /^[A-Za-z0-9][A-Za-z0-9.:_-]{0,127}$/;
 /** macOS open(2) flag equivalent to flock(2) exclusive lock, released automatically on process death. */
@@ -33,7 +34,8 @@ const O_EXLOCK = 0x20;
 
 const TOP_LEVEL_KEYS = new Set(["schemaVersion", "scope", "generation", "sourceGeneration", "capturedAt", "projects", "revision"]);
 const SCOPE_KEYS = new Set(["machineId", "profileDir", "profileGeneration"]);
-const PROJECT_KEYS = new Set(["projectId", "name", "root", "notePath", "historyPath"]);
+const PROJECT_KEYS = new Set(["projectId", "name", "root", "rootIdentity", "notePath", "historyPath"]);
+const IDENTITY_KEYS = new Set(["dev", "ino"]);
 
 export type LaptopProjectIndexErrorCode =
   | "stale_write" | "unsafe_path" | "scope_mismatch" | "corrupt_index"
@@ -48,8 +50,12 @@ export class LaptopProjectIndexError extends Error {
   }
 }
 
+export interface DirectoryIdentity { readonly dev: string; readonly ino: string }
 export interface LaptopProjectIndexScope { readonly machineId: string; readonly profileDir: string; readonly profileGeneration: string }
-export interface LaptopProjectBinding { readonly projectId: string; readonly name: string; readonly root: string; readonly notePath: string; readonly historyPath: string | null }
+export interface LaptopProjectBinding {
+  readonly projectId: string; readonly name: string; readonly root: string;
+  readonly rootIdentity: DirectoryIdentity; readonly notePath: string; readonly historyPath: string | null;
+}
 export interface TrustedProjectBindingInput { readonly projectId: string; readonly name?: string; readonly root: string }
 export type SkippedBindingReason =
   | "invalid-id" | "invalid-name" | "invalid-root" | "missing-root"
@@ -67,7 +73,12 @@ export interface LaptopProjectIndex {
   inspectRoot(projectId: string): Promise<LaptopProjectRootStatus>;
   verifyAll(): Promise<{ readonly ready: readonly LaptopProjectBinding[]; readonly unavailable: readonly LaptopProjectRootStatus[] }>;
 }
-export interface CaptureFromRegistryOptions { readonly home: string; readonly registryPath?: string; readonly expectedUid?: number }
+export interface CaptureGuardRendezvous { readonly readyFile: string; readonly resumeFile: string }
+export interface CaptureFromRegistryOptions {
+  readonly home: string; readonly registryPath?: string; readonly expectedUid?: number;
+  /** Test-only synchronization hook inside the read transaction after guard checks and before the join. */
+  readonly onAfterGuards?: CaptureGuardRendezvous;
+}
 export interface SaveLaptopProjectIndexOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope; readonly entries: readonly LaptopProjectBinding[];
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
@@ -78,7 +89,7 @@ export interface SaveLaptopProjectIndexResult { readonly index: LaptopProjectInd
 export interface CaptureAndSaveOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope;
   readonly source:
-    | { readonly kind: "registry"; readonly registryPath?: string }
+    | { readonly kind: "registry"; readonly registryPath?: string; readonly onAfterGuards?: CaptureGuardRendezvous }
     | { readonly kind: "bindings"; readonly bindings: readonly TrustedProjectBindingInput[] };
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
@@ -209,13 +220,24 @@ function assertSafeBoundRoot(root: string, realHome: string): void {
   }
 }
 
+function validateDirectoryIdentity(raw: unknown, label: string): DirectoryIdentity {
+  if (!isRecord(raw)) throw new LaptopProjectIndexError("corrupt_index", `Missing ${label} directory identity`);
+  checkExactKeys(raw, IDENTITY_KEYS, `${label} directory identity`);
+  const { dev, ino } = raw;
+  if (typeof dev !== "string" || !UINT64_STR.test(dev) || typeof ino !== "string" || !UINT64_STR.test(ino)) {
+    throw new LaptopProjectIndexError("corrupt_index", `Invalid ${label} directory identity`);
+  }
+  return Object.freeze({ dev, ino });
+}
+
 function validateStoredBinding(raw: unknown, realHome?: string): LaptopProjectBinding {
   if (!isRecord(raw)) throw new LaptopProjectIndexError("corrupt_index", "Project binding must be an object");
   checkExactKeys(raw, PROJECT_KEYS, "project binding");
-  const { projectId, name, root, notePath, historyPath } = raw;
+  const { projectId, name, root, rootIdentity, notePath, historyPath } = raw;
   if (!validId(projectId)) throw new LaptopProjectIndexError("corrupt_index", "Invalid projectId in persisted index");
   if (!validDisplayName(name)) throw new LaptopProjectIndexError("corrupt_index", `Invalid display name for ${projectId}`);
   if (!validAbsPath(root)) throw new LaptopProjectIndexError("corrupt_index", `Invalid root for ${projectId}`);
+  const identity = validateDirectoryIdentity(rootIdentity, projectId);
   if (!validAbsPath(notePath)) throw new LaptopProjectIndexError("corrupt_index", `Invalid notePath for ${projectId}`);
   if (realHome !== undefined) {
     assertSafeBoundRoot(root, realHome);
@@ -226,7 +248,7 @@ function validateStoredBinding(raw: unknown, realHome?: string): LaptopProjectBi
   if (historyPath !== null && historyPath !== path.join(root, "project-history")) {
     throw new LaptopProjectIndexError("corrupt_index", `historyPath does not match project root for ${projectId}`);
   }
-  return Object.freeze({ projectId, name: name.trim(), root, notePath, historyPath });
+  return Object.freeze({ projectId, name: name.trim(), root, rootIdentity: identity, notePath, historyPath });
 }
 
 function parsePersistedFile(rawBytes: Buffer): PersistedFile {
@@ -306,18 +328,30 @@ async function verifyNoteParentNotRedirected(notePath: string, canonicalRoot: st
 
 async function inspectBindingOnDisk(entry: LaptopProjectBinding, realHome: string): Promise<LaptopProjectRootStatus> {
   let lst;
-  try { lst = await fs.lstat(entry.root); } catch (err) {
+  try { lst = await fs.lstat(entry.root, { bigint: true }); } catch (err) {
     if (isMissing(err)) return { status: "missing", projectId: entry.projectId, root: entry.root, reason: "project folder does not exist (it may have been renamed or removed)" };
     return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project folder cannot be read" };
   }
   if (lst.isSymbolicLink()) return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder was replaced by a symbolic link" };
   if (!lst.isDirectory()) return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project path is no longer a folder" };
+  if (lst.dev.toString() !== entry.rootIdentity.dev || lst.ino.toString() !== entry.rootIdentity.ino) {
+    return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder was replaced by a different directory at the same path; explicit rebinding is required" };
+  }
   try {
     if ((await projectRoot(entry.root, realHome)) !== entry.root) {
       return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder resolved to a different path" };
     }
   } catch (err) {
     return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: err instanceof Error ? err.message : "project folder is invalid" };
+  }
+  try {
+    const after = await fs.lstat(entry.root, { bigint: true });
+    if (after.isSymbolicLink() || !after.isDirectory() || after.dev.toString() !== entry.rootIdentity.dev || after.ino.toString() !== entry.rootIdentity.ino) {
+      return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder changed during inspection; explicit rebinding is required" };
+    }
+  } catch (err) {
+    if (isMissing(err)) return { status: "missing", projectId: entry.projectId, root: entry.root, reason: "project folder disappeared during inspection" };
+    return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project folder cannot be read" };
   }
   if (!(await verifyNoteParentNotRedirected(entry.notePath, entry.root, realHome))) {
     return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project Research Map path or parent folder was redirected" };
@@ -411,7 +445,7 @@ export async function resolveTrustedProjectBindings(
     if (!validAbsPath(item.root)) { skipped.push({ projectId: item.projectId, reason: "invalid-root" }); continue; }
 
     let lst;
-    try { lst = await fs.lstat(item.root); } catch (err) {
+    try { lst = await fs.lstat(item.root, { bigint: true }); } catch (err) {
       skipped.push({ projectId: item.projectId, reason: isMissing(err) ? "missing-root" : "invalid-root" });
       continue;
     }
@@ -425,6 +459,17 @@ export async function resolveTrustedProjectBindings(
       continue;
     }
     if (canonical !== item.root) { skipped.push({ projectId: item.projectId, reason: "replaced-root" }); continue; }
+
+    let after;
+    try { after = await fs.lstat(canonical, { bigint: true }); } catch {
+      skipped.push({ projectId: item.projectId, reason: "missing-root" });
+      continue;
+    }
+    if (after.isSymbolicLink() || !after.isDirectory() || after.dev !== lst.dev || after.ino !== lst.ino) {
+      skipped.push({ projectId: item.projectId, reason: "replaced-root" });
+      continue;
+    }
+    const rootIdentity: DirectoryIdentity = Object.freeze({ dev: after.dev.toString(), ino: after.ino.toString() });
 
     const displayName = (item.name ?? path.basename(canonical)).trim();
     if (!validDisplayName(displayName)) { skipped.push({ projectId: item.projectId, reason: "invalid-name" }); continue; }
@@ -447,7 +492,7 @@ export async function resolveTrustedProjectBindings(
       historyPath = null;
     }
 
-    entries.push(Object.freeze({ projectId: item.projectId, name: displayName, root: canonical, notePath, historyPath }));
+    entries.push(Object.freeze({ projectId: item.projectId, name: displayName, root: canonical, rootIdentity, notePath, historyPath }));
   }
 
   entries.sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
@@ -455,71 +500,136 @@ export async function resolveTrustedProjectBindings(
 }
 
 // Run read-only registry validation + capture in a separate child process so this process never
-// opens/closes registry.db (POSIX close(fd) on any descriptor drops all fcntl locks held by other
-// SQLite handles in the same process). Preserves O_NOFOLLOW, mode/uid, sidecar, header, and
-// suspended/machine-scoped checks identically without creating -wal/-shm sidecars.
+// opens/closes registry.db (POSIX close(fd) drops all fcntl locks held by other SQLite handles in
+// the same process). Uses one consistent SQLite BEGIN read transaction across suspension, base
+// registry schema, and binding join for mutable DELETE and active-WAL files; reserves immutable=1
+// strictly for independently quiescent closed-WAL files with pre/post header + stat stability checks.
 const REGISTRY_CAPTURE_SCRIPT = `
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
-const [file, uidStr] = process.argv.slice(1);
+const [file, uidStr, readyFile = "", resumeFile = ""] = process.argv.slice(1);
 const uid = Number(uidStr);
 const check = (p, label) => {
   let st;
-  try { st = lstatSync(p); } catch (e) { throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Missing or unreadable " + label); }
-  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.uid !== uid || (st.mode & 0o077)) throw new Fail("unsafe_path", "Unsafe " + label + " file");
+  try { st = lstatSync(p, { bigint: true }); } catch (e) { throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Missing or unreadable " + label); }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n || Number(st.uid) !== uid || (Number(st.mode) & 0o077))
+    throw new Fail("unsafe_path", "Unsafe " + label + " file");
   return st;
 };
 const sidecar = (s) => {
   try { check(file + s, "registry" + s); return true; } catch (e) { if (e instanceof Fail && e.code === "not_found") return false; throw e; }
+};
+const readHeader = (expectedSt) => {
+  let fd;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (e) {
+    throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Cannot safely open registry.db");
+  }
+  try {
+    const fst = fstatSync(fd, { bigint: true });
+    if (!fst.isFile() || fst.nlink !== 1n || Number(fst.uid) !== uid || (Number(fst.mode) & 0o077) ||
+        fst.dev !== expectedSt.dev || fst.ino !== expectedSt.ino)
+      throw new Fail("unsafe_path", "registry.db changed during validation");
+    const hdr = Buffer.alloc(28);
+    if (readSync(fd, hdr, 0, 28, 0) !== 28 || hdr.subarray(0, 16).toString("utf8") !== "SQLite format 3\\0")
+      throw new Fail("corrupt_index", "Expected SQLite registry database");
+    return { hdr, fst };
+  } finally { closeSync(fd); }
 };
 try {
   const st = check(file, "registry");
   if (sidecar("-journal")) throw new Fail("unsafe_path", "Unrecovered rollback journal present on registry.db");
   const hasWal = sidecar("-wal"), hasShm = sidecar("-shm");
   if (hasWal !== hasShm) throw new Fail("unsafe_path", "Incomplete WAL sidecar set on registry.db");
-  let fd;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (e) {
-    throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Cannot safely open registry.db");
-  }
+  const { hdr, fst: preStat } = readHeader(st);
+  const vWrite = hdr[18], vRead = hdr[19];
+  if (!((vWrite === 1 && vRead === 1) || (vWrite === 2 && vRead === 2)))
+    throw new Fail("corrupt_index", "Unsupported SQLite format version on registry.db");
+  if (vWrite === 1 && (hasWal || hasShm))
+    throw new Fail("unsafe_path", "Unexpected WAL sidecars on rollback-journal registry.db");
+  const quiescentClosedWal = vWrite === 2 && !hasWal && !hasShm;
+  const openTarget = quiescentClosedWal ? pathToFileURL(file).href + "?mode=ro&immutable=1" : file;
+  const db = new DatabaseSync(openTarget, { readOnly: true });
   try {
-    const fst = fstatSync(fd);
-    if (!fst.isFile() || fst.nlink !== 1 || fst.uid !== uid || (fst.mode & 0o077) || fst.dev !== st.dev || fst.ino !== st.ino)
-      throw new Fail("unsafe_path", "registry.db changed during validation");
-    const hdr = Buffer.alloc(20);
-    if (readSync(fd, hdr, 0, 20, 0) !== 20 || hdr.subarray(0, 16).toString("utf8") !== "SQLite format 3\\0")
-      throw new Fail("corrupt_index", "Expected SQLite registry database");
-  } finally { closeSync(fd); }
-  const db = new DatabaseSync(hasWal ? file : pathToFileURL(file).href + "?mode=ro&immutable=1", { readOnly: true });
-  try {
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+    db.exec("PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN");
+    if (!quiescentClosedWal) {
+      const jm = String(db.prepare("PRAGMA journal_mode").get()?.journal_mode ?? "").toLowerCase();
+      if ((vWrite === 1 && jm === "wal") || (vWrite === 2 && jm !== "wal"))
+        throw new Fail("unsafe_path", "registry.db journal mode changed during capture");
+    }
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE lower(name) GLOB 'hub_*'").get() ||
         db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE lower(name)='machine'").get())
       throw new Fail("suspended_registry", "Refusing pre-suspension capture from a suspended or machine-scoped registry");
-    const hasAtlas = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='atlas_projects'").get();
-    const hasWs = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workstreams'").get();
-    const rows = hasAtlas && hasWs
+    const hasTable = (name) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+    const colsOf = (name) => new Set(db.prepare("SELECT lower(name) AS n FROM pragma_table_info(?)").all(name).map((r) => r.n));
+    const requireTable = (name, cols) => {
+      if (!hasTable(name)) throw new Fail("corrupt_index", "Database is not a valid local Project Atlas registry (missing " + name + ")");
+      const actual = colsOf(name);
+      for (const c of cols) {
+        if (!actual.has(c)) throw new Fail("corrupt_index", "Database is not a valid local Project Atlas registry (missing " + name + "." + c + ")");
+      }
+    };
+    requireTable("workstreams", ["id", "name", "main_agent_id", "created_at"]);
+    requireTable("agents", ["id", "source", "kind"]);
+    requireTable("messages", ["id", "to_agent_id", "text"]);
+    requireTable("workstream_threads", ["workstream_id", "agent_id"]);
+    if (readyFile && resumeFile) {
+      writeFileSync(readyFile, "ready\\n", { mode: 0o600 });
+      const sab = new Int32Array(new SharedArrayBuffer(4));
+      const limit = Date.now() + 5000;
+      while (!existsSync(resumeFile) && Date.now() < limit) Atomics.wait(sab, 0, 0, 5);
+    }
+    const hasAtlas = hasTable("atlas_projects");
+    if (hasAtlas) requireTable("atlas_projects", ["workstream_id", "root"]);
+    const rows = hasAtlas
       ? db.prepare("SELECT w.id AS project_id, w.name AS name, p.root AS root FROM atlas_projects p JOIN workstreams w ON w.id = p.workstream_id ORDER BY w.id").all()
       : [];
-    process.stdout.write(JSON.stringify({ ok: true, rows }));
-  } finally { db.close(); }
+    const postSt = check(file, "registry");
+    if (postSt.dev !== st.dev || postSt.ino !== st.ino)
+      throw new Fail("unsafe_path", "registry.db was replaced during capture");
+    if (sidecar("-journal")) throw new Fail("unsafe_path", "Rollback journal appeared during capture");
+    if (vWrite === 1 && (sidecar("-wal") || sidecar("-shm")))
+      throw new Fail("unsafe_path", "WAL sidecars appeared on rollback-journal registry.db during capture");
+    if (quiescentClosedWal) {
+      if (sidecar("-wal") || sidecar("-shm"))
+        throw new Fail("unsafe_path", "Closed WAL registry.db became active during immutable capture");
+      const { hdr: postHdr, fst: postFst } = readHeader(st);
+      if (!postHdr.equals(hdr) || postFst.size !== preStat.size || postFst.mtimeNs !== preStat.mtimeNs || postFst.ctimeNs !== preStat.ctimeNs)
+        throw new Fail("unsafe_path", "Closed WAL registry.db changed during immutable capture");
+    }
+    process.stdout.write(JSON.stringify({ ok: true, rows, fileIdentity: { dev: st.dev.toString(), ino: st.ino.toString() } }));
+  } finally {
+    try { if (db.isTransaction) db.exec("ROLLBACK"); } catch {}
+    db.close();
+  }
 } catch (e) {
-  const code = e instanceof Fail ? e.code : "corrupt_index";
+  const code = e instanceof Fail ? e.code : (e?.errcode === 5 || /locked|busy/i.test(String(e?.message)) ? "lock_timeout" : "corrupt_index");
   process.stdout.write(JSON.stringify({ ok: false, code, message: e instanceof Error ? e.message : "Failed to read registry" }));
 }`;
 
 const VALID_CHILD_CODES = new Set<LaptopProjectIndexErrorCode>([
-  "not_found", "unsafe_path", "corrupt_index", "suspended_registry", "invalid_input",
+  "not_found", "unsafe_path", "corrupt_index", "suspended_registry", "invalid_input", "lock_timeout",
 ]);
 
 async function captureRegistryRowsIsolated(
   file: string,
   uid: number,
-): Promise<{ project_id: unknown; name: unknown; root: unknown }[]> {
+  onAfterGuards?: CaptureGuardRendezvous,
+): Promise<{
+  readonly rows: { project_id: unknown; name: unknown; root: unknown }[];
+  readonly fileIdentity: DirectoryIdentity;
+}> {
+  const args = ["--input-type=module", "-e", REGISTRY_CAPTURE_SCRIPT, file, String(uid)];
+  if (onAfterGuards) {
+    if (!validAbsPath(onAfterGuards.readyFile) || !validAbsPath(onAfterGuards.resumeFile)) {
+      throw new LaptopProjectIndexError("invalid_input", "onAfterGuards paths must be absolute");
+    }
+    args.push(onAfterGuards.readyFile, onAfterGuards.resumeFile);
+  }
   let stdout: string;
   try {
-    const out = await execFileAsync(process.execPath, ["--input-type=module", "-e", REGISTRY_CAPTURE_SCRIPT, file, String(uid)], {
+    const out = await execFileAsync(process.execPath, args, {
       env: {}, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
     });
     stdout = out.stdout;
@@ -533,9 +643,10 @@ async function captureRegistryRowsIsolated(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new LaptopProjectIndexError("corrupt_index", "Invalid isolated registry capture response");
   }
-  const res = parsed as { ok?: unknown; rows?: unknown; code?: unknown; message?: unknown };
+  const res = parsed as { ok?: unknown; rows?: unknown; fileIdentity?: unknown; code?: unknown; message?: unknown };
   if (res.ok === true && Array.isArray(res.rows)) {
-    return res.rows as { project_id: unknown; name: unknown; root: unknown }[];
+    const fileIdentity = validateDirectoryIdentity(res.fileIdentity, "registry.db");
+    return { rows: res.rows as { project_id: unknown; name: unknown; root: unknown }[], fileIdentity };
   }
   const code = typeof res.code === "string" && VALID_CHILD_CODES.has(res.code as LaptopProjectIndexErrorCode)
     ? (res.code as LaptopProjectIndexErrorCode)
@@ -543,29 +654,42 @@ async function captureRegistryRowsIsolated(
   throw new LaptopProjectIndexError(code, typeof res.message === "string" ? res.message : "Isolated registry capture failed");
 }
 
-/** Captures trusted local project bindings read-only in a child process (never opens registry.db here). */
-export async function captureBindingsFromLocalRegistry(
-  options: CaptureFromRegistryOptions,
-): Promise<{ readonly entries: readonly LaptopProjectBinding[]; readonly skipped: readonly SkippedProjectBinding[] }> {
+function resolveRegistryFilePath(home: string, uid: number, registryPath?: string): string {
+  const realHome = canonicalHome(home);
+  if (registryPath !== undefined) {
+    if (!validAbsPath(registryPath)) throw new LaptopProjectIndexError("invalid_input", "registryPath must be an absolute path");
+    return registryPath;
+  }
+  checkDir(path.join(realHome, ".config"), 0o022, uid, ".config");
+  checkDir(path.join(realHome, ".config", "agent-manager"), 0o077, uid, "agent-manager");
+  return path.join(realHome, ".config", "agent-manager", "registry.db");
+}
+
+async function captureBindingsWithIdentity(options: CaptureFromRegistryOptions): Promise<{
+  readonly entries: readonly LaptopProjectBinding[];
+  readonly skipped: readonly SkippedProjectBinding[];
+  readonly registryFile: string;
+  readonly fileIdentity: DirectoryIdentity;
+}> {
   const realHome = canonicalHome(options.home);
   const uid = resolveUid(options.expectedUid);
-  let registryFile: string;
-  if (options.registryPath !== undefined) {
-    if (!validAbsPath(options.registryPath)) throw new LaptopProjectIndexError("invalid_input", "registryPath must be an absolute path");
-    registryFile = options.registryPath;
-  } else {
-    checkDir(path.join(realHome, ".config"), 0o022, uid, ".config");
-    checkDir(path.join(realHome, ".config", "agent-manager"), 0o077, uid, "agent-manager");
-    registryFile = path.join(realHome, ".config", "agent-manager", "registry.db");
-  }
-
-  const rows = await captureRegistryRowsIsolated(registryFile, uid);
+  const registryFile = resolveRegistryFilePath(realHome, uid, options.registryPath);
+  const { rows, fileIdentity } = await captureRegistryRowsIsolated(registryFile, uid, options.onAfterGuards);
   const inputs: TrustedProjectBindingInput[] = rows.map((row) => ({
     projectId: String(row.project_id ?? ""),
     name: typeof row.name === "string" ? row.name : undefined,
     root: String(row.root ?? ""),
   }));
-  return resolveTrustedProjectBindings(inputs, realHome);
+  const resolved = await resolveTrustedProjectBindings(inputs, realHome);
+  return { ...resolved, registryFile, fileIdentity };
+}
+
+/** Captures trusted local project bindings read-only in a child process (never opens registry.db here). */
+export async function captureBindingsFromLocalRegistry(
+  options: CaptureFromRegistryOptions,
+): Promise<{ readonly entries: readonly LaptopProjectBinding[]; readonly skipped: readonly SkippedProjectBinding[] }> {
+  const { entries, skipped } = await captureBindingsWithIdentity(options);
+  return { entries, skipped };
 }
 
 async function withIndexLock<T>(lockFile: string, uid: number, waitMs: number, run: () => Promise<T>): Promise<T> {
@@ -700,10 +824,21 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
 
 /** Captures trusted local bindings (from pre-suspension registry.db or explicit local bindings) and persists atomically. */
 export async function captureAndSaveLaptopProjectIndex(options: CaptureAndSaveOptions): Promise<CaptureAndSaveResult> {
-  const captured =
-    options.source.kind === "registry"
-      ? await captureBindingsFromLocalRegistry({ home: options.home, registryPath: options.source.registryPath, expectedUid: options.expectedUid })
-      : await resolveTrustedProjectBindings(options.source.bindings, options.home);
+  const uid = resolveUid(options.expectedUid);
+  let registrySource: { readonly registryFile: string; readonly fileIdentity: DirectoryIdentity } | null = null;
+  let captured: { readonly entries: readonly LaptopProjectBinding[]; readonly skipped: readonly SkippedProjectBinding[] };
+  if (options.source.kind === "registry") {
+    const res = await captureBindingsWithIdentity({
+      home: options.home,
+      registryPath: options.source.registryPath,
+      expectedUid: options.expectedUid,
+      onAfterGuards: options.source.onAfterGuards,
+    });
+    captured = res;
+    registrySource = { registryFile: res.registryFile, fileIdentity: res.fileIdentity };
+  } else {
+    captured = await resolveTrustedProjectBindings(options.source.bindings, options.home);
+  }
 
   const saved = await saveLaptopProjectIndex({
     home: options.home,
@@ -715,7 +850,20 @@ export async function captureAndSaveLaptopProjectIndex(options: CaptureAndSaveOp
     capturedAt: options.capturedAt,
     lockWaitMs: options.lockWaitMs,
     expectedUid: options.expectedUid,
-    beforeRename: options.beforeRename,
+    beforeRename: async (tempFile) => {
+      if (options.beforeRename) await options.beforeRename(tempFile);
+      if (registrySource) {
+        // Recheck registry.db file identity without opening any fd in this process before publishing.
+        let st;
+        try { st = lstatSync(registrySource.registryFile, { bigint: true }); } catch (err) {
+          throw new LaptopProjectIndexError(isMissing(err) ? "not_found" : "unsafe_path", "registry.db disappeared or changed before index publish");
+        }
+        if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1n || Number(st.uid) !== uid || (Number(st.mode) & 0o077) ||
+            st.dev.toString() !== registrySource.fileIdentity.dev || st.ino.toString() !== registrySource.fileIdentity.ino) {
+          throw new LaptopProjectIndexError("unsafe_path", "registry.db was replaced before index publish; keeping previous index");
+        }
+      }
+    },
   });
   return { index: saved.index, skipped: captured.skipped, filePath: saved.filePath };
 }
