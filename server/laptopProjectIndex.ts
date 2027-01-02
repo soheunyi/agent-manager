@@ -133,6 +133,17 @@ const validAbsPath = (v: unknown): v is string => typeof v === "string" && path.
 const validDisplayName = (v: unknown): v is string =>
   typeof v === "string" && v.trim().length > 0 && v.length <= MAX_NAME_LENGTH && !/[\x00-\x1f\x7f]/.test(v);
 
+function sanitizeDisplayName(raw: string | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/[\t\r\n]+/g, " ").replace(/[\x00-\x1f\x7f]+/g, "").trim().slice(0, MAX_NAME_LENGTH).trim();
+  return validDisplayName(cleaned) ? cleaned : null;
+}
+
+/** Separates display-label fallback from folder identity so label edits never drop a valid root binding. */
+function resolveSafeDisplayName(rawName: string | undefined, canonicalRoot: string, projectId: string): string {
+  return sanitizeDisplayName(rawName) ?? sanitizeDisplayName(path.basename(canonicalRoot)) ?? projectId;
+}
+
 function resolveUid(expectedUid?: number): number {
   const uid = expectedUid ?? process.getuid?.();
   if (typeof uid !== "number" || !Number.isInteger(uid) || uid < 0) {
@@ -483,8 +494,7 @@ export async function resolveTrustedProjectBindings(
     }
     const rootIdentity: DirectoryIdentity = Object.freeze({ dev: after.dev.toString(), ino: after.ino.toString() });
 
-    const displayName = (item.name ?? path.basename(canonical)).trim();
-    if (!validDisplayName(displayName)) { skipped.push({ projectId: item.projectId, reason: "invalid-name", root: item.root }); continue; }
+    const displayName = resolveSafeDisplayName(item.name, canonical, item.projectId);
 
     const notePath = mapPath(canonical, realHome);
     if (!(await verifyNoteParentNotRedirected(notePath, canonical, realHome))) {
@@ -801,7 +811,7 @@ async function withIndexLock<T>(lockFile: string, uid: number, waitMs: number, r
 }
 
 const PRESERVABLE_SKIP_REASONS = new Set<SkippedBindingReason>([
-  "missing-root", "replaced-root", "invalid-root", "unsafe-note-location", "replaced-history",
+  "missing-root", "replaced-root", "invalid-root", "unsafe-note-location", "replaced-history", "invalid-name",
 ]);
 
 /**

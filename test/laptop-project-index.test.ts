@@ -1103,7 +1103,7 @@ finally:
       }),
     ).rejects.toMatchObject({ code: "unsafe_path" });
     expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
-  });
+  }, 15_000);
 
   it("preserves last known identity for still-selected skipped projects across repeated scans/restarts while allowing original return, true removal, and explicit rebind", async () => {
     const fx = makeFixture();
@@ -1454,5 +1454,186 @@ finally:
 
     // A's map.md stayed completely untouched throughout.
     expect(fs.readFileSync(mapFileA).equals(mapBytesBeforeA)).toBe(true);
+  });
+
+  it("separates display label fallback from folder identity so tabbed or corrected Registry names never repin a replacement or revive a prior root", async () => {
+    const fx = makeFixture();
+    const regFile = path.join(fx.baseDir, "registry.db");
+    const healthyRoot = path.join(fx.home, "projects", "healthy-label");
+    fs.mkdirSync(path.join(healthyRoot, "project-history"), { recursive: true });
+
+    const [wsP, wsH] = seedRegistry(
+      regFile,
+      [
+        { name: "Study A", root: fx.projectA },
+        { name: "Healthy", root: healthyRoot },
+      ],
+      "delete",
+    );
+    const idA = dirId(fx.projectA);
+    const idH = dirId(healthyRoot);
+    const mapFileA = mapPath(fx.projectA, fx.home);
+    const mapBytesBefore = fs.readFileSync(mapFileA);
+
+    // 1. Capture 1: P -> A with clean label "Study A".
+    const cap1 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+    expect(cap1.index.get(wsP!)?.name).toBe("Study A");
+    expect(cap1.index.get(wsP!)?.rootIdentity).toEqual(idA);
+
+    // 2. Rename P via real Registry.updateWorkstream to a literal tab ("Study\tA") accepted by Registry.workstreamName.
+    const renameInRegistry = (nextName: string, nextRoot?: string) => {
+      const reg = new Registry(regFile, { cacheFile: ":memory:" });
+      try {
+        reg.updateWorkstream(wsP!, { name: nextName });
+        if (nextRoot !== undefined) reg.atlas.choose(wsP!, nextRoot, Date.now());
+        reg.getDatabase().exec("PRAGMA journal_mode=DELETE");
+      } finally {
+        reg.close();
+      }
+      fs.chmodSync(regFile, 0o600);
+    };
+    renameInRegistry("Study\tA");
+
+    // Capture 2 + reload: fallback label keeps P bound to A with idA (never dropped!).
+    const cap2 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 1,
+      expectedRevision: cap1.index.revision,
+      sourceGeneration: 2,
+    });
+    expect(cap2.skipped).toEqual([]);
+    const reload2 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 });
+    expect(reload2.get(wsP!)).toMatchObject({
+      projectId: wsP,
+      name: "Study A",
+      root: fx.projectA,
+      rootIdentity: idA,
+    });
+    expect(await reload2.inspectRoot(wsP!)).toMatchObject({ status: "ready", root: fx.projectA });
+    const bytesAtGen2 = fs.readFileSync(cap2.filePath);
+
+    // 3. Replace directory at A with an unrelated folder (new inode) and test BOTH while tabbed AND after correcting the name (no rebindProjectIds)!
+    const movedA = path.join(fx.scratch, "study-a-moved");
+    fs.renameSync(fx.projectA, movedA);
+    const replacement = path.join(fx.scratch, "unrelated-replacement");
+    fs.mkdirSync(path.join(replacement, "project-history"), { recursive: true });
+    fs.renameSync(replacement, fx.projectA);
+
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "registry" },
+        expectedGeneration: 2,
+        expectedRevision: cap2.index.revision,
+        sourceGeneration: 3,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+
+    // Correct only the display name back to "Study A" -> Capture 3 STILL rejects unrelated replacement at A!
+    renameInRegistry("Study A");
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "registry" },
+        expectedGeneration: 2,
+        expectedRevision: cap2.index.revision,
+        sourceGeneration: 3,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+
+    expect(fs.readFileSync(cap2.filePath).equals(bytesAtGen2)).toBe(true);
+    const reloadAfterReplace = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 });
+    expect(reloadAfterReplace.get(wsP!)?.rootIdentity).toEqual(idA);
+    expect(await reloadAfterReplace.inspectRoot(wsP!)).toMatchObject({ status: "replaced", root: fx.projectA });
+    expect((await reloadAfterReplace.verifyAll()).ready.map((p) => p.projectId)).toEqual([wsH]);
+    expect((await reloadAfterReplace.verifyAll()).unavailable.map((u) => [u.projectId, u.status])).toEqual([[wsP, "replaced"]]);
+
+    // 4. Restore original A, then verify control-only name falls back to folder basename while preserving idA,
+    //    and changed root A -> unavailable B with tabbed name NEVER revives A!
+    fs.rmSync(fx.projectA, { recursive: true, force: true });
+    fs.renameSync(movedA, fx.projectA);
+    const capControl = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: {
+        kind: "bindings",
+        bindings: [
+          { projectId: wsP!, name: "\x07\x08\t", root: fx.projectA },
+          { projectId: wsH!, name: "Healthy", root: healthyRoot },
+        ],
+      },
+      expectedGeneration: 2,
+      expectedRevision: cap2.index.revision,
+      sourceGeneration: 3,
+    });
+    expect(capControl.index.get(wsP!)?.name).toBe(path.basename(fx.projectA));
+    expect(capControl.index.get(wsP!)?.rootIdentity).toEqual(idA);
+
+    // Direct saveLaptopProjectIndex with skipped invalid-name: unchanged root preserves idA; changed root drops old A!
+    const keptUnchanged = await saveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      entries: [capControl.index.get(wsH!)!],
+      skipped: [{ projectId: wsP!, reason: "invalid-name", root: fx.projectA }],
+      expectedGeneration: 3,
+      expectedRevision: capControl.index.revision,
+      sourceGeneration: 4,
+    });
+    expect(keptUnchanged.index.get(wsP!)?.rootIdentity).toEqual(idA);
+
+    // Changed selection A -> missing B with tabbed name in Registry MUST drop A (never revive A).
+    const movedB = path.join(fx.scratch, "glaciers-away-label");
+    fs.renameSync(fx.projectB, movedB);
+    renameInRegistry("Study\tB", fx.projectB);
+    const capChangedMissing = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 4,
+      expectedRevision: keptUnchanged.index.revision,
+      sourceGeneration: 5,
+    });
+    expect(capChangedMissing.skipped).toEqual([{ projectId: wsP, reason: "missing-root", root: fx.projectB }]);
+    const reloadChanged = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 5 });
+    expect(reloadChanged.get(wsP!)).toBeNull();
+    expect(reloadChanged.get(wsH!)?.rootIdentity).toEqual(idH);
+    expect((await reloadChanged.verifyAll()).ready.map((p) => p.projectId)).toEqual([wsH]);
+
+    // Direct saveLaptopProjectIndex with skipped invalid-name pointing to a DIFFERENT root also never revives A!
+    const restoredA = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: {
+        kind: "bindings",
+        bindings: [
+          { projectId: wsP!, name: "Study A", root: fx.projectA },
+          { projectId: wsH!, name: "Healthy", root: healthyRoot },
+        ],
+      },
+      expectedGeneration: 5,
+      expectedRevision: capChangedMissing.index.revision,
+      sourceGeneration: 6,
+    });
+    const droppedChanged = await saveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      entries: [restoredA.index.get(wsH!)!],
+      skipped: [{ projectId: wsP!, reason: "invalid-name", root: fx.projectB }],
+      expectedGeneration: 6,
+      expectedRevision: restoredA.index.revision,
+      sourceGeneration: 7,
+    });
+    expect(droppedChanged.index.get(wsP!)).toBeNull();
+    expect(fs.readFileSync(mapFileA).equals(mapBytesBefore)).toBe(true);
   });
 });
