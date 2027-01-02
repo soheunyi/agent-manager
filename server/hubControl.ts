@@ -5,6 +5,7 @@ import { extractPhoneTokenFromHeaders, formatPhoneAuthCookie, type PhoneProjecti
 import type { PhoneCredentialStore } from "./phoneCredentials.ts";
 import { openHubStore, type HubStore } from "./hubStore.ts";
 import { controlPage } from "./hubControlPage.ts";
+import { RESEARCH_ROOT, type ResearchEntry } from "./researchEntry.ts";
 
 const root = "/phone/control/";
 const loopback = new Set(["127.0.0.1", "::ffff:127.0.0.1", "::1"]);
@@ -23,7 +24,8 @@ async function json(req: http.IncomingMessage) {
 
 // The private listeners on :8443 and :443 share a host-only /phone cookie.
 // Only a credential with a machine grant can sign in directly on :8443.
-export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore) {
+// `research` has its own grants and does not use the store. Without it, its address does not exist.
+export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, store: HubStore, research?: ResearchEntry) {
   if (!config.ready || !config.browserSignIn || !config.requireTailscaleIdentity ||
       !config.trustedTailscaleUsers.length || config.allowedHosts.length !== 1 ||
       !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(config.allowedHosts[0]!)) throw new Error("Expected trusted phone proxy");
@@ -98,6 +100,7 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
         }
         return reply(200, batch);
       }
+      if (research && req.url?.startsWith(RESEARCH_ROOT)) return research(req, res);
       if (!req.url?.startsWith(root)) return reply(404);
       if (req.method === "POST") {
         if ((req.url !== root + "commands" && req.url !== root + "actions" && req.url !== root + "idea-messages") || req.headers.origin !== "https://" + host ||
@@ -159,7 +162,7 @@ export function createHubControl(config: PhoneProjectionConfig, phones: PhoneCre
   });
 }
 
-export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore) {
+export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCredentialStore, research?: ResearchEntry) {
   if (process.env.AM_HUB_MODE !== "1" || process.env.AM_HUB_CONTROL !== "1") return;
   if (!config.ready || !config.browserSignIn) {
     console.error("Hub control requires the trusted phone listener and browser sign-in");
@@ -173,7 +176,7 @@ export function startHubControl(config: PhoneProjectionConfig, phones: PhoneCred
     if ((image !== undefined || sha256 !== undefined) && (!image?.startsWith("/") || !sha256 || !/^[a-f0-9]{64}$/.test(sha256)))
       throw new Error("Expected both machine directory settings");
     instance = openHubStore();
-    server = createHubControl(config, phones, instance);
+    server = createHubControl(config, phones, instance, research);
     instance.configureDirectory(image && sha256 ? { image, sha256 } : undefined);
   } catch {
     instance?.close();

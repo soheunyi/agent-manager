@@ -7,6 +7,7 @@ import { clock } from "../overview/model.ts";
 import { HubText } from "./HubText.tsx";
 import { isQuiet, jobLines, warnings, type Handover, type HubCopy, type HubProject, type Talk } from "./model.ts";
 import type { Outbox } from "./outbox.ts";
+import { PhoneHead } from "./PhoneHead.tsx";
 
 const TABS = ["History", "Notes", "Conversation"] as const;
 export type Tab = (typeof TABS)[number];
@@ -20,37 +21,12 @@ export function HubPhone({ projects, now, outbox, startTab = "History" }: { proj
   if (!project) return <main className="ov hp"><p className="hp-empty">No project is shared with the Hub yet.</p></main>;
   const { copy, talk } = project;
   const warned = warnings(project, now);
-  const move = (by: number) => {
-    const next = TABS[(TABS.indexOf(tab) + by + TABS.length) % TABS.length]!;
-    setTab(next);
-    document.getElementById(`${id}-${next}`)?.focus();
-  };
   return (
     <main className="ov hp">
-      <header className="hp-head">
-        <div className="hp-project">
-          <h1>{project.name}</h1>
-          {projects.length > 1 && <Icon name="swap" />}
-          {projects.length > 1 && (
-            <select aria-label="Project" value={project.id} onChange={(e) => setChosen(e.target.value)}>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          )}
-        </div>
-        <dl className="hp-when">
-          <div><dt>Complete copy from</dt><dd>{copy ? <time>{clock(copy.savedAt, now)}</time> : "None yet"}</dd></div>
-          <div><dt>Laptop last seen</dt><dd>{project.laptopSeenAt === null ? "Not yet" : <time>{clock(project.laptopSeenAt, now)}</time>}</dd></div>
-        </dl>
-        {warned.length > 0 && <ul className="hp-warn" aria-label="About this copy">{warned.map((w) => <li key={w}>{w}</li>)}</ul>}
-        <div className="ov-tabs" role="tablist" aria-label="Project parts" onKeyDown={(e) => {
-          if (e.key === "ArrowRight") move(1);
-          if (e.key === "ArrowLeft") move(-1);
-        }}>
-          {TABS.map((t) => (
-            <button key={t} type="button" role="tab" id={`${id}-${t}`} aria-controls={`${id}-panel`} aria-selected={t === tab} tabIndex={t === tab ? 0 : -1} onClick={() => setTab(t)}>{t}</button>
-          ))}
-        </div>
-      </header>
+      <PhoneHead id={id} projects={projects} chosen={project.id} onChoose={setChosen} warnings={warned} tabs={TABS} tab={tab} onTab={setTab} times={[
+        { name: "Complete copy from", at: copy?.savedAt ?? null, none: "None yet" },
+        { name: "Laptop last seen", at: project.laptopSeenAt, none: "Not yet" },
+      ]} now={now} />
       <div key={`${project.id}-${tab}`} className="hp-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
         {tab === "Conversation" ? <Conversation project={project} now={now} outbox={outbox} />
           : !copy ? <p className="hp-empty">This project shows here once the laptop has saved a complete copy.</p>
@@ -96,6 +72,7 @@ function Notes({ copy }: { copy: HubCopy }) {
 function Conversation({ project, now, outbox }: { project: HubProject; now: number; outbox: Outbox }) {
   const box = useSyncExternalStore(outbox.subscribe, () => outbox.of(project.id), () => outbox.of(project.id));
   const { talk, copy } = project;
+  useEffect(() => void outbox.open(project.id), [outbox, project.id]);
   const messages = talk.state === "none" ? null : talk.messages;
   useEffect(() => {
     if (messages) outbox.arrived(project.id, messages.map((m) => m.id));
@@ -118,10 +95,12 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
   const closed = talk.state === "returning" ? "Sending is paused while Main takes over."
     : talk.state === "returned" ? "Main on the laptop answers from here on."
     : !copy ? "An assistant needs a complete copy of the project first." : null;
+  const held = first && box.earlier !== undefined;
+  const title = box.saved ? "Looking for an earlier message" : box.sending ? "Starting the assistant…" : box.unclear || held ? "The assistant may have started" : "Nothing is running";
   return (
     <>
       <div className="hp-scroll" ref={page}>
-        {first && copy && <Before title={box.sending ? "Starting the assistant…" : box.unclear ? "The assistant may have started" : "Nothing is running"} copy={copy} quiet={isQuiet(project, now)} now={now} />}
+        {first && copy && <Before title={title} copy={copy} quiet={isQuiet(project, now)} now={now} />}
         {talk.state !== "none" && <p className="ov-since">Private to you · from the copy of {clock(talk.savedAt, now)}</p>}
         <ol className="hp-talk" aria-label="Messages">
           {messages?.map((m) => (
@@ -138,13 +117,24 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
         e.preventDefault();
         if (!closed) void outbox.submit(project.id, first);
       }}>
+        {box.saved === "loading" && <p>Loading your draft…</p>}
+        {box.saved === "failed" && <div className="hp-earlier" role="alert"><p>What was saved here could not be loaded. An earlier message may have arrived, so nothing can be sent yet.</p><button type="button" className="ov-btn" onClick={() => void outbox.open(project.id)}>Load again</button></div>}
+        {box.earlier !== undefined && (
+          <div className="hp-earlier">
+            <p>It is not known whether this earlier message arrived:</p>
+            <blockquote>{box.earlier}</blockquote>
+            {!closed && <button type="button" className="ov-btn" disabled={box.sending} onClick={() => void outbox.retry(project.id)}>Try the earlier message again</button>}
+            {!closed && held && <p>It cannot be delivered twice. Your new words wait until this is settled.</p>}
+          </div>
+        )}
         {box.note && <p className="hp-bad" role="alert">{box.note}</p>}
         {closed && <p>{closed}{box.draft && " Your unsent words are kept here to copy."}</p>}
         {(!closed || box.draft) && (
-          <textarea rows={first ? 3 : 2} value={box.draft} readOnly={closed !== null || box.sending} onChange={(e) => outbox.write(project.id, e.target.value)}
+          <textarea rows={first ? 3 : 2} value={box.draft} readOnly={closed !== null || box.sending || box.saved !== undefined} onChange={(e) => outbox.write(project.id, e.target.value)}
             aria-label={first ? "First message" : "Message"} placeholder={first ? "What should the assistant do?" : "Write to the Hub assistant"} />
         )}
-        {!closed && <button type="submit" className="ov-btn is-primary" disabled={box.sending || !box.draft.trim()}>{box.sending ? "Sending…" : first ? "Send and start assistant" : "Send"}</button>}
+        {box.unsaved && box.draft && <p>This draft is not saved. A reload would lose it.</p>}
+        {!closed && <button type="submit" className="ov-btn is-primary" disabled={box.sending || box.saved !== undefined || held || !box.draft.trim()}>{box.sending ? "Sending…" : first ? "Send and start assistant" : "Send"}</button>}
       </form>
     </>
   );
