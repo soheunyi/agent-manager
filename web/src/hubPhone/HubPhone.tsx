@@ -96,6 +96,7 @@ function Notes({ copy }: { copy: HubCopy }) {
 function Conversation({ project, now, outbox }: { project: HubProject; now: number; outbox: Outbox }) {
   const box = useSyncExternalStore(outbox.subscribe, () => outbox.of(project.id), () => outbox.of(project.id));
   const { talk, copy } = project;
+  useEffect(() => void outbox.open(project.id), [outbox, project.id]);
   const messages = talk.state === "none" ? null : talk.messages;
   useEffect(() => {
     if (messages) outbox.arrived(project.id, messages.map((m) => m.id));
@@ -118,10 +119,12 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
   const closed = talk.state === "returning" ? "Sending is paused while Main takes over."
     : talk.state === "returned" ? "Main on the laptop answers from here on."
     : !copy ? "An assistant needs a complete copy of the project first." : null;
+  const held = first && box.earlier !== undefined;
+  const title = box.saved ? "Looking for an earlier message" : box.sending ? "Starting the assistant…" : box.unclear || held ? "The assistant may have started" : "Nothing is running";
   return (
     <>
       <div className="hp-scroll" ref={page}>
-        {first && copy && <Before title={box.sending ? "Starting the assistant…" : box.unclear ? "The assistant may have started" : "Nothing is running"} copy={copy} quiet={isQuiet(project, now)} now={now} />}
+        {first && copy && <Before title={title} copy={copy} quiet={isQuiet(project, now)} now={now} />}
         {talk.state !== "none" && <p className="ov-since">Private to you · from the copy of {clock(talk.savedAt, now)}</p>}
         <ol className="hp-talk" aria-label="Messages">
           {messages?.map((m) => (
@@ -138,13 +141,24 @@ function Conversation({ project, now, outbox }: { project: HubProject; now: numb
         e.preventDefault();
         if (!closed) void outbox.submit(project.id, first);
       }}>
+        {box.saved === "loading" && <p>Loading your draft…</p>}
+        {box.saved === "failed" && <div className="hp-earlier" role="alert"><p>What was saved here could not be loaded. An earlier message may have arrived, so nothing can be sent yet.</p><button type="button" className="ov-btn" onClick={() => void outbox.open(project.id)}>Load again</button></div>}
+        {box.earlier !== undefined && (
+          <div className="hp-earlier">
+            <p>It is not known whether this earlier message arrived:</p>
+            <blockquote>{box.earlier}</blockquote>
+            {!closed && <button type="button" className="ov-btn" disabled={box.sending} onClick={() => void outbox.retry(project.id)}>Try the earlier message again</button>}
+            {!closed && held && <p>It cannot be delivered twice. Your new words wait until this is settled.</p>}
+          </div>
+        )}
         {box.note && <p className="hp-bad" role="alert">{box.note}</p>}
         {closed && <p>{closed}{box.draft && " Your unsent words are kept here to copy."}</p>}
         {(!closed || box.draft) && (
-          <textarea rows={first ? 3 : 2} value={box.draft} readOnly={closed !== null || box.sending} onChange={(e) => outbox.write(project.id, e.target.value)}
+          <textarea rows={first ? 3 : 2} value={box.draft} readOnly={closed !== null || box.sending || box.saved !== undefined} onChange={(e) => outbox.write(project.id, e.target.value)}
             aria-label={first ? "First message" : "Message"} placeholder={first ? "What should the assistant do?" : "Write to the Hub assistant"} />
         )}
-        {!closed && <button type="submit" className="ov-btn is-primary" disabled={box.sending || !box.draft.trim()}>{box.sending ? "Sending…" : first ? "Send and start assistant" : "Send"}</button>}
+        {box.unsaved && box.draft && <p>This draft is not saved. A reload would lose it.</p>}
+        {!closed && <button type="submit" className="ov-btn is-primary" disabled={box.sending || box.saved !== undefined || held || !box.draft.trim()}>{box.sending ? "Sending…" : first ? "Send and start assistant" : "Send"}</button>}
       </form>
     </>
   );

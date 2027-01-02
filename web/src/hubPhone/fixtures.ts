@@ -48,10 +48,14 @@ export const SCENES = {
   empty: { label: "No complete copy", tab: "History", project: { ...gauges, copy: null, missing: ["Notes"], laptopSeenAt: away } },
   first: { label: "Before the first message", tab: "Conversation", project: { ...gauges, laptopSeenAt: away } },
   unclear: { label: "First message, answer lost", tab: "Conversation", project: { ...gauges, laptopSeenAt: away } },
+  lost: { label: "No answer, then a reload", tab: "Conversation", project: { ...gauges, laptopSeenAt: away } },
+  found: { label: "No answer, and the reload shows it", tab: "Conversation", project: { ...gauges, laptopSeenAt: away } },
   talking: { label: "Conversation", tab: "Conversation", project: { ...gauges, laptopSeenAt: away, talk: { state: "open", savedAt, messages, working: false } } },
   returning: { label: "Main is taking over", tab: "Conversation", project: { ...gauges, talk: { state: "returning", savedAt, messages, step: "checking job 4101.", handover } } },
   returned: { label: "Main took over", tab: "Conversation", project: { ...gauges, talk: { state: "returned", savedAt, messages, at: at(21, 24), handover } } },
 } satisfies Record<string, { label: string; tab: "History" | "Notes" | "Conversation"; project: HubProject }>;
 export type Scene = keyof typeof SCENES;
 export const isScene = (name: string | null): name is Scene => name !== null && Object.hasOwn(SCENES, name);
+/** Invented people, to see that one never gets the words of the other. */
+export const OWNERS = ["owner-a", "owner-b"] as const;
 export const projectsOf = (scene: Scene): HubProject[] => [SCENES[scene].project, other];
