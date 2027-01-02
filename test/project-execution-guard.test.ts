@@ -3,7 +3,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -330,6 +330,59 @@ describe("the file", () => {
     db.exec("PRAGMA user_version=2");
     db.close();
     expect(() => handle()).toThrow("Unsupported");
+  });
+});
+
+describe("a copy of the closed file in a new private folder", () => {
+  /** As a recovery does it: only the image, without any other file of the old folder. */
+  function recovered(name: string, image: string | null) {
+    const to = join(dir, name);
+    mkdirSync(to, { mode: 0o700 });
+    if (image) copyFileSync(image, join(to, "execution.db"));
+    const guard = new ProjectExecutionGuard(join(to, "execution.db"), answers);
+    opened.push(guard);
+    return guard;
+  }
+
+  it.each([["was lost", true], ["had not arrived when the store closed", false]])("keeps the work held if the reply %s", (_name, told) => {
+    const first = handle();
+    working(first, "task-1");
+    expect(sent(submit(first, "task-1", "j1"))).toEqual(["j1"]);
+    if (told) first.tell({ type: "job.receiptLost", task: "task-1", submission: "j1" });
+    first.close();
+    expect(existsSync(file + "-journal")).toBe(false);
+
+    const guard = recovered("recovered", file);
+    expect(guard.restarted()).toEqual([{ task: "task-1", effects: [] }]);
+    expect(guard.read("task-1")!.jobs).toMatchObject([{ submission: "j1", state: "unknown", jobId: null }]);
+    expect(submit(guard, "task-1", "j1")).toEqual({ result: "repeated", effects: [] });
+    const held = { result: "refused", reason: "work-held", effects: [], holder: { task: "task-1", submission: "j1" } };
+    for (const [task, resource] of [["task-2", "cluster-a"], ["task-3", "cluster-a-login2"], ["task-4", "cluster-b"]] as const) {
+      working(guard, task, { resource });
+      expect(submit(guard, task, `${task}-job`, { resource })).toEqual(held);
+      expect(submit(guard, task, `${task}-job`, { resource, rerunOf: "j1" })).toEqual(held);
+    }
+    // The reply turns up after the recovery. The job still holds the work.
+    expect(why(guard.tell({ type: "job.submitted", task: "task-1", submission: "j1", jobId: "77" }))).toBe("applied");
+    expect(submit(guard, "task-2", "task-2-job")).toEqual(held);
+  });
+
+  // Not a wish: this is why the caller of a recovery must refuse a missing or old image before it opens the store.
+  it("cannot know a job that the image does not have", () => {
+    const first = handle();
+    working(first, "task-1");
+    first.close();
+    const old = join(dir, "old.db");
+    copyFileSync(file, old);
+    const later = handle();
+    submit(later, "task-1", "j1");
+    later.close();
+    for (const [name, image] of [["from-old", old], ["from-nothing", null]] as const) {
+      const guard = recovered(name, image);
+      guard.restarted();
+      working(guard, "task-2");
+      expect(sent(submit(guard, "task-2", `${name}-job`)), name).toEqual([`${name}-job`]);
+    }
   });
 });
 

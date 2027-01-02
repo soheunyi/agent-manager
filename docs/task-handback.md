@@ -63,6 +63,7 @@ Status: a rehearsal. `server/taskHandback.ts` holds the rules for one task, and 
 - **Running the same work again.** A deliberate rerun needs a new task, because one task still refuses to repeat its own work.
 - **Work outside the guard.** It does not know jobs that Main, the user or another tool submitted directly. After a handback, Main must check the jobs that it received before it submits the same work.
 - **A sender that hangs.** A proof that no job exists counts only if the process that sent it has certainly ended. Otherwise it could still submit after the proof. The guard cannot check this.
+- **Recovery from a copy.** A copy of the closed file keeps every hold that it contains. An empty or older file cannot show that no job exists: the guard would allow work that already runs. So the caller of a recovery must refuse a missing or old image before it opens the store. The guard itself makes a new file if there is none.
 - **Budgets.** A limit covers one task. There is no limit for the whole project.
 - **Old records.** Nothing is deleted yet, and each new job ID is compared with every stored task. That is enough for a pilot.
 - **Approvals.** They have no end date, and an earlier decision of the user needs a trusted source that the adapter can check.
