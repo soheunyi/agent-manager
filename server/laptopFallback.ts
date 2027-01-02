@@ -388,18 +388,23 @@ async function verifyNoteLocation(notePath: string, canonicalRoot: string, realH
   return expected;
 }
 
-async function verifyHistoryLocation(historyPath: string | null, canonicalRoot: string): Promise<string | null> {
-  if (historyPath === null) return null;
+export type LaptopFallbackAtlasView =
+  | Exclude<AtlasView, { state: "ready" }>
+  | (Extract<AtlasView, { state: "ready" }> & { readonly historyUnavailableReason?: string });
+
+type HistoryStatus = { readonly kind: "bound"; readonly dir: string } | { readonly kind: "absent" | "unbound" } | { readonly kind: "linked" | "reserved"; readonly reason: string };
+
+async function inspectHistoryStatus(historyPath: string | null, canonicalRoot: string): Promise<HistoryStatus> {
   const expected = path.join(canonicalRoot, "project-history");
-  if (historyPath !== expected) throw new RegistryError(409, "project history location does not match the project root");
+  if (historyPath !== null && historyPath !== expected) throw new RegistryError(409, "project history location does not match the project root");
   try {
-    if (!(await fs.lstat(expected)).isDirectory()) throw new RegistryError(409, "project history folder is a symbolic link or not a directory");
+    if (!(await fs.lstat(expected)).isDirectory()) return { kind: "linked", reason: "project-history (symbolic link or not a directory; unavailable in fallback mode)" };
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
     throw err;
   }
-  if (historyFolder(canonicalRoot) !== expected) throw new RegistryError(409, "project history folder is unavailable or reserved");
-  return expected;
+  if (historyFolder(canonicalRoot) !== expected) return { kind: "reserved", reason: "project-history (reserved skill folder; unavailable in fallback mode)" };
+  return historyPath === null ? { kind: "unbound" } : { kind: "bound", dir: expected };
 }
 
 function validateWrittenSourcePath(written: unknown): string {
@@ -510,28 +515,34 @@ export function createLaptopFallbackHandler(
 
   const resolveSourceRealPath = async (entry: LaptopFallbackProjectEntry, written: unknown, from: unknown): Promise<string> => {
     if (from !== undefined && from !== null && from !== "record") throw new RegistryError(400, 'from must be "record" or absent');
-    if (from === "record" && (await verifyHistoryLocation(entry.historyPath, entry.root)) === null) {
-      throw new RegistryError(404, "project history is not available for this project");
+    const hist = await inspectHistoryStatus(entry.historyPath, entry.root);
+    if (from === "record") {
+      if (hist.kind === "linked" || hist.kind === "reserved") throw new RegistryError(409, hist.reason);
+      if (hist.kind !== "bound") throw new RegistryError(404, "project history is not available for this project");
     }
     const real = await sourcePath(entry.root, validateWrittenSourcePath(written), from);
-    if (entry.historyPath === null) {
-      await assertNotUnboundHistoryTarget(real, entry.root, platform);
-    }
+    if (hist.kind !== "bound") await assertNotUnboundHistoryTarget(real, entry.root, platform);
     return real;
   };
 
-  const viewProject = async (projectId: string): Promise<AtlasView> => {
+  const viewProject = async (projectId: string): Promise<LaptopFallbackAtlasView> => {
     const entry = lookupEntry(projectId);
     try {
       const canonical = await projectRoot(entry.root, realHome);
       if (canonical !== entry.root) throw new RegistryError(409, "the folder is now a link to another place");
       const noteFile = await verifyNoteLocation(entry.notePath, canonical, realHome);
-      const historyDir = await verifyHistoryLocation(entry.historyPath, canonical);
-      const [{ revision, map }, { records, skipped }] = await Promise.all([
+      const hist = await inspectHistoryStatus(entry.historyPath, canonical);
+      const [{ revision, map }, historyData] = await Promise.all([
         loadMap(noteFile),
-        historyDir !== null ? loadRecords(canonical) : Promise.resolve({ records: [], skipped: [] }),
+        hist.kind === "bound" ? loadRecords(canonical) : Promise.resolve({ records: [], skipped: [] }),
       ]);
-      return { state: "ready", root: canonical, project: entry.name?.trim() || path.basename(canonical), revision, map, records, skipped, links: [] };
+      const degraded = hist.kind === "linked" || hist.kind === "reserved" ? hist.reason : undefined;
+      const skipped = degraded ? [degraded] : historyData.skipped;
+      return {
+        state: "ready", root: canonical, project: entry.name?.trim() || path.basename(canonical),
+        revision, map, records: historyData.records, skipped, links: [],
+        ...(degraded ? { historyUnavailableReason: degraded } : {}),
+      };
     } catch (err) {
       return { state: "unavailable", root: entry.root, reason: safeViewReason(err) };
     }
@@ -650,16 +661,17 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, body.root);
           const real = await resolveSourceRealPath(entry, body.path, body.from);
           assertIdenticalSeal(sealed);
-          // Re-verify the identical seal and real destination right before invoking open.
+          // Re-verify the identical seal and unchanged real destination right before invoking open.
           const scopedOpen: OpenFileDeps["open"] = async (args) => {
             assertIdenticalSeal(sealed);
             const target = args.at(-1);
             if (!target) throw new RegistryError(400, "missing target path");
+            const lst = await fs.lstat(target);
+            if (lst.isSymbolicLink() || !lst.isFile()) throw new RegistryError(409, "file path changed before opening");
             const resolved = await fs.realpath(target);
-            if (!resolved.startsWith(entry.root + path.sep)) {
-              throw new RegistryError(403, "only files inside the project can be opened here");
-            }
-            if (entry.historyPath === null) {
+            if (resolved !== target || resolved !== real) throw new RegistryError(409, "file path changed before opening");
+            if (!resolved.startsWith(entry.root + path.sep)) throw new RegistryError(403, "only files inside the project can be opened here");
+            if ((await inspectHistoryStatus(entry.historyPath, entry.root)).kind !== "bound") {
               await assertNotUnboundHistoryTarget(resolved, entry.root, platform);
             }
             assertIdenticalSeal(sealed);

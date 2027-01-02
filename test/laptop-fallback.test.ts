@@ -743,16 +743,30 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
     expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
 
-    // Restore real folder, replace project-history with symlink -> unavailable on GET, 409 on from=record.
+    // Restore real folder, replace project-history with symlink AFTER binding ->
+    // Notes stay ready and editable with empty records + visible reason, while direct/source/alias history routes stay denied.
     fs.unlinkSync(env.projectRootA);
     fs.renameSync(moved, env.projectRootA);
     const histMoved = path.join(env.home, "hist-moved");
     fs.renameSync(path.join(env.projectRootA, "project-history"), histMoved);
     fs.symlinkSync(histMoved, path.join(env.projectRootA, "project-history"));
-    expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    const linkedView = await get("/api/fallback/atlas/proj-drains-01");
+    expect(linkedView.status).toBe(200);
+    expect(linkedView.json).toMatchObject({
+      state: "ready",
+      root: env.projectRootA,
+      revision: rev2,
+      records: [],
+    });
+    expect(linkedView.json.map.notes[0].text).toBe("version-2");
+    expect(linkedView.json.skipped).toHaveLength(1);
+    expect(linkedView.json.skipped[0]).toMatch(/symbolic link/i);
+    expect(linkedView.json.historyUnavailableReason).toBe(linkedView.json.skipped[0]);
     expect((await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`)).status).toBe(409);
+    expect((await get(`/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=project-history/CURRENT.md`)).status).toBe(403);
+    expect((await send("POST", "/api/fallback/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "project-history/CURRENT.md" })).status).toBe(403);
 
-    // Restore project-history, verify symlinked map.md and home-root index bindings fail closed.
+    // Restore project-history, verify symlinked map.md and home-root index bindings still hard-fail closed.
     fs.unlinkSync(path.join(env.projectRootA, "project-history"));
     fs.renameSync(histMoved, path.join(env.projectRootA, "project-history"));
     const mapFile = mapPath(env.projectRootA, env.home);
@@ -1123,6 +1137,158 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       ).toBe(403);
     }
     expect(opened).toEqual([[path.join(env.noHistoryRoot, "notes.md")]]);
+  });
+
+  it("keeps Notes ready and editable when project-history is linked, reserved, or swapped after binding, while blocking history aliases and final-open swaps", async () => {
+    const env = createSyntheticProfile("sealed");
+
+    // 1. Linked history project (symlink to internal folder + normal-file alias into that target).
+    const linkedRoot = path.join(env.home, "linked-hist-proj");
+    fs.mkdirSync(path.join(linkedRoot, "real-hist"), { recursive: true });
+    fs.writeFileSync(path.join(linkedRoot, "real-hist", "2026-04-01_secret.md"), "# Linked secret\n");
+    fs.writeFileSync(path.join(linkedRoot, "notes.md"), "# Safe note\n");
+    fs.symlinkSync(path.join(linkedRoot, "real-hist"), path.join(linkedRoot, "project-history"));
+    fs.symlinkSync(path.join(linkedRoot, "real-hist", "2026-04-01_secret.md"), path.join(linkedRoot, "alias-linked.md"));
+
+    // 2. Reserved history project (project-history contains SKILL.md + normal-file alias into it).
+    const reservedRoot = path.join(env.home, "reserved-hist-proj");
+    fs.mkdirSync(path.join(reservedRoot, "project-history"), { recursive: true });
+    fs.writeFileSync(path.join(reservedRoot, "project-history", "SKILL.md"), "# Skill\n");
+    fs.writeFileSync(path.join(reservedRoot, "project-history", "2026-04-02_skill.md"), "# Reserved record\n");
+    fs.writeFileSync(path.join(reservedRoot, "notes.md"), "# Safe reserved note\n");
+    fs.symlinkSync(path.join(reservedRoot, "project-history", "2026-04-02_skill.md"), path.join(reservedRoot, "alias-reserved.md"));
+
+    // 3. Project whose valid real project-history is swapped to an internal symlink AFTER binding.
+    const swappedRoot = path.join(env.home, "swapped-hist-proj");
+    fs.mkdirSync(path.join(swappedRoot, "project-history"), { recursive: true });
+    fs.writeFileSync(path.join(swappedRoot, "project-history", "2026-04-03_real.md"), "# Original\n");
+    fs.writeFileSync(path.join(swappedRoot, "notes.md"), "# Safe swapped note\n");
+
+    const entries: LaptopFallbackProjectEntry[] = [
+      { projectId: "proj-linked-bound", name: "LinkedBound", root: linkedRoot, notePath: mapPath(linkedRoot, env.home), historyPath: path.join(linkedRoot, "project-history") },
+      { projectId: "proj-linked-null", name: "LinkedNull", root: linkedRoot, notePath: mapPath(linkedRoot, env.home), historyPath: null },
+      { projectId: "proj-reserved-bound", name: "ReservedBound", root: reservedRoot, notePath: mapPath(reservedRoot, env.home), historyPath: path.join(reservedRoot, "project-history") },
+      { projectId: "proj-reserved-null", name: "ReservedNull", root: reservedRoot, notePath: mapPath(reservedRoot, env.home), historyPath: null },
+      { projectId: "proj-swapped", name: "Swapped", root: swappedRoot, notePath: mapPath(swappedRoot, env.home), historyPath: path.join(swappedRoot, "project-history") },
+    ];
+    const opened: string[][] = [];
+    const srv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: entries,
+      token: env.fallbackToken,
+      open: async (args) => { opened.push(args); },
+    });
+    activeServers.push(srv);
+    const auth = { authorization: `Bearer ${env.fallbackToken}` };
+    const get = (p: string) => rawRequest(srv.port, { method: "GET", path: p, headers: auth });
+    const send = (method: "PUT" | "POST", p: string, body: unknown) =>
+      rawRequest(srv.port, { method, path: p, headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    // Both linked and reserved layouts (whether bound or historyPath: null) return ready + editable Notes + visible explanation.
+    for (const [id, root, reasonRe, blockedPaths] of [
+      ["proj-linked-bound", linkedRoot, /symbolic link/i, ["project-history/2026-04-01_secret.md", "real-hist/2026-04-01_secret.md", "alias-linked.md"]],
+      ["proj-linked-null", linkedRoot, /symbolic link/i, ["project-history/2026-04-01_secret.md", "real-hist/2026-04-01_secret.md", "alias-linked.md"]],
+      ["proj-reserved-bound", reservedRoot, /reserved skill folder/i, ["project-history/2026-04-02_skill.md", "project-history/SKILL.md", "alias-reserved.md"]],
+      ["proj-reserved-null", reservedRoot, /reserved skill folder/i, ["project-history/2026-04-02_skill.md", "project-history/SKILL.md", "alias-reserved.md"]],
+    ] as const) {
+      const view = await get(`/api/fallback/atlas/${id}`);
+      expect(view.status, id).toBe(200);
+      expect(view.json, id).toMatchObject({ state: "ready", root, records: [], links: [] });
+      expect(view.json.skipped, id).toHaveLength(1);
+      expect(view.json.skipped[0], id).toMatch(reasonRe);
+      expect(view.json.historyUnavailableReason, id).toBe(view.json.skipped[0]);
+
+      // Safe Notes save works (and stale revision still fails 409).
+      const save = await send("PUT", `/api/fallback/atlas/${id}/map`, {
+        root,
+        revision: view.json.revision,
+        map: { notes: [note("n1", `note-${id}`)], edges: [] },
+      });
+      expect(save.status, `save ${id}`).toBe(200);
+      const stale = await send("PUT", `/api/fallback/atlas/${id}/map`, {
+        root,
+        revision: view.json.revision === "new" ? "0".repeat(64) : view.json.revision,
+        map: { notes: [note("n1", "stale")], edges: [] },
+      });
+      expect(stale.status, `stale ${id}`).toBe(409);
+
+      // Direct record route and ordinary/alias source & open routes stay denied.
+      expect((await get(`/api/fallback/atlas/${id}/source?root=${encodeURIComponent(root)}&path=2026-04-01_secret.md&from=record`)).status, `record read ${id}`).toBe(409);
+      expect((await send("POST", `/api/fallback/atlas/${id}/source/open`, { root, path: "2026-04-01_secret.md", from: "record" })).status, `record open ${id}`).toBe(409);
+      for (const rel of blockedPaths) {
+        expect((await get(`/api/fallback/atlas/${id}/source?root=${encodeURIComponent(root)}&path=${encodeURIComponent(rel)}`)).status, `read ${id} ${rel}`).toBe(403);
+        expect((await send("POST", `/api/fallback/atlas/${id}/source/open`, { root, path: rel })).status, `open ${id} ${rel}`).toBe(403);
+      }
+
+      // Ordinary non-history source file in the same project still reads cleanly.
+      expect((await get(`/api/fallback/atlas/${id}/source?root=${encodeURIComponent(root)}&path=notes.md`)).status, `safe note ${id}`).toBe(200);
+    }
+
+    // 3. History folder swapped AFTER binding: initially serves record, then after swap keeps Notes ready & editable while blocking history + aliases.
+    expect((await get("/api/fallback/atlas/proj-swapped")).json.records).toHaveLength(1);
+    const movedSwapped = path.join(swappedRoot, "internal-relocated");
+    fs.renameSync(path.join(swappedRoot, "project-history"), movedSwapped);
+    fs.symlinkSync(movedSwapped, path.join(swappedRoot, "project-history"));
+    fs.symlinkSync(path.join(movedSwapped, "2026-04-03_real.md"), path.join(swappedRoot, "alias-swapped.md"));
+
+    const afterSwap = await get("/api/fallback/atlas/proj-swapped");
+    expect(afterSwap.status).toBe(200);
+    expect(afterSwap.json).toMatchObject({ state: "ready", root: swappedRoot, records: [] });
+    expect(afterSwap.json.skipped[0]).toMatch(/symbolic link/i);
+    expect((await send("PUT", "/api/fallback/atlas/proj-swapped/map", {
+      root: swappedRoot, revision: afterSwap.json.revision, map: { notes: [note("n1", "post-swap-note")], edges: [] },
+    })).status).toBe(200);
+    for (const rel of ["project-history/2026-04-03_real.md", "internal-relocated/2026-04-03_real.md", "alias-swapped.md"]) {
+      expect((await get(`/api/fallback/atlas/proj-swapped/source?root=${encodeURIComponent(swappedRoot)}&path=${encodeURIComponent(rel)}`)).status, `swapped read ${rel}`).toBe(403);
+      expect((await send("POST", "/api/fallback/atlas/proj-swapped/source/open", { root: swappedRoot, path: rel })).status, `swapped open ${rel}`).toBe(403);
+    }
+    expect(opened).toEqual([]);
+
+    // 4. Final-open path recheck: swapping paper.pdf to a symlink to run.command right before scopedOpen fails 409 and never invokes open.
+    const swapEnv = createSyntheticProfile("sealed");
+    const seal = inspectSealedLegacyProfile(swapEnv.home);
+    const swapOpened: string[][] = [];
+    let inspectCalls = 0;
+    const swapToken = generateFallbackToken();
+    const pdfPath = path.join(swapEnv.projectRootA, "paper.pdf");
+    const cmdPath = path.join(swapEnv.projectRootA, "run.command");
+    const handler = createLaptopFallbackHandler({
+      home: swapEnv.home,
+      token: swapToken,
+      projectIndex: createLaptopFallbackProjectIndex(swapEnv.entries),
+      allowedHosts: new Set(["127.0.0.1:7777"]),
+      pinnedSeal: seal,
+      inspectSeal: () => {
+        inspectCalls++;
+        // Call 1: request start; Call 2: post-body; Call 3: post-resolve; Call 4: top of scopedOpen right before lstat/realpath check.
+        if (inspectCalls === 4) {
+          fs.unlinkSync(pdfPath);
+          fs.symlinkSync(cmdPath, pdfPath);
+        }
+        return seal;
+      },
+      open: async (args) => { swapOpened.push(args); },
+    });
+    const swapSrv = http.createServer((req, res) => { void handler(req, res); });
+    await new Promise<void>((resolve) => swapSrv.listen(0, "127.0.0.1", () => resolve()));
+    const swapPort = (swapSrv.address() as { port: number }).port;
+    // Allow this ephemeral host header via Host override matching allowedHosts.
+    try {
+      const swapRes = await rawRequest(swapPort, {
+        method: "POST",
+        path: "/api/fallback/atlas/proj-drains-01/source/open",
+        hostHeader: "127.0.0.1:7777",
+        headers: { authorization: `Bearer ${swapToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ root: swapEnv.projectRootA, path: "paper.pdf" }),
+      });
+      expect(swapRes.status).toBe(409);
+      expect(swapRes.json.error).toMatch(/changed before opening/i);
+      expect(swapOpened).toEqual([]);
+    } finally {
+      swapSrv.closeIdleConnections?.();
+      await new Promise<void>((resolve) => swapSrv.close(() => resolve()));
+    }
   });
 
   it("revalidates the identical seal after body waits, inside map lock, and before opening on release or replacement", async () => {
