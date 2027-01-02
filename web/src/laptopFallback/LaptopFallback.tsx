@@ -2,14 +2,14 @@
 // page. What needs agents or the Hub is left out.
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { PickMenu, PushButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
+import { MenuButton, PickMenu, PushButton, ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { OpensFiles } from "../overview/Prose.tsx";
 import { Reader } from "../research/Reader.tsx";
 import { historyAwayText } from "../research/notes.ts";
 import { ResearchMap } from "../research/ResearchMap.tsx";
 import { useResearch, useUnsaved } from "../research/store.ts";
 import { Toast, useToast, type Flash } from "../Toast.tsx";
-import type { FallbackClient, FallbackProject, Stop } from "./client.ts";
+import { APPS, type AppId, type FallbackClient, type FallbackProject, type Stop } from "./client.ts";
 
 const STOPPED: Record<Stop, string> = {
   key: "Saving has stopped, because the access key is not accepted any more. The server of this laptop may have started again with a new key.",
@@ -41,6 +41,42 @@ function KeyForm({ client, label }: { client: FallbackClient; label: string }) {
   );
 }
 
+/** Apps are often opened with a double click. The menu closes with the first, so the second would reach what is behind it. */
+function dropSecondClick() {
+  const kinds = ["mousedown", "click", "dblclick"] as const;
+  const end = () => {
+    clearTimeout(timer);
+    for (const kind of kinds) window.removeEventListener(kind, drop, true);
+  };
+  const drop = (e: MouseEvent) => {
+    // The first press of another click.
+    if (e.type === "mousedown") return void (e.detail < 2 && end());
+    if (e.detail < 2) return;
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  const timer = setTimeout(end, 600);
+  for (const kind of kinds) window.addEventListener(kind, drop, true);
+}
+
+/** Opens an app of this laptop, and nothing in it. One choice is one request. */
+function OpenApp({ client, flash }: { client: FallbackClient; flash: Flash }) {
+  const [opening, setOpening] = useState<string | null>(null);
+  const open = (app: AppId, name: string) => {
+    dropSecondClick();
+    setOpening(name);
+    void client.openApp(app).then((answer) => {
+      if (answer.result === "opened") flash(`${name} is open.`);
+      else if (answer.result === "unsure") flash(`No clear answer. See if ${name} opened before you try again.`, true);
+      else flash(`${name} was not opened: ${answer.why}.`, true);
+    }).finally(() => setOpening(null));
+  };
+  return (
+    <MenuButton icon="swap" label="Apps on this laptop" text={opening ? `Opening ${opening}…` : "Open app"}
+      groups={[APPS.map(({ id, name }) => ({ label: name, disabled: opening !== null, onSelect: () => open(id, name) }))]} />
+  );
+}
+
 export function LaptopFallback({ client }: { client: FallbackClient }) {
   const status = useSyncExternalStore(client.subscribe, client.get, client.get);
   const [chosen, setChosen] = useState<string | null>(null);
@@ -65,7 +101,10 @@ export function LaptopFallback({ client }: { client: FallbackClient }) {
   const label = (p: FallbackProject) => `${twice(p) ? `${p.name} (${p.root})` : p.name}${p !== project && unsaved.includes(p.projectId) ? ", not saved" : ""}`;
   return (
     <main className="ov lf">
-      <p className="lf-line"><strong>You are working without the Hub.</strong> Chats, agents and shared work are off.</p>
+      <div className="lf-line lf-top">
+        <p><strong>You are working without the Hub.</strong> Chats, agents and shared work are off.</p>
+        {status.state === "open" && <OpenApp client={client} flash={flash} />}
+      </div>
       {status.state === "stopped" && (
         <div className="rs-save lf-stop" role="alert">
           <span>{STOPPED[why!]} Your words stay here until you close or reload this page.</span>

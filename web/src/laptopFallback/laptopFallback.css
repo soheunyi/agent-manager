@@ -2,6 +2,9 @@
 .lf { flex-direction: column; height: 100dvh; background: var(--ov-ground); }
 .lf-line { flex: none; padding: 10px 24px; border-bottom: 1px solid var(--ov-line); color: var(--ov-ink-2); font-size: 13px; line-height: 18px; }
 .lf-line strong { color: var(--ov-ink); font-weight: 600; }
+.lf-top { display: flex; align-items: center; gap: 16px; padding-block: 6px; }
+.lf-top p { flex: 1; min-width: 0; }
+.lf-top .ov-menu { z-index: 30; }
 .lf-stop { margin: 10px 16px 3px 24px; }
 .lf .ov-map-pane { flex: 1; border: 0; }
 .lf .ov-map-title { flex: 1; min-width: 0; }
