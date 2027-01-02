@@ -105,9 +105,10 @@ export function dayOf(date: string, now: number): string {
 
 export const LEVELS = ["major", "standard", "minor"] as const;
 export type Level = (typeof LEVELS)[number];
+type Leveled = { significance: AtlasRecord["significance"] | null };
 /** Where a record is found. One from before there were labels counts as standard, and still shows that it has none. */
-export const atLevel = (r: Pick<AtlasRecord, "significance">): Level => r.significance || "standard";
-export function countLevels(records: readonly Pick<AtlasRecord, "significance">[]): Record<Level, number> {
+export const atLevel = (r: Leveled): Level => r.significance || "standard";
+export function countLevels(records: readonly Leveled[]): Record<Level, number> {
   const counts = { major: 0, standard: 0, minor: 0 };
   for (const r of records) counts[atLevel(r)]++;
   return counts;

@@ -7,6 +7,7 @@ import { clock } from "../overview/model.ts";
 import { HubText } from "./HubText.tsx";
 import { isQuiet, jobLines, warnings, type Handover, type HubCopy, type HubProject, type Talk } from "./model.ts";
 import type { Outbox } from "./outbox.ts";
+import { PhoneHead } from "./PhoneHead.tsx";
 
 const TABS = ["History", "Notes", "Conversation"] as const;
 export type Tab = (typeof TABS)[number];
@@ -20,37 +21,12 @@ export function HubPhone({ projects, now, outbox, startTab = "History" }: { proj
   if (!project) return <main className="ov hp"><p className="hp-empty">No project is shared with the Hub yet.</p></main>;
   const { copy, talk } = project;
   const warned = warnings(project, now);
-  const move = (by: number) => {
-    const next = TABS[(TABS.indexOf(tab) + by + TABS.length) % TABS.length]!;
-    setTab(next);
-    document.getElementById(`${id}-${next}`)?.focus();
-  };
   return (
     <main className="ov hp">
-      <header className="hp-head">
-        <div className="hp-project">
-          <h1>{project.name}</h1>
-          {projects.length > 1 && <Icon name="swap" />}
-          {projects.length > 1 && (
-            <select aria-label="Project" value={project.id} onChange={(e) => setChosen(e.target.value)}>
-              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          )}
-        </div>
-        <dl className="hp-when">
-          <div><dt>Complete copy from</dt><dd>{copy ? <time>{clock(copy.savedAt, now)}</time> : "None yet"}</dd></div>
-          <div><dt>Laptop last seen</dt><dd>{project.laptopSeenAt === null ? "Not yet" : <time>{clock(project.laptopSeenAt, now)}</time>}</dd></div>
-        </dl>
-        {warned.length > 0 && <ul className="hp-warn" aria-label="About this copy">{warned.map((w) => <li key={w}>{w}</li>)}</ul>}
-        <div className="ov-tabs" role="tablist" aria-label="Project parts" onKeyDown={(e) => {
-          if (e.key === "ArrowRight") move(1);
-          if (e.key === "ArrowLeft") move(-1);
-        }}>
-          {TABS.map((t) => (
-            <button key={t} type="button" role="tab" id={`${id}-${t}`} aria-controls={`${id}-panel`} aria-selected={t === tab} tabIndex={t === tab ? 0 : -1} onClick={() => setTab(t)}>{t}</button>
-          ))}
-        </div>
-      </header>
+      <PhoneHead id={id} projects={projects} chosen={project.id} onChoose={setChosen} warnings={warned} tabs={TABS} tab={tab} onTab={setTab} times={[
+        { name: "Complete copy from", at: copy?.savedAt ?? null, none: "None yet" },
+        { name: "Laptop last seen", at: project.laptopSeenAt, none: "Not yet" },
+      ]} now={now} />
       <div key={`${project.id}-${tab}`} className="hp-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`}>
         {tab === "Conversation" ? <Conversation project={project} now={now} outbox={outbox} />
           : !copy ? <p className="hp-empty">This project shows here once the laptop has saved a complete copy.</p>

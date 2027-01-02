@@ -12,6 +12,7 @@
     "start": "node server/main.ts",
     "build": "vite build",
     "dev:web": "vite",
+    "build:phone-research": "vite build --config vite.phone-research.config.ts",
     "dev:fixture": "vite --config vite.fixture.config.ts",
     "build:fixture": "vite build --config vite.fixture.config.ts",
     "preview:fixture": "vite preview --config vite.fixture.config.ts",
