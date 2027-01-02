@@ -1,0 +1,223 @@
+// Opt-in laptop service. The host supplies trusted bindings and explicitly drives delivery.
+// Nothing here builds a projection, starts a server or sends anything to the Hub.
+import { createHash } from "node:crypto";
+import path from "node:path";
+import { ResearchQueue, type LocalWork, type Observation } from "./researchQueue.ts";
+import { watchResearch } from "./researchWatch.ts";
+
+interface Project {
+  readonly projectId: string;
+  readonly root: string;
+}
+
+export type ResearchInventory =
+  | { state: "complete"; sourceGeneration: number; projects: readonly Project[] }
+  | { state: "unavailable" | "partial" };
+
+export interface ResearchSyncOptions {
+  /** Dedicated private directory, separate for each laptop profile. */
+  directory: string;
+  home: string;
+  /** Only an authoritative complete set can retire a binding. Never filter out unreadable roots. */
+  bindings(): ResearchInventory | Promise<ResearchInventory>;
+}
+
+/** Laptop adapter only. Return the offered ticket after confirmation, null for retry.
+ * Recheck the signal before committing. Never export the local observation or ticket. */
+export type DeliverResearch = (work: LocalWork, signal: AbortSignal) => Promise<number | null>;
+
+const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function inventory(input: ResearchInventory, home: string) {
+  if (input.state !== "complete" || !Array.isArray(input.projects) ||
+      !Number.isSafeInteger(input.sourceGeneration) || input.sourceGeneration < 1) return null;
+  const roots = new Map<string, string>();
+  for (const { projectId, root } of input.projects) {
+    if (typeof projectId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId) ||
+        roots.has(projectId) || typeof root !== "string" || !path.isAbsolute(root) ||
+        root.includes("\0") || path.resolve(root) !== root) return null;
+    roots.set(projectId, root);
+  }
+  const fingerprints = new Map([...roots].map(([id, root]) => [id, digest(JSON.stringify([home, root]))] as const));
+  const hash = digest(JSON.stringify([...fingerprints].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
+  return { source: input.sourceGeneration, hash, roots, fingerprints };
+}
+
+interface Active {
+  generation: string;
+  watch: ReturnType<typeof watchResearch>;
+  // Even a durable signal must be checked against a fresh read on restart.
+  ready: boolean;
+}
+
+export function openResearchSync({ directory, home, bindings }: ResearchSyncOptions) {
+  const queue = new ResearchQueue(directory);
+  const active = new Map<string, Active>();
+  const sending = new Map<string, { controller: AbortController; generation: string; revoke: boolean }>();
+  let roots = new Map<string, string>();
+  let request = 0;
+  let closed = false;
+
+  function checkOpen() {
+    if (closed) throw new Error("Research sync is closed");
+  }
+
+  function cancel(id: string, includeRevoke = false) {
+    const current = sending.get(id);
+    if (!current || (current.revoke && !includeRevoke)) return;
+    sending.delete(id);
+    current.controller.abort();
+  }
+
+  function pause(includeRevoke = false) {
+    roots.clear();
+    for (const entry of active.values()) entry.watch.stop();
+    active.clear();
+    for (const id of [...sending.keys()]) cancel(id, includeRevoke);
+  }
+
+  function observe(id: string, generation: string, signal: AbortSignal, value: Observation, time: number) {
+    const entry = active.get(id);
+    if (signal.aborted || entry?.generation !== generation) return;
+    entry.ready = false;
+    try {
+      const replaced = queue.enqueue(id, generation, value, time);
+      entry.ready = true;
+      if (replaced) cancel(id);
+    } catch (error) {
+      cancel(id);
+      throw error;
+    }
+  }
+
+  function applyBindings() {
+    const retired: AbortController[] = [];
+    for (const { projectId: id, generation, enabled } of queue.bindings()) {
+      const previous = active.get(id);
+      const root = roots.get(id);
+      if (previous?.generation === generation && enabled && root) continue;
+      previous?.watch.stop();
+      active.delete(id);
+      const attempt = sending.get(id);
+      if (attempt && attempt.generation !== generation) {
+        sending.delete(id);
+        retired.push(attempt.controller);
+      }
+      if (!enabled || !root) continue;
+      const watch = watchResearch({
+        root, home,
+        onChange: ({ revision, observedAt }, signal) =>
+          observe(id, generation, signal, { kind: "change", revision }, observedAt),
+        onProblem: (kind, signal) =>
+          observe(id, generation, signal, { kind, revision: null }, Date.now()),
+        onRevoke: () => {
+          if (active.get(id)?.generation === generation) setEnabled(id, false);
+        },
+      });
+      active.set(id, { generation, watch, ready: false });
+    }
+    // Adapter abort handlers can run synchronously and change the settings again.
+    for (const controller of retired) controller.abort();
+  }
+
+  /** Call at startup and when the laptop inventory changes. Ignore out-of-order results. */
+  async function refresh() {
+    checkOpen();
+    const mine = ++request;
+    let next;
+    try {
+      next = inventory(await bindings(), home);
+    } catch {
+      next = null;
+    }
+    if (closed || mine !== request) return false;
+    try {
+      if (!next || !queue.reconcile(next.source, next.hash, next.fingerprints)) {
+        pause();
+        return false;
+      }
+      roots = next.roots;
+      applyBindings();
+      return true;
+    } catch (error) {
+      pause();
+      throw error;
+    }
+  }
+
+  function setEnabled(projectId: string, enabled: boolean) {
+    checkOpen();
+    // Persist first. A crash before the watcher stops must still leave a revocation.
+    if (typeof enabled !== "boolean") throw new Error("Expected a research sync preference");
+    queue.setEnabled(projectId, enabled);
+    applyBindings();
+  }
+
+  /** One attempt per project per pass. A stalled project does not block another one's revoke. */
+  async function drain(deliver: DeliverResearch, until?: AbortSignal) {
+    checkOpen();
+    const generations = new Map(queue.bindings().map(row => [row.projectId, row.generation]));
+    const first = new Map<string, LocalWork>();
+    for (const work of queue.pending()) {
+      if (!first.has(work.projectId)) first.set(work.projectId, work);
+    }
+    const attempts = [...first.values()].map(async work => {
+      const id = work.projectId;
+      const generation = generations.get(id);
+      if (!generation || until?.aborted || sending.has(id)) return false;
+      const entry = active.get(id);
+      if (work.kind !== "revoke" && (!entry?.ready || work.generation !== entry.generation)) return false;
+      const controller = new AbortController();
+      const signal = until ? AbortSignal.any([until, controller.signal]) : controller.signal;
+      sending.set(id, { controller, generation, revoke: work.kind === "revoke" });
+      const release = () => {
+        if (sending.get(id)?.controller === controller) sending.delete(id);
+      };
+      // A connector can lose the reply altogether. Aborting releases the pass even
+      // if the previous adapter never settles. Its eventual reply has no deletion path.
+      let interrupt!: () => void;
+      const interrupted = new Promise<null>(resolve => {
+        interrupt = () => { release(); resolve(null); };
+      });
+      signal.addEventListener("abort", interrupt, { once: true });
+      try {
+        // Reserve all tickets before calling any adapter that might synchronously change a binding.
+        await Promise.resolve();
+        if (signal.aborted) return false;
+        let reply;
+        try {
+          reply = await Promise.race([interrupted, deliver(Object.freeze(work), signal)]);
+        } catch {
+          return false;
+        }
+        return !closed && !signal.aborted && sending.get(id)?.controller === controller && reply === work.ticket &&
+          queue.acknowledge(work.ticket, generation);
+      } finally {
+        signal.removeEventListener("abort", interrupt);
+        release();
+      }
+    });
+    return (await Promise.all(attempts)).filter(Boolean).length;
+  }
+
+  return {
+    refresh,
+    setEnabled,
+    drain,
+    pending: () => queue.pending(),
+    async wake() {
+      if (await refresh()) for (const entry of active.values()) entry.watch.wake();
+    },
+    reconnect() {
+      checkOpen();
+      pause(true);
+      return refresh();
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      pause(true);
+      queue.close();
+    },
+  };
+}

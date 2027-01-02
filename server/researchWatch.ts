@@ -24,6 +24,8 @@ interface Options {
    * committing work. The revision identifies the local observation, never an export digest.
    */
   onChange(change: Readonly<Change>, signal: AbortSignal): void | Promise<void>;
+  /** Report only a category. A later complete read confirms recovery even for identical content. */
+  onProblem?(problem: "partial" | "incomplete" | "read", signal: AbortSignal): void | Promise<void>;
   /** Queue a revocation locally, even offline. Do not wait for a remote acknowledgment. */
   onRevoke(): void | Promise<void>;
 }
@@ -75,7 +77,7 @@ function listen(root: string, home: string, changed: () => void) {
  * on disk, but its result cannot be delivered. The connector owns durable queueing.
  */
 export function watchResearch(
-  { root, home, onChange, onRevoke }: Options,
+  { root, home, onChange, onProblem, onRevoke }: Options,
   sources: Sources = { read: readResearchSource, listen },
 ) {
   const life = new AbortController();
@@ -111,6 +113,17 @@ export function watchResearch(
     else arm(pollMs);
   }
 
+  async function failed(reason: "partial" | "incomplete" | "read") {
+    if (signal.aborted || (!force && problem === reason)) return;
+    force = false;
+    problem = reason;
+    try {
+      await onProblem?.(reason, signal);
+    } catch {
+      if (!signal.aborted) problem = "delivery";
+    }
+  }
+
   async function scan() {
     if (signal.aborted) return;
     busy = true;
@@ -121,14 +134,14 @@ export function watchResearch(
       const result = await sources.read(root, home);
       if (signal.aborted) return;
       if (result.state !== "complete") {
-        problem = result.state;
+        await failed(result.state);
         return;
       }
       // A save, wake or reconnect arrived during the read. Use the queued scan
       // rather than publishing a potentially stale capture or consuming a reconnect.
       if (queued) return;
       const revision = createHash("sha256").update(JSON.stringify(result.metadata)).digest("hex");
-      if (force || revision !== last?.revision) {
+      if (force || problem !== null || revision !== last?.revision) {
         const change = Object.freeze({ revision, observedAt: Date.now() });
         force = false;
         try {
@@ -148,7 +161,7 @@ export function watchResearch(
       problem = null;
       failures = 0;
     } catch {
-      if (!signal.aborted) problem = "read";
+      await failed("read");
     } finally {
       busy = false;
       scheduleNext();
