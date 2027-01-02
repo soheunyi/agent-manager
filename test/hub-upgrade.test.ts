@@ -136,3 +136,73 @@ it("refuses damaged assets, missing dependencies, links and a missing inventory"
   temporarilyMove(join(stage, "SHA256SUMS"), () => check(observations, 1, /SHA256SUMS/));
   temporarilyMove(join(stage, "dist/web/index.html"), () => check(observations, 1, /staged release/));
 });
+
+const local = "a".repeat(64), remote = "c".repeat(64);
+function serviceFiles(data: string | Buffer) {
+  for (const file of [plist, savedPlist]) writeFileSync(file, data);
+}
+
+it("accepts pinned enrollment with reordered plist fields and requires a byte-identical saved copy", () => {
+  const pins = { ...observations, installed: { ...installed, localEnrollment: local } };
+  const both = { ...observations, installed: { ...pins.installed, returnEnrollment: remote } };
+  const base = readFileSync(plist, "utf8");
+  const withLocal = base.replace("<key>PATH", "<key>AM_HUB_LOCAL_ENROLLMENT</key><string>" + local + "</string>\n<key>PATH");
+  const withBoth = withLocal.replace("<key>AM_PORT", "<key>AM_HUB_RETURN_ENROLLMENT</key><string>" + remote + "</string>\n<key>AM_PORT");
+  try {
+    check(pins, 1, /enrollment/);
+    const xml = execFileSync("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", "-"], { input: withLocal });
+    serviceFiles(xml);
+    check(pins, 0, /upgrade:/);
+    check(observations, 1, /enrollment/);
+    check(both, 1, /enrollment/);
+    writeFileSync(savedPlist, withLocal);
+    check(pins, 1, /saved LaunchAgent/);
+    serviceFiles(withBoth);
+    check(both, 0, /upgrade:/);
+    check(pins, 1, /enrollment/);
+    const binary = execFileSync("/usr/bin/plutil", ["-convert", "binary1", "-o", "-", "-"], { input: withBoth });
+    serviceFiles(binary);
+    check(both, 0, /upgrade:/);
+    expect(readFileSync(savedPlist)).toEqual(binary);
+    for (const bad of [{ localEnrollment: remote, returnEnrollment: local }, { returnEnrollment: remote },
+      { localEnrollment: local, returnEnrollment: local }, { localEnrollment: [local] }]) {
+      check({ ...observations, installed: { ...installed, ...bad } }, 1, /enrollment|fingerprint/i);
+    }
+    for (const value of ["private-value", "D".repeat(64)]) {
+      serviceFiles(withLocal.replace(local, value));
+      check({ ...observations, installed: { ...installed, localEnrollment: value } }, 1, /fingerprint/);
+    }
+  } finally { configure(true); }
+});
+
+it("rejects unknown fields, altered types, duplicate keys and invalid host or login without disclosing values", () => {
+  const base = readFileSync(plist, "utf8");
+  try {
+    for (const change of [{ host: "hub.example.com" }, { login: "private-value" }]) {
+      check({ ...observations, installed: { ...installed, ...change } }, 1, /host .*login/);
+    }
+    for (const changed of [
+      base.replace("<key>PATH", "<key>AM_OTHER</key><string>private-value</string><key>PATH"),
+      base.replace("<key>Label", "<key>Disabled</key><false/><key>Label"),
+      base.replace("<integer>63</integer>", "<real>63</real>"),
+      base.replace("<key>Label", "<key>Label</key><string>private-value</string><key>Label"),
+      base.replace("server/main.ts", "private-value"),
+      "<plist><dict>private-value",
+    ]) {
+      serviceFiles(changed);
+      check(observations, 1, /LaunchAgent/);
+    }
+  } finally { configure(true); }
+});
+
+it("checks writable directories, scopes fresh reports and calls out the legacy recovery gap", () => {
+  for (const dir of [stage, old, join(stage, "server"), profile, join(home, "Library/LaunchAgents")]) {
+    chmodSync(dir, dir === profile ? 0o702 : 0o720);
+    try { check(observations, 1, /group or other write/); } finally { chmodSync(dir, 0o700); }
+  }
+  const other = join(root, "other-home");
+  mkdirSync(other);
+  check({ home: other, installed: null, service: null, listeners: [] }, 3, /supplied home only/);
+  check(observations, 0, /Structural checks only/);
+  temporarilyMove(join(old, "server/registry.ts"), () => check(observations, 1, /fallback release/));
+});

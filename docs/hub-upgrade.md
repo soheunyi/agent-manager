@@ -20,11 +20,23 @@ or run launchctl. It cannot authorize a switch, migration or rollback.
    backup and recovery plan for state.
 3. Supply expected identities and locally observed facts on standard input
    (JSON up to 64 KiB). Pin both full commits from independent release records.
-   Use the account home, expected tailnet DNS name, trusted login and existing
-   control setting. Use a private input file. Never include tokens, database
-   contents, raw process dumps or extra environment variables.
+   Use the account home, expected host (device.tailnet.ts.net), trusted login
+   email and existing control setting. Confirm the account and HOME independently.
+   An existing installation must match the process home. A fresh result applies
+   only to the supplied directory and cannot rule out an installation elsewhere.
+   Use a private input file. Never include tokens, database contents, raw
+   process dumps or extra environment variables.
 
-Example with invented values for the standard LaunchAgent and control enabled
+If the LaunchAgent has `AM_HUB_LOCAL_ENROLLMENT`, supply its independently
+verified Hub reporter fingerprint as `installed.localEnrollment`. For
+`AM_HUB_RETURN_ENROLLMENT` also supply the distinct laptop fingerprint as
+`installed.returnEnrollment`. Use [independent enrollment records](hub-access.md)
+and 64 lowercase hexadecimal characters per fingerprint. Never copy a value
+from the plist being checked or supply a credential. Omit fields for absent
+settings. A missing, extra or mismatched pin blocks the upgrade. Do not
+enable a relay or remove an existing pin to pass this check.
+
+Example with invented values for a Hub with local enrollment and control enabled
 
 ```json
 {
@@ -35,6 +47,7 @@ Example with invented values for the standard LaunchAgent and control enabled
     "host": "hub.example.ts.net",
     "login": "owner@example.org",
     "control": true,
+    "localEnrollment": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "savedPlist": "/Users/example/backup/hub.plist"
   },
   "service": {
@@ -69,13 +82,22 @@ node scripts/check-hub-upgrade.ts "$STAGE" "$APPROVED_COMMIT" < observations.jso
 | 2 | Unknown. Supply missing evidence or resolve access, format or service problems. |
 | 3 | Fresh layout with no detected profile, job or listeners. Use the separate first-install checks. |
 
-The checker expects the bootstrap plist byte for byte, including existing
-identity, paths and mode. Custom settings need manual review. It checks only
+The checker uses macOS `/usr/bin/plutil` with standard input to compare
+standard UTF-8 XML or binary LaunchAgents. Dictionary order and formatting
+may differ. Every field, value, type and argument order must match the
+bootstrap configuration plus the supplied pins. Custom keys, ambiguous
+XML and other formats need manual review. The saved backup must match the
+original **byte for byte**, even if reformatting would preserve its meaning.
+Keep both releases, checked subdirectories, profile and LaunchAgents folders
+owned by the operator without group or other write access. It checks only
 owner, permissions and file metadata for the registry and token. It checks
 the inventory against extracted bytes, selected runtime helpers, web entry
 points and release-local ws files and version. Older fallbacks without a
-checker or inventory get structural checks only. Verify their original
-archives separately. An inventory does not authenticate a build, detect
+checker or inventory get structural checks only. For example, a nonempty
+but damaged server file can pass in a legacy release. Before relying on
+rollback, compare all installed files including built web assets with an
+independently authenticated prior archive and rehearse recovery. Exit 0
+cannot establish that rollback works. An inventory does not authenticate a build, detect
 extra files, verify npm package contents or prove that a process will start.
 
 ## Remaining live checks
