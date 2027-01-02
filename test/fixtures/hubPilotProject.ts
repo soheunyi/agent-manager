@@ -4,7 +4,7 @@
 import { contextDigest, recordResolver, textDigest } from "../../server/hubPilotDigest.ts";
 import {
   grantFromUser, HUB_PILOT, projectText, scopeOf, type AssistantSession, type ComputeGrant, type ContextItem, type ContextRevocation, type ContextSnapshot,
-  type ContextVersion, type HandbackDraft, type PhoneRequest, type PilotPrincipal, type TaskApproval, type TaskReceipt,
+  type ContextVersion, type HandbackDraft, type PhoneRequest, type PilotPrincipal, type Projected, type TaskApproval, type TaskReceipt,
 } from "../../shared/hubPilot.ts";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -38,7 +38,11 @@ export const sources: Record<string, string> = {
 
 /** A made-up sign-in of the laptop. */
 export const secrets = ["5ec2e7".repeat(10) + "abcd"];
-export const project = (text: string, known: Iterable<string> = [first, second]) => projectText(text, { record: recordResolver(known), secrets });
+/** What is sent for a text, or null if it is held. */
+export function project(text: string, known: Iterable<string> = [first, second]): Projected | null {
+  const projected = projectText(text, { record: recordResolver(known), secrets });
+  return typeof projected === "string" ? null : projected;
+}
 
 function item(itemId: string, text: string, known: readonly string[]): ContextItem {
   const projected = project(text, known);

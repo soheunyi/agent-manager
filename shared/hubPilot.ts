@@ -73,7 +73,7 @@ export interface ContextItem {
 /** Sources that cannot be projected. It has no names, because a name can be private too. The laptop shows which ones. */
 export interface ContextOmission {
   kind: "history" | "current" | "notes";
-  reason: "too-large" | "link" | "not-text" | "secret-like";
+  reason: "too-large" | "link" | "not-text" | NotProjected;
   count: number;
 }
 
@@ -81,12 +81,6 @@ export const PATH_CUT = "[local path left out]";
 export const NAME_CUT = "[History name left out]";
 /** In a projected text, a reference to a History item of the same copy: this and its ID. */
 export const RECORD_REF = "atlas-record:";
-// A path in quotes, backticks or brackets can have spaces. A bare one ends at the first space or bracket.
-const PLACE = "(?:(?:file:\\/\\/)?\\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\\/|~\\/|(?:\\.\\.\\/){2,})";
-const LOCAL_PATH = new RegExp(
-  `(?<=\`)${PLACE}[^\`\\n]*|(?<=")${PLACE}[^"\\n]*|(?<=')${PLACE}[^'\\n]*|(?<=\\()${PLACE}[^)\\n]*|(?<=<)${PLACE}[^>\\n]*|(?<![\\w.~/-])${PLACE}(?:\\\\ |[^\\s\`"'()<>\\]])*`,
-  "gi",
-);
 const SECRET_LIKE = new RegExp(
   [
     "-----BEGIN [A-Z ]*PRIVATE KEY",
@@ -99,18 +93,39 @@ const SECRET_LIKE = new RegExp(
   "i",
 );
 
-// The name of a dated record, also percent-encoded or with Markdown escapes. First one without spaces, then one with
-// spaces up to the next ".md" of the line, which can cut too much but leaves no part of a name. The last form has no
-// ".md". It can be a run or a folder as well, so it counts only if it is a record of this copy.
+// Where a local path starts, and where the name of a dated record does (also percent-encoded or with a Markdown escape).
+const PLACE = String.raw`(?<![\w.~/-])(?:(?:file:\/\/)?\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\/|~\/|(?:\.\.\/){2,})`;
 const DAY = String.raw`\d{4}-\d\d-\d\d(?:\\?_|%5F)`;
-const SIGN = String.raw`[^\s/\\]|\\[^0-9a-z\s]`;
 const END = String.raw`(?:\.|%2E)md(?![0-9a-z])`;
-const DATED = new RegExp(
-  `${DAY}(?:(?:${SIGN}){0,2400}?${END}|(?:(?!${DAY})(?:${SIGN}|[^\\S\\n])){0,2400}?${END}|(?<stem>(?:\\[superseded\\]_?|[^\\s/\\\\\`"'<>()[\\],;:#?.])+))`,
-  "gi",
-);
-const ANCHOR = /^[#?][^\s`"'<>)\]]*/;
+const LOCAL = new RegExp(PLACE, "i");
+const DATED = new RegExp(DAY, "i");
+const HAS_END = new RegExp(END, "i");
+const ENDS = new RegExp(END, "gi");
 const OWN_FOLDER = /^(?:\.\/)?(?:project-history\/)?$/;
+// What can follow a name without a space and is not a part of it: a line number, a Korean particle and punctuation.
+const AFTER = String.raw`(?::\d+(?:[-:]\d+)?)?(?:['’]s)?(?:에서|에는|에도|에|의|은|는|이|가|을|를|과|와|으로|로|도|만|까지|부터|처럼|보다){0,2}[*_~.,;:!?…]*$`;
+const NAME_END = new RegExp(`(?<=${END})${AFTER}`, "i");
+const STEM = new RegExp(String.raw`^${DAY}(?:\\?\[superseded\\?\](?:\\?_)?|\\[^0-9a-z\s]|[^\s/\\${"`"}"'<>()[\],;:#?.])+?(?=${AFTER}|["'),;:#?.])`, "i");
+const NEXT_NAME = String.raw`(?<=${END})[,;+&]+(?=(?:\./)?(?:project-history/)?${DAY})`;
+const SPLIT = new RegExp(NEXT_NAME, "iy");
+const LIST = new RegExp(NEXT_NAME, "i");
+// A file name with an extension, or a folder and what is in it. Words before it count only if they look like a name.
+const MORE_PATH = /[ \t]+(?:[A-Z0-9][^\s/`"'<>()|[\]]*[ \t]+){0,5}(?!https?:|and\/or|\d+\/\d+(?!\S)|\d{4}-\d\d-\d\d|[./~([`"'<*|-])(?=[^\s/]+\/|\S*\.[A-Za-z][A-Za-z0-9]{1,5}[.,;:!?)]*(?:\s|$))/y;
+const MORE_NAME = new RegExp(String.raw`[ \t]+(?:[A-Z0-9][^\s/${"`"}"'<>()|[\]]*[ \t]+){0,5}(?![./~([${"`"}"'<*|-]|${DAY})(?=[^\s/]*${END})`, "y");
+/** Here a name with spaces cannot go on: another reference starts, or a new sentence does. */
+const STOP = /[`"<>|]|\]\(|https?:|[.!?。][)"'*\]]*\s+(?=[\p{Lu}\p{Lo}])/gu;
+/**
+ * What can follow a closing sign without a space: other signs and then nothing, a comma, the next item in signs of its
+ * own, a line number, a letter that is not ASCII, or the address of a link.
+ */
+const LOOSE = /[)\]}"'`”’」』）》*_~.:!?…]*(?:(?<=:)\d|(?<=\])[([]|[,;](?=[\s"'`“‘「『（《([<]|$)|[/&+]+["'`“‘「『《[<]|[|<>—–\s]|(?![A-Za-z])\p{L}|$)/uy;
+const SENTENCE = /[.!?。]\s/;
+const PAIRS: Readonly<Record<string, string>> = { "(": ")", "[": "]", "“": "”", "‘": "’", "「": "」", "『": "』", "（": "）", "《": "》" };
+const CLOSERS = Object.values(PAIRS).join("");
+const at = (re: RegExp, text: string, i: number): RegExpExecArray | null => {
+  re.lastIndex = i;
+  return re.exec(text);
+};
 
 /** What only the laptop knows. Nothing in it is sent. */
 export interface ProjectionInput {
@@ -119,42 +134,192 @@ export interface ProjectionInput {
   /** Exact credentials of this machine. A bare one in a text looks like any hash, so only its value finds it. */
   secrets: readonly string[];
 }
+export interface Projected {
+  text: string;
+  cuts: number;
+}
+/** "unclear-path": nobody can say where a local path or a dated name ends. The user can put it in backticks. */
+export type NotProjected = "secret-like" | "unclear-path";
 
 /**
  * The only way from a source text to the Hub. A reference to a record of this copy becomes RECORD_REF and its ID.
- * Any other local path or dated file name becomes PATH_CUT or NAME_CUT, which the reader sees. Null if the text looks
- * like it holds a credential: then nothing of it is sent, because a cut could leave a part behind.
+ * Any other local path or dated file name becomes PATH_CUT or NAME_CUT, which the reader sees. It is replaced as a
+ * whole or not at all. If the text looks like it holds a credential, or the end of a path is not clear, this gives the
+ * reason and nothing of the text is sent, because a cut could leave a part behind.
  * It knows common forms only, so a clean result does not prove that a text is harmless.
  */
-export function projectText(source: string, { record, secrets }: ProjectionInput): { text: string; cuts: number } | null {
-  if (SECRET_LIKE.test(source) || secrets.some((secret) => secret !== "" && source.includes(secret))) return null;
+export function projectText(source: string, { record, secrets }: ProjectionInput): Projected | NotProjected {
+  if (SECRET_LIKE.test(source) || secrets.some((secret) => secret !== "" && source.includes(secret))) return "secret-like";
   let cuts = 0;
-  // A cut can uncover a path that touched it, so go on until nothing changes. Each round shortens what is left to find.
-  for (let text = source; ; ) {
-    const next = projectOnce(text, record);
-    cuts += next.cuts;
-    if (next.text === text) return { text, cuts };
-    text = next.text;
+  const lines: string[] = [];
+  for (let line of source.split("\n")) {
+    // A replacement can uncover a path that touched it, so go on until nothing changes. Each round leaves fewer.
+    while (LOCAL.test(line) || DATED.test(line)) {
+      const next = projectLine(line, record);
+      if (!next) return "unclear-path";
+      cuts += next.cuts;
+      if (next.text === line) break;
+      line = next.text;
+    }
+    lines.push(line);
   }
+  return { text: lines.join("\n"), cuts };
 }
-function projectOnce(source: string, record: ProjectionInput["record"]): { text: string; cuts: number } {
-  let cuts = 0;
-  const open = source.replace(LOCAL_PATH, () => (cuts++, PATH_CUT));
-  let text = "";
-  let end = 0;
-  for (const found of open.matchAll(DATED)) {
-    // The folders before the name belong to it: "./" or "project-history/" here, or a private name.
+
+/** Null if the end of something is not clear. */
+function projectLine(line: string, record: ProjectionInput["record"]): Projected | null {
+  const { pair, quotes, extra, last } = signs(line);
+  const starts = new RegExp(`(?<path>${PLACE})|(?<day>${DAY})|\\]\\(`, "gi");
+  let text = "", done = 0, cuts = 0, stop = -1, md = -1;
+  const put = (start: number, end: number, by: string) => {
+    text += line.slice(done, start) + by;
+    if (by === PATH_CUT || by === NAME_CUT) cuts++;
+    done = starts.lastIndex = end;
+  };
+
+  /** The sign that closes the one at `open`, if that one starts a quote or a bracket. `sure`: nothing speaks against it. */
+  const closing = (open: number): { end: number; sure: boolean } | null => {
+    const sign = line[open] ?? "";
+    const sure = (end: number, next: number, left: number) => ({ end, sure: left % 2 === 0 && Boolean(at(LOOSE, line, next)) });
+    if (sign in PAIRS) {
+      // "](<" ends with ">", whatever is in between. "[[" ends with "]]".
+      const angle = sign === "(" && line[open - 1] === "]" && line[open + 1] === "<" ? line.indexOf(">", open) : -1;
+      const end = angle < 0 ? pair.get(open) : (/^(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/.exec(line.slice(angle + 1, angle + 1000))?.[0].length ?? NaN) + angle;
+      if (end === undefined) return null;
+      const double = sign === "[" && line[open - 1] === "[" && pair.has(open - 1) && pair.get(open - 1) !== end + 1;
+      return Number.isNaN(end) ? { end: angle, sure: false } : sure(end, end + 1, double || extra > end ? 1 : 0);
+    }
+    if (sign === "<") {
+      const end = line.indexOf(">", open);
+      return end < 0 ? null : sure(end, end + 1, 0);
+    }
+    const run = sign === "`" ? /`*$/.exec(line.slice(Math.max(0, open - 20), open + 1))![0] : sign;
+    const all = quotes.get(run) ?? [];
+    for (let i = after(all, open); i < all.length; i++) {
+      const next = all[i]! + run.length;
+      if (sign === "`" || !/[A-Za-z0-9_]/.test(line[next] ?? "")) return sure(all[i]!, next, sign !== "`" && line[next] === sign ? 1 : all.length - i - 1);
+    }
+    return null;
+  };
+
+  /** The end of a name that has no sign around it. `spaced`: it has a bracket with a space in it. */
+  const bare = (from: number): { end: number; spaced: boolean } => {
+    let i = from, spaced = false;
+    for (; i < line.length; i++) {
+      const c = line[i]!;
+      if (c === "\\" && /[^0-9a-z]/i.test(line[i + 1] ?? "a")) { i++; continue; }
+      if (/[\s`"<>|]/.test(c)) break;
+      if (/['’]/.test(c) && isApostrophe(line, i)) continue;
+      if (c === "'" || CLOSERS.includes(c)) break;
+      const close = c in PAIRS ? pair.get(i) : undefined;
+      if (close !== undefined) {
+        spaced ||= /\s/.test(line.slice(i, close));
+        i = close;
+      } else if (/[,;+&]/.test(c) && at(SPLIT, line, i)) break;
+    }
+    return { end: i, spaced };
+  };
+  /** The sign that ended the name can be a part of it: it closes nothing, or more follows without a space. */
+  const broken = (end: number) => {
+    const sign = line[end] ?? " ", all = /["'`]/.test(sign) ? quotes.get(/`*/.exec(line.slice(end, end + 20))![0] || sign) : undefined;
+    if (all ? after(all, end - 1) % 2 === 0 : CLOSERS.includes(sign) && !pair.has(end)) return true;
+    return !/[\s,;+&]/.test(sign) && !at(LOOSE, line, end);
+  };
+  /** Where the next ".md" from here on is, and where a name that started before must have ended. Both only move on. */
+  const nextEnd = (from: number) => (md < from ? (md = at(ENDS, line, from)?.index ?? Infinity) : md);
+  const nextStop = (from: number) => (stop < from ? (stop = at(STOP, line, from)?.index ?? Infinity) : stop);
+
+  /** A bracket opens right here, and nothing tells which one closes it. */
+  const unclosed = (start: number) => {
+    const sign = line[start - 1] ?? "";
+    return sign in PAIRS && !pair.has(start - 1) && ((sign === "(" && line[start - 2] === "]") || (last.get(PAIRS[sign]!) ?? -1) > start);
+  };
+
+  for (let found = starts.exec(line); found; found = starts.exec(line)) {
+    const { path, day } = found.groups!;
+    if (path === undefined && day === undefined) {
+      // A Markdown link. All of its address belongs together, also with brackets and spaces in it.
+      const open = found.index + 1, close = closing(open);
+      if (!close) continue;
+      const address = addressOf(line, open + 1, close.end), url = line.slice(address.start, address.end);
+      const by = LOCAL.test(url) ? { by: PATH_CUT, keep: "" } : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
+      if (!close.sure && (by || (DATED.test(url) && nextEnd(close.end) < Infinity))) return null;
+      if (!by) continue;
+      put(address.start, address.end, by.by + by.keep);
+      continue;
+    }
+
+    if (path !== undefined) {
+      const start = found.index, close = closing(start - 1), sign = line[start - 1] ?? "";
+      if (close) {
+        if (!close.sure || (!/[`<]/.test(sign) && SENTENCE.test(line.slice(start, close.end)))) return null;
+        put(start, close.end, PATH_CUT);
+        continue;
+      }
+      if (unclosed(start)) return null;
+      let { end, spaced } = bare(start);
+      // "/Users/example/My files/a b.txt": take what still looks like a path.
+      for (let more; !spaced && !/[.,;:!?]/.test(line[end - 1]!) && (more = at(MORE_PATH, line, end)) && !LOCAL.test(line.slice(end, end + more[0].length + 12)); ) ({ end, spaced } = bare(end + more[0].length));
+      if (spaced || broken(end)) return null;
+      while (/[.,;:!?]/.test(line[end - 1]!)) end--;
+      put(start, end, PATH_CUT);
+      continue;
+    }
+
+    // A dated name. What touches it from the left belongs to it, except for text such as "see:".
     let start = found.index;
-    if (/(?:[/\\]|%2F)$/i.test(open.slice(Math.max(end, start - 3), start))) while (start > end && !/[\s`"'<>()[\]]/.test(open[start - 1]!)) start--;
-    const stem = found.groups?.stem !== undefined;
-    const id = OWN_FOLDER.test(open.slice(start, found.index)) ? record(plainName(found[0]) + (stem ? ".md" : "")) : null;
-    if (id === null && stem) continue;
-    if (id === null) cuts++;
-    text += open.slice(end, start) + (id === null ? NAME_CUT : RECORD_REF + id);
-    end = found.index + found[0].length;
-    end += ANCHOR.exec(open.slice(end, end + 2400))?.[0].length ?? 0;
+    while (start > done && !/[\s`"'<>()[\]|“”‘’「」『』（）《》]/.test(line[start - 1]!)) start--;
+    start += /^(?:.*[:=,;](?!\/))?(?:[*_~]+|[^\x00-\x7f]+$)?/.exec(line.slice(start, found.index))![0].length;
+    const close = closing(start - 1);
+    if (close) {
+      const whole = line.slice(start, close.end);
+      const spaces = /\s/.test(whole), first = spaces ? whole.slice(0, whole.search(/\s/)) : whole;
+      const by = nameOf(whole, found.index - start, record);
+      const known = by?.by.startsWith(RECORD_REF);
+      const one = !spaces || (!HAS_END.test(first) && HAS_END.test(whole) && whole.search(HAS_END) >= whole.length - 5 && !SENTENCE.test(whole));
+      if (by && (known || one) && !LIST.test(whole)) {
+        if (!close.sure) return null;
+        put(start, close.end, by.by + by.keep);
+        continue;
+      }
+    }
+    const { end, spaced } = bare(found.index), written = line.slice(start, end), by = nameOf(written, found.index - start, record);
+    const unclear = spaced || broken(end) || unclosed(start) || close?.sure === false;
+    if (by && !by.stem) {
+      if (unclear) return null;
+      put(start, end, by.by + by.keep);
+      continue;
+    }
+    // No ".md" yet. It is a run or a folder, or the first word of a name with spaces. A file in a dated folder is clear.
+    const next = nextEnd(end);
+    if ((unclear && next < Infinity) || (by && broken(end))) return null;
+    if (next > Math.min(nextStop(Math.max(0, end - 1)), close?.end ?? line.length) || /\/.*\.[a-z][a-z0-9]{0,5}[.,;:!?*]*$/i.test(line.slice(found.index, end))) {
+      if (by) put(start, end, by.by + by.keep);
+      else starts.lastIndex = end;
+      continue;
+    }
+    const to = bare(next).end, name = nameOf(line.slice(start, to), found.index - start, record);
+    const near = !/[.,;:!?]$/.test(written) && at(MORE_NAME, line, end);
+    if (!name || broken(to) || !(name.by.startsWith(RECORD_REF) || (near && end + near[0].length <= next))) return null;
+    put(start, to, name.by + name.keep);
   }
-  return { text: text + open.slice(end), cuts };
+  return { text: text + line.slice(done), cuts };
+}
+
+/** What replaces a reference whose date is at `day`, and what stays after it. `stem`: a record without its ".md". Null: neither. */
+function nameOf(whole: string, day: number, record: ProjectionInput["record"]): { by: string; keep: string; stem?: true } | null {
+  const own = OWN_FOLDER.test(whole.slice(0, day)), name = whole.slice(day);
+  const find = (written: string) => (own ? record(plainName(written)) : null);
+  const keep = NAME_END.exec(name)?.[0] ?? "", exact = name.slice(0, name.length - keep.length);
+  // The part of a page after "#" is never sent: it can have words of a title.
+  const page = name.replace(/[#?].*$/, "");
+  const id = find(exact) ?? (HAS_END.test(page) ? find(page) : null);
+  if (id !== null) return { by: RECORD_REF + id, keep: find(exact) === null ? "" : keep };
+  if (HAS_END.test(name)) return { by: NAME_CUT, keep };
+  const stem = STEM.exec(name)?.[0], known = stem === undefined ? null : find(stem + ".md");
+  if (known === null) return null;
+  const rest = name.slice(stem!.length);
+  return { by: RECORD_REF + known, keep: /^[#?]/.test(rest) ? "" : rest, stem: true };
 }
 function plainName(written: string): string {
   const name = written.replace(/\\(?=[^0-9a-z])/gi, "");
@@ -165,9 +330,58 @@ function plainName(written: string): string {
   }
 }
 
-/** The Hub's own check. It refuses a text that projectText() would still change. `secrets` are those of the Hub. */
+/** The address of a Markdown link, without "<", ">" and a title in quotes. A title in brackets looks like "run (copy)". */
+function addressOf(line: string, from: number, to: number): { start: number; end: number } {
+  const inner = line.slice(from, to), start = from + inner.length - inner.trimStart().length;
+  let end = from + inner.trimEnd().length;
+  end -= /\s(?:"[^"]*"|'[^']*')$/.exec(line.slice(start, end))?.[0].length ?? 0;
+  end = start + line.slice(start, end).trimEnd().length;
+  return line[start] === "<" && line[end - 1] === ">" ? { start: start + 1, end: end - 1 } : { start, end };
+}
+
+const isApostrophe = (line: string, i: number): boolean => /\p{L}/u.test(line[i - 1] ?? "") && /\p{L}/u.test(line[i + 1] ?? "");
+/** The first place in a sorted list whose value is over `value`. */
+function after(list: readonly number[], value: number): number {
+  let low = 0, high = list.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (list[middle]! > value) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/** The brackets of a line, each with its other half, its quotes, the last bracket that closes nothing, and the last of each kind. One pass, so a long line stays fast. */
+function signs(line: string): { pair: Map<number, number>; quotes: Map<string, number[]>; extra: number; last: Map<string, number> } {
+  const pair = new Map<number, number>(), quotes = new Map<string, number[]>(), open = new Map<string, number[]>(), last = new Map<string, number>();
+  let extra = -1;
+  for (let i = 0; i < line.length; i++) {
+    let sign = line[i]!;
+    if (sign === "\\" && /[^0-9a-z]/i.test(line[i + 1] ?? "a")) { i++; continue; }
+    if (sign in PAIRS) {
+      const close = PAIRS[sign]!;
+      if (!open.has(close)) open.set(close, []);
+      open.get(close)!.push(i);
+    } else if (CLOSERS.includes(sign) && !(sign === "’" && isApostrophe(line, i))) {
+      last.set(sign, i);
+      const from = open.get(sign)?.pop();
+      if (from !== undefined) pair.set(from, i).set(i, from);
+      // "a)" and "2)" count things, and ":)" is a smile.
+      else if (sign !== ")" || !/(?:(?:^|\s)\w{1,2}|[:;]-?)$/.test(line.slice(Math.max(0, i - 3), i))) extra = i;
+    } else if (sign === "\"" || sign === "`" || (sign === "'" && !isApostrophe(line, i))) {
+      const from = i;
+      if (sign === "`") while (line[i + 1] === "`") { i++; sign += "`"; }
+      if (!quotes.has(sign)) quotes.set(sign, []);
+      quotes.get(sign)!.push(from);
+    }
+  }
+  return { pair, quotes, extra, last };
+}
+
+/** The Hub's own check. It refuses a text that projectText() would still change or hold. `secrets` are those of the Hub. */
 export function isProjected(text: string, secrets: readonly string[]): boolean {
-  return projectText(text, { record: () => null, secrets })?.cuts === 0;
+  const projected = projectText(text, { record: () => null, secrets });
+  return typeof projected === "object" && projected.cuts === 0;
 }
 
 interface ContextChange {
@@ -648,7 +862,7 @@ function omissions(value: unknown): ContextOmission[] {
   const all = list(value, 20, "omissions", (v): ContextOmission => {
     const { kind, reason, count } = fields(v, "kind reason count", "omission");
     need(kind === "history" || kind === "current" || kind === "notes", "omission kind");
-    need(reason === "too-large" || reason === "link" || reason === "not-text" || reason === "secret-like", "omission reason");
+    need(reason === "too-large" || reason === "link" || reason === "not-text" || reason === "secret-like" || reason === "unclear-path", "omission reason");
     need(isCount(count, 1), "omission count");
     return { kind, reason, count };
   });
@@ -656,8 +870,13 @@ function omissions(value: unknown): ContextOmission[] {
   return all;
 }
 
-/** Does not check digests, because the page has no synchronous hash. The receiver compares contextDigest() and textDigest(). */
-export function parseContextUpdate(value: unknown): ContextUpdate {
+/**
+ * `secrets` are the exact credentials of the machine that runs this, as for isProjected(). The title is stored with the
+ * update and does not come as a text of its own, so it is checked here. Give an empty list only where there are none.
+ * Does not check digests, because the page has no synchronous hash. The receiver
+ * compares contextDigest() and textDigest().
+ */
+export function parseContextUpdate(value: unknown, secrets: readonly string[]): ContextUpdate {
   const snapshot = (value as Fields | null)?.kind === "snapshot";
   const u = fields(value, `protocol projectId base seq kind${snapshot ? " title digest items edges leftOut" : ""}`, "update");
   need(u.protocol === HUB_PILOT && (snapshot || u.kind === "revoke") && isId(u.projectId), "update");
@@ -665,7 +884,7 @@ export function parseContextUpdate(value: unknown): ContextUpdate {
   need(isCount(u.seq, 1) && u.seq === (base?.seq ?? 0) + 1, "update order");
   const change = { protocol: HUB_PILOT, projectId: u.projectId, base, seq: u.seq } as const;
   if (!snapshot) return { ...change, kind: "revoke" };
-  need(isText(u.title, 200) && isProjected(u.title, []) && isSha(u.digest), "snapshot");
+  need(isText(u.title, 200) && isProjected(u.title, secrets) && isSha(u.digest), "snapshot");
   const items = list(u.items, MAX_ITEMS, "items", contextItem);
   const ids = new Set(items.map((i) => i.id));
   need(ids.size === items.length && items.every((i) => i.links.every((l) => ids.has(l))), "item list");

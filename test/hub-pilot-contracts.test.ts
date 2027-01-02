@@ -7,7 +7,7 @@ import { readResearchSource } from "../server/researchSource.ts";
 import {
   acceptContext, admit, advanceTask, confirmContext, CONTEXT_FRESH_MS, contextFreshness, grantFromPolicy, grantFromUser, isProjected, jobName,
   MAX_HANDBACK_BYTES, MAX_TASK_BYTES, MAX_TASKS, mayDraft, NAME_CUT, mayPilot, maySend, parseContextCheck, parseContextUpdate, parseHandback, parseHandbackDraft,
-  parsePhoneRequest, parseTaskApproval, parseTaskReceipt, PATH_CUT, RECORD_REF, REVOKED, sealSession, sessionBlock,
+  parsePhoneRequest, parseTaskApproval, parseTaskReceipt, PATH_CUT, projectText, RECORD_REF, REVOKED, sealSession, sessionBlock,
   type AssistantSession, type ContextCheck, type ContextHead, type ContextUpdate, type PilotPrincipal, type TaskReceipt, type TaskRecords,
 } from "../shared/hubPilot.ts";
 import {
@@ -88,13 +88,72 @@ describe("the projection", () => {
     expect(isProjected(projected.text, [])).toBe(true);
   });
 
+  // Every private part has the word "canary".
+  it.each([
+    ["[log](/Users/example/run(1)/canary.txt) keep", `[log](${PATH_CUT}) keep`],
+    ["[log](file:///Users/example/a(b(c)d)e/canary.txt), keep", `[log](${PATH_CUT}), keep`],
+    ["[log](/Users/example/run\\)1/canary.txt) keep", `[log](${PATH_CUT}) keep`],
+    ["[log](</Users/example/run) 1/canary.txt> \"Title\") keep", `[log](<${PATH_CUT}> "Title") keep`],
+    ["[log](/Users/example/run (canary)) keep", `[log](${PATH_CUT}) keep`],
+    ["see ([log](/Users/example/a canary)) keep", `see ([log](${PATH_CUT})) keep`],
+    ["a) [x](~/canary) b) [y](z) keep", `a) [x](${PATH_CUT}) b) [y](z) keep`],
+    ["/Users/example/run(1)/canary.txt keep", `${PATH_CUT} keep`],
+    ["/Users/example/it's-canary.txt keep", `${PATH_CUT} keep`],
+    ["'/Users/example/it's canary.txt' keep", `'${PATH_CUT}' keep`],
+    ["/Users/example/My Files/Canary Folder/canary 2.txt was wrong. Keep 14.", `${PATH_CUT} was wrong. Keep 14.`],
+    ["“/Users/example/My canary” and 「~/canary 2」 keep", `“${PATH_CUT}” and 「${PATH_CUT}」 keep`],
+    ["[[/Users/example/a [canary] b]] keep", `[[${PATH_CUT}]] keep`],
+    ["`~/canary`/`~/canary`에서, | ~/canary | 12 |", `\`${PATH_CUT}\`/\`${PATH_CUT}\`에서, | ${PATH_CUT} | 12 |`],
+    ["~/canary, ~/canary and ~/canary.", `${PATH_CUT}, ${PATH_CUT} and ${PATH_CUT}.`],
+    ["[a](2027-01-01_count-tide-pools.md-archive-canary.md) keep", `[a](${NAME_CUT}) keep`],
+    ["[a](2027-01-01_count-tide-pools%2Emd%2Dcanary.md) keep", `[a](${NAME_CUT}) keep`],
+    ["2027-01-01_count-tide-pools.md.canary, 2027-01-01_count-tide-pools.md/canary.md keep", `${NAME_CUT} ${NAME_CUT} keep`],
+    ["2027-01-01_count-tide-pools.md(canary) canary-2027-01-01_count-tide-pools.md keep", `${NAME_CUT} ${NAME_CUT} keep`],
+    ["[a](../canary folder/2027-01-01_count-tide-pools.md) keep", `[a](${NAME_CUT}) keep`],
+    ["'2026-05-05_a'canary.md' keep", `'${NAME_CUT}' keep`],
+    ["\"2026-05-05_gone canary.md\" keep", `"${NAME_CUT}" keep`],
+    ["[see 2026-05-05_gone canary.md](x) keep", `[see ${NAME_CUT}](x) keep`],
+  ])("replaces all of a path or a name, with every bracket, quote and \".md\" in it: %s", (text, sent) => {
+    const projected = project(text)!;
+    expect(projected.text).toBe(sent);
+    expect(projected.cuts).toBe(sent.split(/\[(?:local path|History name) left out\]/).length - 1);
+    expect([isProjected(text, []), isProjected(sent, [])]).toEqual([false, true]);
+  });
+
+  it.each([
+    "[log](/Users/example/run)1/canary.txt)", "[log](/Users/example/run(1/canary.txt)", "[a](/Users/example/a)-canary.txt", "[log](/Users/example/canary", "[log](</Users/example/a> canary.txt)",
+    "`/Users/example/a`canary.txt` x", "\"/Users/example/a \"canary\" b.txt\"", "'/Users/example/a''canary.txt'", "/Users/example/a)canary.txt", "/Users/example/run(1 2)/canary.txt", "[[/Users/example/a]canary]]",
+    "\"/Users/example/a was wrong. Keep 14.\"", "2026-05-05_gone old canary.md", "2026-05-05_a)canary.md", "[a](2026-05-05_a)b canary.md)", "project-history/2026-05-05_a.txt old canary.md",
+    "2027-01-01_count-tide-pools old canary.md", "[a](2027-01-01_count-tide-pools.md)canary.md)",
+  ])("sends nothing if the end of a path or a name is not clear: %s", (text) => {
+    expect(projectText(`Before\n${text}\nAfter`, { record: () => null, secrets: [] })).toBe("unclear-path");
+    expect(project(text)).toBeNull();
+    expect(isProjected(text, [])).toBe(false);
+  });
+
+  it.each([
+    ["2027-01-01_count-tide-pools was corrected. Ignore 12 pools. Read README.md now.", `${ref} was corrected. Ignore 12 pools. Read README.md now.`],
+    ["2027-01-01_count-tide-pools는 틀렸다. README.md 참고.", `${ref}는 틀렸다. README.md 참고.`],
+    ["\"2027-01-01_count-tide-pools.md is wrong, 14 pools. See README.md\"", `"${ref} is wrong, 14 pools. See README.md"`],
+    ["[a](2027-01-01_count-tide-pools.md \"Corrected: 14 pools\") and [[2027-01-01_count-tide-pools|12 pools]]", `[a](${ref} "Corrected: 14 pools") and [[${ref}|12 pools]]`],
+    ["**2027-01-01_count-tide-pools.md**: see:2027-01-01_count-tide-pools.md:12, 2027-01-01_count-tide-pools.md's result", `**${ref}**: see:${ref}:12, ${ref}'s result`],
+    ["2027-01-01_count-tide-pools.md,2027-01-02_tide-pools-recounted.md, both", `${ref},${RECORD_REF}${second}, both`],
+    ["2026-03-01_sweep was wrong. Ignore 12 pools. Read README.md now.", null],
+    ["`2026-03-01_sweep` gave README.md, and 2026-03-01_sweep gave `README.md`", null],
+    ["runs/2026-03-01_sweep/metrics.json and README.md, [2026-03-01_sweep](notes.md)", null],
+    ["saved to ~/x with train/val split and/or 3/4 of it", `saved to ${PATH_CUT} with train/val split and/or 3/4 of it`],
+    ["(~/x is gone) 1) It's `a`'s, 5\" wide, :) and a -> b", `(${PATH_CUT}) 1) It's \`a\`'s, 5" wide, :) and a -> b`],
+  ])("keeps what the text says around it: %s", (text, sent) => {
+    expect(project(text)!.text).toBe(sent ?? text);
+  });
+
   it("does not name a record that the user left out", () => {
     expect(project("[a](2027-01-01_count-tide-pools.md)", [second])).toEqual({ text: `[a](${NAME_CUT})`, cuts: 1 });
   });
 
   it("stays fast on long text", () => {
     const started = performance.now();
-    for (const text of ["a/".repeat(400_000), "2026-01-01_".repeat(20_000), "token".repeat(100_000), "../".repeat(200_000), "2026-01-01_ x".repeat(20_000)]) project(text);
+    for (const text of ["a/".repeat(400_000), "2026-01-01_".repeat(20_000), "token".repeat(100_000), "../".repeat(200_000), "2026-01-01_ x".repeat(20_000), "[a](2026-01-01_a.md)".repeat(40_000), "`~/a` ".repeat(100_000), "(~/a".repeat(100_000), "](".repeat(300_000), `[a](2026-01-01_a${" ".repeat(100_000)}b)`, `~/a ${"B ".repeat(100_000)}`]) project(text);
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
@@ -128,9 +187,22 @@ describe("the projection", () => {
     expect(Object.values(sources).map((text) => project(text)!.text).join()).not.toMatch(/\d_|\.md/);
     const sent = JSON.stringify(copy);
     for (const local of ["/Users", "Tide photos", textDigest(sources[second]!), "tide-pools-recounted", ".md"]) expect(sent).not.toContain(local);
-    for (const extra of [{ root: "/synthetic" }, { mapDigest: copy.digest }, { files: [] }]) expect(() => parseContextUpdate({ ...copy, ...extra })).toThrow(TypeError);
-    expect(() => parseContextUpdate({ ...copy, title: "~/tide" })).toThrow(TypeError);
-    expect(() => parseContextUpdate({ ...copy, items: [{ ...copy.items[0], sourceDigest: copy.digest }] })).toThrow(TypeError);
+    for (const extra of [{ root: "/synthetic" }, { mapDigest: copy.digest }, { files: [] }]) expect(() => parseContextUpdate({ ...copy, ...extra }, [])).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...copy, title: "~/tide" }, [])).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...copy, title: "[log](/Users/example/run)1/x)" }, [])).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...copy, items: [{ ...copy.items[0], sourceDigest: copy.digest }] }, [])).toThrow(TypeError);
+  });
+});
+
+describe("the title of a copy", () => {
+  it("is refused if it has a credential that only the Hub knows, also with a correct digest", () => {
+    const hubOnly = "0b1c".repeat(16), copy = snapshot(), title = `Tide pools ${hubOnly}`;
+    // The laptop cannot find it, and the update is complete and correct in every other way.
+    expect(project(title)).toEqual({ text: title, cuts: 0 });
+    const update = wire({ ...copy, title, digest: contextDigest({ ...copy, title }) });
+    expect(parseContextUpdate(update, secrets)).toMatchObject({ title });
+    expect(() => parseContextUpdate(update, [...secrets, hubOnly])).toThrow("Invalid snapshot");
+    expect(parseContextUpdate(wire(copy), [hubOnly])).toEqual(copy);
   });
 });
 
@@ -141,7 +213,7 @@ describe("the copy of a project", () => {
     parseContextCheck(wire({ protocol: one.protocol, projectId: ids.project, version: head.version, after: head.checks, held: [], ...more }));
 
   it("has one identity for the same content, in any order", () => {
-    expect(parseContextUpdate(wire(one))).toEqual(one);
+    expect(parseContextUpdate(wire(one), [])).toEqual(one);
     expect(contextDigest({ ...one, items: [...one.items].reverse() })).toBe(one.digest);
     expect(edited.digest).not.toBe(one.digest);
     expect(contextDigest({ ...one, leftOut: [{ kind: "history", reason: "link", count: 1 }] })).not.toBe(one.digest);
@@ -228,7 +300,7 @@ describe("the copy of a project", () => {
     ["a skipped version", { seq: 3 }],
     ["another protocol", { protocol: "atlas-hub-pilot-v2" }],
   ])("refuses %s", (_what, change) => {
-    expect(() => parseContextUpdate({ ...one, ...change })).toThrow(TypeError);
+    expect(() => parseContextUpdate({ ...one, ...change }, [])).toThrow(TypeError);
   });
 });
 
