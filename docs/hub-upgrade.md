@@ -43,6 +43,21 @@ Keep the Hub service runtime and the source executable separate when needed.
 The probe cannot verify backups, transfer authority, data compatibility or
 recovery. Rehearse the [offline transfer and return](hub-access.md) separately.
 
+## Private phone package
+
+The packaging script builds `dist/web` and `dist/phone-research` separately.
+The release inventory includes `vite.phone-research.config.ts`, the private
+HTML and the generated scripts, styles, fonts and font licenses. Never copy
+the private page into the ordinary site or expose the package directory.
+
+After authenticating the archive and checking the release, a future caller
+can use `loadResearchPage(canonicalReleaseRoot)` from `server/researchPage.ts`.
+It returns the HTML and a map keyed by exact names relative to
+`/phone/research/` for the `ResearchPage` interface. Loading fails closed
+on missing, mismatched, unsafe or extra private assets. An older service
+release with no phone build remains usable for service rollback. It cannot
+supply the private page. No listener or grant is enabled by packaging.
+
 ## Service check inputs
 
 1. Use a trusted copy of the checker and its sibling modules from the approved
@@ -74,6 +89,19 @@ and 64 lowercase hexadecimal characters per fingerprint. Never copy a value
 from the plist being checked or supply a credential. Omit fields for absent
 settings. A missing, extra or mismatched pin blocks the upgrade. Do not
 enable a relay or remove an existing pin to pass this check.
+
+After transfer, a mounted Hub can also have the following three settings.
+They remain unsupported by this checker until the operator can supply all
+three independent expectations from the approved transfer records.
+
+| Setting | Required independent expectation |
+| --- | --- |
+| `AM_HUB_DIRECTORY_IMAGE` | Absolute private path of the approved directory projection on the Hub |
+| `AM_HUB_DIRECTORY_SHA256` | SHA-256 of the exported directory projection |
+| `AM_HUB_WORKSTREAMS_SHA256` | SHA-256 of the paired workstream generation |
+
+Preserve those settings and stop for review. Reading the expected values
+from the LaunchAgent under inspection would not verify them.
 
 Example with invented values for a Hub with local enrollment and control enabled
 
@@ -128,7 +156,8 @@ bootstrap configuration plus the supplied pins. Custom keys, ambiguous
 XML and other formats need manual review. The saved backup must match the
 original **byte for byte**, even if reformatting would preserve its meaning.
 Keep both releases, checked subdirectories, profile and LaunchAgents folders
-owned by the operator without group or other write access. It checks only
+owned by the operator without group or other write access. The same rule
+applies to checked files, including the inventory and runtime dependencies. It checks only
 owner, permissions and file metadata for the registry and token. It checks
 the inventory against extracted bytes, selected runtime helpers, web entry
 points and release-local ws files and version. Older fallbacks without a

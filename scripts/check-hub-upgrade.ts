@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { loadResearchPage, phoneFile } from "../server/researchPage.ts";
 
 const label = "local.agent-manager.hub";
 const sha = /^[0-9a-f]{40}$/;
@@ -56,6 +57,7 @@ function bytes(file: string, max = 16 * 1024 * 1024) {
   try {
     const stat = fstatSync(fd);
     requireCheck(stat.dev === info.dev && stat.ino === info.ino && stat.size > 0 && stat.size <= max, "Invalid or changing file.");
+    requireCheck(stat.uid === process.getuid?.() && !(stat.mode & 0o022), "Use owner-controlled files without group or other write access.");
     return readFileSync(fd);
   } finally { closeSync(fd); }
 }
@@ -70,15 +72,25 @@ const required = [
 // SHA256SUMS detects missing or damaged extracted files. Authenticate the archive separately before extraction.
 function verifyFiles(dir: string, assets: string[], checkParents: (name: string) => void) {
   const seen = new Set<string>();
+  const config = "vite.phone-research.config.ts", phone = "dist/phone-research/";
+  // Older service packages have neither the private build nor its Vite configuration.
+  let hasPage = ["dist/phone-research", config].some(path => lstatSync(join(dir, path), { throwIfNoEntry: false }));
   for (const line of bytes(join(dir, "SHA256SUMS"), 2_000_000).toString().trimEnd().split("\n")) {
     const match = /^([a-f0-9]{64})  ([A-Za-z0-9._/-]+)$/.exec(line);
     const name = match?.[2];
-    requireCheck(name && /^(?:REVISION|package(?:-lock)?\.json|(?:dist\/web|server|shared|config|scripts)\/.+)$/.test(name) &&
+    const privateAsset = name?.startsWith(phone) && phoneFile(name.slice(phone.length));
+    if (privateAsset || name === config) hasPage = true;
+    requireCheck(name && (privateAsset || name === config || /^(?:REVISION|package(?:-lock)?\.json|(?:dist\/web|server|shared|config|scripts)\/.+)$/.test(name)) &&
       !name.split("/").some(part => !part || part === "." || part === "..") && !seen.has(name), "Malformed release inventory.");
     seen.add(name);
     checkParents(name);
     const actual = createHash("sha256").update(bytes(join(dir, name))).digest("hex");
     requireCheck(actual === match![1], "Release checksum mismatch. Verify the archive and extract a clean copy.");
+  }
+  if (hasPage) {
+    requireCheck(seen.has(config) && seen.has("server/researchPage.ts"), "Incomplete private research build inventory.");
+    try { loadResearchPage(dir); }
+    catch { throw new Stop("Missing, unsafe or mismatched private research page. Verify the approved Hub archive."); }
   }
   // Legacy releases without an inventory predate the packaged recovery commands.
   const tools = ["scripts/check-hub-upgrade.ts", "scripts/hub-machine-registry.ts", "scripts/hub-coordinator.ts"];
@@ -110,9 +122,11 @@ function release(dir: string, revision: string, stage: boolean) {
     const info = lstatSync(join(dir, name));
     requireCheck(info.isFile() && info.nlink === 1 && info.size && realpathSync.native(join(dir, name)) === join(dir, name),
       "Missing or linked runtime asset.");
+    requireCheck(info.uid === process.getuid?.() && !(info.mode & 0o022), "Unsafe runtime asset ownership or write permissions.");
     if (name.endsWith("/open") || name.endsWith(".sh")) requireCheck(info.mode & 0o100, "Runtime helper lost executable permission.");
   }
   const web = bytes(join(dir, "dist/web/index.html")).toString();
+  requireCheck(!web.includes("/phone/research/"), "Keep the private research page outside the ordinary site.");
   const assets = Array.from(web.matchAll(/(?:src|href)="(\/(?:assets|fonts)\/[a-zA-Z0-9._-]+)"/g), m => "dist/web" + m[1]);
   requireCheck(assets.some(f => f.endsWith(".js")) && assets.some(f => f.endsWith(".css")), "Missing built web entry points.");
   for (const file of assets) { checkParents(file); bytes(join(dir, file)); }
