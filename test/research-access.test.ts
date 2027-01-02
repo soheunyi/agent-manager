@@ -402,6 +402,25 @@ describe("a project that was removed", () => {
     expect(ran).toBe(false);
     expect(grants.list()).toHaveLength(1);
     expect(ask(gate, call(one.token), tides, "read")).toBe("done");
+    // One project without an answer stops the others too, because each check looks at every grant.
+    projects.set(birds, "first");
+    owner.grant(one.credential.id, birds, "read");
+    let known = false;
+    const partly: ResearchSources = { ...sources, projectEpoch: (id) => {
+      if (id === birds && !known) throw new Error("not loaded");
+      return projects.get(id) ?? null;
+    } };
+    const half = researchGate(config, origin, partly);
+    const halfOwner = researchOwner(partly);
+    expect(() => half.enter(call(one.token), { project: tides, scope: "read" }, () => { ran = true; })).toThrow("not loaded");
+    expect(() => half.projects(call(one.token))).toThrow("not loaded");
+    expect(() => halfOwner.change(() => { ran = true; })).toThrow("not loaded");
+    expect(ran).toBe(false);
+    known = true;
+    expect(half.projects(call(one.token))).toEqual({ ok: true, value: [tides, birds].sort() });
+    known = false;
+    expect(halfOwner.revoke(one.credential.id, birds)).toBe(1);
+    expect(ask(half, call(one.token), tides, "read")).toBe("done");
     // Taking access away does not depend on that answer.
     const owner2 = researchOwner({ ...sources, projectEpoch: () => { throw new Error("not loaded"); } });
     expect(owner2.revoke(one.credential.id)).toBe(1);
