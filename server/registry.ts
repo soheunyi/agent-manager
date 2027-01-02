@@ -1523,7 +1523,7 @@ export class Registry {
       this.db.exec("rollback");
       throw err;
     }
-    this.atlas.notifyBindings("bindings");
+    this.atlas.notifyBindings({ kind: "delete", projectId: id });
   }
 
   /** Throws when this agent cannot join a workstream as Main or as the chat of an Idea. */

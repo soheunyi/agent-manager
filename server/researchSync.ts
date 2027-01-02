@@ -270,6 +270,17 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
   }
 
   return {
+    committed(projectId: string, choice: Required<Project> | null, deferred: boolean) {
+      checkOpen();
+      if (choice) {
+        const item = inventory({ state: "complete", sourceGeneration: 1, projects: [choice] }, home);
+        const fingerprint = item?.fingerprints.get(projectId);
+        if (!fingerprint) throw new Error("Invalid committed selection");
+        return queue.selection(projectId, fingerprint, deferred ? null : rootIdentity(choice.root), deferred);
+      } else {
+        return queue.selection(projectId, null, null, deferred);
+      }
+    },
     refresh,
     get sourceGeneration() { return queue.sourceGeneration; },
     suspend() {

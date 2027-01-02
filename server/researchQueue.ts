@@ -143,7 +143,7 @@ export class ResearchQueue {
 
   private bind(projectId: string, old: Binding | undefined, fingerprint: string | null, enabled: number,
     identity: string | null) {
-    if (old && old.fingerprint === fingerprint && old.enabled === enabled) return;
+    if (old && old.fingerprint === fingerprint && old.identity === identity && old.enabled === enabled) return;
     if (old) {
       this.db.prepare("DELETE FROM pending WHERE projectId=? AND kind!='revoke'").run(projectId);
       // A new binding cannot get past an unacknowledged revoke. Further offline transitions
@@ -156,6 +156,18 @@ export class ResearchQueue {
     this.db.prepare(`INSERT INTO bindings VALUES(?,?,?,?,?) ON CONFLICT(projectId) DO UPDATE SET
       fingerprint=excluded.fingerprint, identity=excluded.identity, enabled=excluded.enabled, generation=excluded.generation`)
       .run(projectId, fingerprint, identity, enabled, randomUUID());
+  }
+
+  // An observed commit can prove one choice or detach while the rest of
+  // the inventory is unusable. Never enumerate or retire other projects here.
+  selection(projectId: string, fingerprint: string | null, identity: string | null, deferred: boolean) {
+    return this.write(() => {
+      const old = this.db.prepare("SELECT * FROM bindings WHERE projectId=?").get(projectId) as unknown as Binding | undefined;
+      if (!old && fingerprint === null) return false;
+      if (old?.fingerprint === fingerprint && (deferred || old.identity === identity)) return false;
+      this.bind(projectId, old, fingerprint, old?.enabled ?? 1, identity);
+      return true;
+    });
   }
 
   reconcile(source: number, digest: string, fingerprints: Map<string, string>, identify: (id: string) => string | null) {

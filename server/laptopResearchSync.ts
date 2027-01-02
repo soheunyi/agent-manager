@@ -1,5 +1,6 @@
 // Explicit pre-cutover composition. Borrow the live Registry connection. The fallback
 // index is a different view: it can omit missing folders and cannot prove a detach.
+import type { BindingEvent } from "./atlasStore.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { requireLocalRegistry } from "./machineRegistry.ts";
 import type { Registry } from "./registry.ts";
@@ -53,7 +54,33 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
   let lastSelection: string | undefined;
   let source: number;
 
+  const changes = new Map<string, { kind: Exclude<BindingEvent, "close">["kind"]; deferred: boolean }>();
+  function recordChanges() {
+    if (!changes.size) return;
+    checkLaptop(db);
+    for (const [projectId, event] of changes) {
+      let changed = false;
+      const exists = db.prepare("SELECT 1 FROM main.workstreams WHERE id=?").get(projectId);
+      if (event.kind === "delete") {
+        if (!exists) changed = sync.committed(projectId, null, event.deferred);
+      } else if (exists) {
+        const row = db.prepare("SELECT root,chosen_at FROM main.atlas_projects WHERE workstream_id=?").get(projectId);
+        if (event.kind === "forget" && !row) changed = sync.committed(projectId, null, event.deferred);
+        if (event.kind === "choose" && row && typeof row.root === "string" &&
+            typeof row.chosen_at === "number" && Number.isSafeInteger(row.chosen_at)) {
+          changed = sync.committed(projectId, { projectId, root: row.root, chosenAt: row.chosen_at }, event.deferred);
+        }
+      }
+      changes.delete(projectId);
+      if (changed) lastSelection = undefined;
+    }
+  }
+
   function bindings(): ResearchInventory {
+    try { recordChanges(); } catch (error) {
+      for (const event of changes.values()) event.deferred = true;
+      throw error;
+    }
     const projects = readSelection(db);
     if (!projects) return { state: "partial" };
     // Never use chosen_at as a high-water mark. Clocks can move back and
@@ -133,6 +160,7 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
 
   function close() {
     if (closed) return;
+    try { recordChanges(); } catch { /* An unresolved transaction grants nothing. */ }
     closed = true;
     status = "closed";
     unsubscribe();
@@ -140,8 +168,14 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
   }
 
   const unsubscribe = registry.atlas.observeBindings(event => {
-    if (event === "close") close();
-    else void refresh();
+    if (event === "close") return close();
+    // A surrounding transaction can still roll back. Defer until committed
+    // state is visible and never acquire a directory identity retrospectively.
+    changes.set(event.projectId, { kind: event.kind, deferred: db.isTransaction });
+    if (db.isTransaction) {
+      suspend();
+      queueMicrotask(() => { if (!closed && !db.isTransaction && changes.size) void refresh(); });
+    } else void refresh();
   });
   await refresh();
   return {
