@@ -50,21 +50,13 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export interface SealedLegacyProfile {
-  readonly kind: "sealed";
-  readonly holdId: string;
-  readonly backupSha256: string;
-  readonly stateDigest: string;
-  readonly seedSha256: string;
-  readonly challenge: string;
-  readonly sourceMarker: string;
+  readonly kind: "sealed"; readonly holdId: string; readonly backupSha256: string;
+  readonly stateDigest: string; readonly seedSha256: string; readonly challenge: string; readonly sourceMarker: string;
 }
 
 export interface LaptopFallbackProjectEntry {
-  readonly projectId: string;
-  readonly name?: string;
-  readonly root: string;
-  readonly notePath: string;
-  readonly historyPath: string | null;
+  readonly projectId: string; readonly name?: string; readonly root: string;
+  readonly notePath: string; readonly historyPath: string | null;
 }
 
 export interface LaptopFallbackProjectIndex {
@@ -73,61 +65,31 @@ export interface LaptopFallbackProjectIndex {
 }
 
 export interface LaptopFallbackConfig {
-  readonly enabled: boolean;
-  readonly ready: boolean;
-  readonly host: string | null;
-  readonly port: number | null;
-  readonly configError: string | null;
+  readonly enabled: boolean; readonly ready: boolean; readonly host: string | null;
+  readonly port: number | null; readonly configError: string | null;
 }
 
 export interface LaptopFallbackHealth {
-  readonly ok: boolean;
-  readonly mode: "laptop-fallback";
-  readonly authority: "hub-sealed";
-  readonly hubRequired: false;
-  readonly legacyRegistry: {
-    readonly sealed: boolean;
-    readonly writable: false;
-    readonly openedForWrite: false;
-    readonly holdId: string | null;
-    readonly backupSha256: string | null;
-  };
-  readonly capabilities: {
-    readonly notesRead: boolean;
-    readonly notesWrite: boolean;
-    readonly historyRead: boolean;
-    readonly sourceRead: boolean;
-    readonly sourceOpen: boolean;
-    readonly sharedCoordination: false;
-    readonly agentMutations: false;
-    readonly dispatch: false;
-  };
-  readonly projectCount: number;
-  readonly error?: string;
+  readonly ok: boolean; readonly mode: "laptop-fallback"; readonly authority: "hub-sealed"; readonly hubRequired: false;
+  readonly legacyRegistry: { readonly sealed: boolean; readonly writable: false; readonly openedForWrite: false; readonly holdId: string | null; readonly backupSha256: string | null };
+  readonly capabilities: { readonly notesRead: boolean; readonly notesWrite: boolean; readonly historyRead: boolean; readonly sourceRead: boolean; readonly sourceOpen: boolean; readonly sharedCoordination: false; readonly agentMutations: false; readonly dispatch: false };
+  readonly projectCount: number; readonly error?: string;
 }
 
 export interface LaptopFallbackProjectSummary {
-  readonly projectId: string;
-  readonly name: string;
-  readonly root: string;
-  readonly historyBound: boolean;
+  readonly projectId: string; readonly name: string; readonly root: string; readonly historyBound: boolean;
 }
 
 export interface LaptopFallbackHandlerOptions {
-  readonly home: string;
-  readonly token: string;
-  readonly projectIndex: LaptopFallbackProjectIndex;
-  readonly allowedHosts: ReadonlySet<string>;
-  readonly open?: OpenFileDeps["open"];
-  readonly platform?: string;
-  readonly lockWaitMs?: number;
-  readonly inspectSeal?: () => SealedLegacyProfile;
+  readonly home: string; readonly token: string; readonly projectIndex: LaptopFallbackProjectIndex;
+  readonly allowedHosts: ReadonlySet<string>; readonly open?: OpenFileDeps["open"];
+  readonly platform?: string; readonly lockWaitMs?: number;
+  readonly inspectSeal?: () => SealedLegacyProfile; readonly pinnedSeal?: SealedLegacyProfile;
 }
 
 export interface LaptopFallbackServerOptions {
   /** Must be explicitly true so fallback wiring remains disabled outside tests. */
-  readonly enabled: boolean;
-  readonly home: string;
+  readonly enabled: boolean; readonly home: string;
   readonly projectIndex: LaptopFallbackProjectIndex | readonly LaptopFallbackProjectEntry[];
   /** Optional local bearer token (>= 32 chars); otherwise read strictly read-only from ~/.config/agent-manager/token. */
   readonly token?: string;
@@ -135,17 +97,12 @@ export interface LaptopFallbackServerOptions {
   readonly host?: string;
   /** Loopback port 0..65535 (default 0). */
   readonly port?: number;
-  readonly open?: OpenFileDeps["open"];
-  readonly platform?: string;
-  readonly lockWaitMs?: number;
+  readonly open?: OpenFileDeps["open"]; readonly platform?: string; readonly lockWaitMs?: number;
 }
 
 export interface LaptopFallbackServer {
-  readonly host: string;
-  readonly port: number;
-  readonly baseUrl: string;
-  readonly sealed: SealedLegacyProfile;
-  readonly isListening: boolean;
+  readonly host: string; readonly port: number; readonly baseUrl: string;
+  readonly sealed: SealedLegacyProfile; readonly isListening: boolean;
   close(): Promise<void>;
 }
 
@@ -469,6 +426,34 @@ function checkOriginAndFetchSite(req: http.IncomingMessage, normalizedHost: stri
   return null;
 }
 
+class FallbackSealError extends RegistryError {
+  readonly code = "legacy_registry_unsealed" as const;
+  constructor(message: string) { super(503, message); }
+}
+
+const isSameSeal = (a: SealedLegacyProfile, b: SealedLegacyProfile): boolean =>
+  a.kind === "sealed" && b.kind === "sealed" && a.holdId === b.holdId && a.backupSha256 === b.backupSha256 &&
+  a.stateDigest === b.stateDigest && a.seedSha256 === b.seedSha256 && a.challenge === b.challenge && a.sourceMarker === b.sourceMarker;
+
+function sameOrInsidePath(target: string, folder: string, caseInsensitive: boolean): boolean {
+  const t = caseInsensitive ? target.toLowerCase() : target;
+  const f = caseInsensitive ? folder.toLowerCase() : folder;
+  return t === f || t.startsWith(f + path.sep);
+}
+
+async function assertNotUnboundHistoryTarget(real: string, canonicalRoot: string, platform: string): Promise<void> {
+  const ci = platform === "darwin";
+  const literalHistory = path.join(canonicalRoot, "project-history");
+  if (sameOrInsidePath(real, literalHistory, ci)) throw new RegistryError(403, "project history is not bound for this project");
+  try {
+    const realHistory = await fs.realpath(literalHistory);
+    if (sameOrInsidePath(real, realHistory, ci)) throw new RegistryError(403, "project history is not bound for this project");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw new RegistryError(403, "project history is not bound for this project");
+  }
+}
+
 /** Isolated loopback HTTP handler for Phase 5 sealed-registry laptop fallback. */
 export function createLaptopFallbackHandler(
   options: LaptopFallbackHandlerOptions,
@@ -479,6 +464,20 @@ export function createLaptopFallbackHandler(
   const platform = options.platform ?? process.platform;
   const lockWaitMs = options.lockWaitMs;
   const inspectSeal = options.inspectSeal ?? (() => inspectSealedLegacyProfile(realHome));
+  const pinnedSeal = options.pinnedSeal;
+
+  const assertIdenticalSeal = (expected: SealedLegacyProfile): SealedLegacyProfile => {
+    let current: SealedLegacyProfile;
+    try {
+      current = inspectSeal();
+    } catch {
+      throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
+    }
+    if (!isSameSeal(expected, current)) {
+      throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+    }
+    return current;
+  };
 
   const lookupEntry = (projectId: string): LaptopFallbackProjectEntry => {
     const raw = options.projectIndex.get(projectId);
@@ -502,7 +501,11 @@ export function createLaptopFallbackHandler(
     if (from === "record" && (await verifyHistoryLocation(entry.historyPath, entry.root)) === null) {
       throw new RegistryError(404, "project history is not available for this project");
     }
-    return sourcePath(entry.root, validateWrittenSourcePath(written), from);
+    const real = await sourcePath(entry.root, validateWrittenSourcePath(written), from);
+    if (entry.historyPath === null) {
+      await assertNotUnboundHistoryTarget(real, entry.root, platform);
+    }
+    return real;
   };
 
   const viewProject = async (projectId: string): Promise<AtlasView> => {
@@ -558,11 +561,18 @@ export function createLaptopFallbackHandler(
       return sendJson(res, 401, { error: "unauthorized" }, { "www-authenticate": 'Bearer realm="agent-manager-fallback"' });
     }
 
-    // Fail closed if the legacy registry seal was lifted or tampered with after startup.
-    let sealed: SealedLegacyProfile | null = null;
-    try { sealed = inspectSeal(); } catch {
+    // Fail closed if the legacy registry seal was lifted, tampered with, or replaced.
+    let sealed: SealedLegacyProfile;
+    try {
+      const current = inspectSeal();
+      if (pinnedSeal && !isSameSeal(pinnedSeal, current)) {
+        throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+      }
+      sealed = current;
+    } catch (err) {
+      const message = err instanceof FallbackSealError ? err.message : "legacy registry is no longer sealed";
       if (url.pathname === "/api/fallback/health" && method === "GET") {
-        return sendJson(res, 503, buildHealth(null, "legacy registry is no longer sealed"));
+        return sendJson(res, 503, buildHealth(null, message));
       }
       return sendJson(res, 503, { error: "legacy registry is no longer sealed; fallback stopped serving", code: "legacy_registry_unsealed" });
     }
@@ -579,6 +589,7 @@ export function createLaptopFallbackHandler(
           try { entry = normalizeEntry(raw); } catch { throw new RegistryError(409, "project index binding is invalid"); }
           return { projectId: entry.projectId, name: entry.name?.trim() || path.basename(entry.root), root: entry.root, historyBound: entry.historyPath !== null };
         });
+        assertIdenticalSeal(sealed);
         return sendJson(res, 200, { mode: "laptop-fallback", projects });
       }
       if (url.pathname === "/api/open-file") {
@@ -594,35 +605,52 @@ export function createLaptopFallbackHandler(
         }
         if (sub === "") {
           if (method !== "GET") return sendJson(res, 405, { error: "method not allowed" }, { allow: "GET" });
-          return sendJson(res, 200, await viewProject(projectId));
+          const view = await viewProject(projectId);
+          assertIdenticalSeal(sealed);
+          return sendJson(res, 200, view);
         }
         if (sub === "/map") {
           if (method !== "PUT") return sendJson(res, 405, { error: "method not allowed" }, { allow: "PUT" });
           if (platform !== "darwin") throw new RegistryError(501, "a map can be saved only when the Agent Manager runs on a Mac");
           const body = await readJsonObject(req, MAX_MAP_BYTES * 2);
+          assertIdenticalSeal(sealed);
           const entry = await resolveProject(projectId, body.root);
           const noteFile = await verifyNoteLocation(entry.notePath, entry.root, realHome);
-          return sendJson(res, 200, await saveMap(noteFile, body.revision, body.map, lockWaitMs));
+          assertIdenticalSeal(sealed);
+          const saved = await saveMap(noteFile, body.revision, body.map, lockWaitMs, () => {
+            assertIdenticalSeal(sealed);
+          });
+          return sendJson(res, 200, saved);
         }
         if (sub === "/source") {
           if (method !== "GET") return sendJson(res, 405, { error: "method not allowed" }, { allow: "GET" });
           const entry = await resolveProject(projectId, url.searchParams.get("root") ?? undefined);
           const real = await resolveSourceRealPath(entry, url.searchParams.get("path"), url.searchParams.get("from"));
-          return sendJson(res, 200, await readSource(entry.root, real));
+          const src = await readSource(entry.root, real);
+          assertIdenticalSeal(sealed);
+          return sendJson(res, 200, src);
         }
         if (sub === "/source/open") {
           if (method !== "POST") return sendJson(res, 405, { error: "method not allowed" }, { allow: "POST" });
           if (platform !== "darwin") throw new RegistryError(501, "files can be opened only when the Agent Manager runs on a Mac");
           const body = await readJsonObject(req);
+          assertIdenticalSeal(sealed);
           const entry = await resolveProject(projectId, body.root);
           const real = await resolveSourceRealPath(entry, body.path, body.from);
-          // Re-verify the resolved target stays strictly inside the trusted project root right before invoking open.
+          assertIdenticalSeal(sealed);
+          // Re-verify the identical seal and real destination right before invoking open.
           const scopedOpen: OpenFileDeps["open"] = async (args) => {
+            assertIdenticalSeal(sealed);
             const target = args.at(-1);
             if (!target) throw new RegistryError(400, "missing target path");
-            if (!(await fs.realpath(target)).startsWith(entry.root + path.sep)) {
+            const resolved = await fs.realpath(target);
+            if (!resolved.startsWith(entry.root + path.sep)) {
               throw new RegistryError(403, "only files inside the project can be opened here");
             }
+            if (entry.historyPath === null) {
+              await assertNotUnboundHistoryTarget(resolved, entry.root, platform);
+            }
+            assertIdenticalSeal(sealed);
             return open(args);
           };
           return sendJson(res, 200, await openFile(real, [], { home: realHome, open: scopedOpen }));
@@ -632,7 +660,9 @@ export function createLaptopFallbackHandler(
       // Fail closed for all coordination, agent mutation, dispatch, snapshot, and unknown /api/* routes.
       sendJson(res, 403, { error: "shared coordination, agent mutations, and dispatch are disabled in sealed-registry laptop fallback mode", code: "fallback_disabled" });
     } catch (err) {
-      if (err instanceof RegistryError) {
+      if (err instanceof FallbackSealError) {
+        sendJson(res, 503, { error: err.message, code: err.code });
+      } else if (err instanceof RegistryError) {
         sendJson(res, err.status, { error: err.message }, err.status === 413 ? { connection: "close" } : {});
       } else {
         console.error("laptop fallback route failed:", (err as NodeJS.ErrnoException).code ?? (err as Error).name);
@@ -670,6 +700,7 @@ export async function startLaptopFallbackServer(options: LaptopFallbackServerOpt
     open: options.open,
     platform: options.platform,
     lockWaitMs: options.lockWaitMs,
+    pinnedSeal: sealed,
   });
 
   const server = http.createServer((req, res) => {

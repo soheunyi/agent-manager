@@ -160,13 +160,21 @@ async function locked<T>(file: string, waitMs: number, run: () => Promise<T>): P
 
 const changedElsewhere = () => new RegistryError(409, "the map changed elsewhere. Nothing was saved");
 
-export async function saveMap(file: string, revision: unknown, map: unknown, waitMs = 3000): Promise<{ revision: string }> {
+export async function saveMap(
+  file: string,
+  revision: unknown,
+  map: unknown,
+  waitMs = 3000,
+  beforeReplace?: () => void | Promise<void>,
+): Promise<{ revision: string }> {
   if (process.platform !== "darwin") throw new RegistryError(501, "a map can be saved only when the Agent Manager runs on a Mac");
   if (typeof revision !== "string") throw new RegistryError(400, "revision must be a string");
   // Only the first save of a project may create its folder.
   if (revision !== NEW_MAP && !(await readMapBytes(file))) throw changedElsewhere();
+  if (beforeReplace) await beforeReplace();
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   return locked(file, waitMs, async () => {
+    if (beforeReplace) await beforeReplace();
     const before = await readMapBytes(file);
     if (revision !== revisionOf(before)) throw changedElsewhere();
     const old = before && decodeMap(before);
@@ -189,6 +197,7 @@ export async function saveMap(file: string, revision: unknown, map: unknown, wai
       } finally {
         await out.close();
       }
+      if (beforeReplace) await beforeReplace();
       await fs.rename(temp, file);
     } finally {
       await fs.rm(temp, { force: true });

@@ -326,8 +326,9 @@ describe("Phase 5 laptop fallback configuration and startup gates", () => {
     await expect(startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow();
     expect(fs.existsSync(sealed.tokenFile)).toBe(false);
 
-    // Group-readable token fails closed.
-    fs.writeFileSync(sealed.tokenFile, `${sealed.token}\n`, { mode: 0o644 });
+    // Group-readable token fails closed (explicit chmodSync so CI umask 077 does not mask 0o644 to 0o600).
+    fs.writeFileSync(sealed.tokenFile, `${sealed.token}\n`, { mode: 0o600 });
+    fs.chmodSync(sealed.tokenFile, 0o644);
     expect(() => readLocalAuthToken(sealed.home)).toThrow(/Unsafe token/);
     fs.chmodSync(sealed.tokenFile, 0o600);
 
@@ -952,5 +953,319 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
 
     // Legacy registry stayed completely untouched across all probes.
     expect(fingerprint(env.registryFile)).toEqual(registryBefore);
+  });
+
+  it("blocks unbound project-history files for both record-relative and ordinary/alias reads and opens", async () => {
+    const env = createSyntheticProfile("sealed");
+    fs.writeFileSync(path.join(env.noHistoryRoot, "notes.md"), "# Public project note\n");
+    fs.mkdirSync(path.join(env.noHistoryRoot, "sub"), { recursive: true });
+    fs.symlinkSync(
+      path.join(env.noHistoryRoot, "project-history", "2026-03-05_hidden.md"),
+      path.join(env.noHistoryRoot, "alias-hidden.md"),
+    );
+    fs.symlinkSync(
+      path.join(env.noHistoryRoot, "project-history"),
+      path.join(env.noHistoryRoot, "dir-alias"),
+    );
+
+    // Second unbound project whose project-history is itself a symlink to an internal directory.
+    const symHistRoot = path.join(env.home, "sym-hist-project");
+    fs.mkdirSync(path.join(symHistRoot, "real-hist"), { recursive: true });
+    fs.writeFileSync(path.join(symHistRoot, "real-hist", "2026-03-06_secret.md"), "# Secret history\n");
+    fs.symlinkSync(path.join(symHistRoot, "real-hist"), path.join(symHistRoot, "project-history"));
+    fs.symlinkSync(path.join(symHistRoot, "real-hist", "2026-03-06_secret.md"), path.join(symHistRoot, "alias-real.md"));
+
+    const entries: LaptopFallbackProjectEntry[] = [
+      ...env.entries,
+      {
+        projectId: "proj-sym-history",
+        root: symHistRoot,
+        notePath: mapPath(symHistRoot, env.home),
+        historyPath: null,
+      },
+    ];
+    const opened: string[][] = [];
+    const srv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: entries,
+      open: async (args) => { opened.push(args); },
+    });
+    activeServers.push(srv);
+    const auth = { authorization: `Bearer ${env.token}` };
+
+    // Ordinary non-history file in the unbound project still reads and opens normally.
+    const allowedRead = await rawRequest(srv.port, {
+      path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=notes.md`,
+      headers: auth,
+    });
+    expect(allowedRead.status).toBe(200);
+    expect(allowedRead.json.text).toContain("Public project note");
+    const allowedOpen = await rawRequest(srv.port, {
+      method: "POST",
+      path: "/api/atlas/proj-no-history/source/open",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ root: env.noHistoryRoot, path: "notes.md" }),
+    });
+    expect(allowedOpen.status).toBe(200);
+
+    // Record-relative spellings fail 404 for both read and open.
+    for (const rel of ["2026-03-05_hidden.md", "../notes.md"]) {
+      expect(
+        (await rawRequest(srv.port, {
+          path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(rel)}&from=record`,
+          headers: auth,
+        })).status,
+      ).toBe(404);
+      expect(
+        (await rawRequest(srv.port, {
+          method: "POST",
+          path: "/api/atlas/proj-no-history/source/open",
+          headers: { ...auth, "content-type": "application/json" },
+          body: JSON.stringify({ root: env.noHistoryRoot, path: rel, from: "record" }),
+        })).status,
+      ).toBe(404);
+    }
+
+    // Ordinary project-relative paths, parent/dot spellings, case spelling, and symlink aliases all fail 403.
+    const blockedNoHistory = [
+      "project-history/2026-03-05_hidden.md",
+      "./project-history/2026-03-05_hidden.md",
+      "sub/../project-history/2026-03-05_hidden.md",
+      "PROJECT-HISTORY/2026-03-05_hidden.md",
+      "alias-hidden.md",
+      "dir-alias/2026-03-05_hidden.md",
+    ];
+    for (const spelling of blockedNoHistory) {
+      const readRes = await rawRequest(srv.port, {
+        path: `/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=${encodeURIComponent(spelling)}`,
+        headers: auth,
+      });
+      expect(readRes.status, `read ${spelling}`).toBe(403);
+      const openRes = await rawRequest(srv.port, {
+        method: "POST",
+        path: "/api/atlas/proj-no-history/source/open",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ root: env.noHistoryRoot, path: spelling }),
+      });
+      expect(openRes.status, `open ${spelling}`).toBe(403);
+    }
+
+    // Symlinked project-history destination is also excluded whether reached directly or via alias.
+    for (const spelling of ["project-history/2026-03-06_secret.md", "real-hist/2026-03-06_secret.md", "alias-real.md"]) {
+      expect(
+        (await rawRequest(srv.port, {
+          path: `/api/atlas/proj-sym-history/source?root=${encodeURIComponent(symHistRoot)}&path=${encodeURIComponent(spelling)}`,
+          headers: auth,
+        })).status,
+        `sym read ${spelling}`,
+      ).toBe(403);
+      expect(
+        (await rawRequest(srv.port, {
+          method: "POST",
+          path: "/api/atlas/proj-sym-history/source/open",
+          headers: { ...auth, "content-type": "application/json" },
+          body: JSON.stringify({ root: symHistRoot, path: spelling }),
+        })).status,
+        `sym open ${spelling}`,
+      ).toBe(403);
+    }
+    expect(opened).toEqual([[path.join(env.noHistoryRoot, "notes.md")]]);
+  });
+
+  it("revalidates the identical seal after body waits, inside map lock, and before opening on release or replacement", async () => {
+    const replaceSealOnDisk = (authorityFile: string, registryFile: string) => {
+      const nextHold = randomUUID();
+      const nextSeed = randomBytes(32).toString("hex");
+      const nextChallenge = randomBytes(32).toString("hex");
+      const nextSigner = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" });
+      let nextMarker: string;
+      const authDb = new DatabaseSync(authorityFile);
+      try {
+        authDb.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+        authDb.prepare("UPDATE writer SET hold=? WHERE id=1").run(nextHold);
+        authDb.prepare("UPDATE outgoing SET hold=?, seed=?, signer=?, challenge=?").run(nextHold, nextSeed, nextSigner, nextChallenge);
+        nextMarker = sourceMarker(authDb, nextHold);
+        authDb.exec("COMMIT");
+      } finally { authDb.close(); }
+      const regDb = new DatabaseSync(registryFile);
+      try {
+        regDb.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+        regDb.prepare("UPDATE hub_cutover_hold SET id=?").run(nextMarker);
+        regDb.exec("COMMIT");
+      } finally { regDb.close(); }
+    };
+
+    const sendPausedBody = (
+      port: number,
+      opts: { method: "PUT" | "POST"; path: string; token: string; body: string },
+      onPaused: () => void,
+    ): Promise<{ status: number; json: any }> =>
+      new Promise((resolve, reject) => {
+        const split = Math.floor(opts.body.length / 2);
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port,
+            method: opts.method,
+            path: opts.path,
+            headers: {
+              host: `127.0.0.1:${port}`,
+              authorization: `Bearer ${opts.token}`,
+              "content-type": "application/json",
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () => {
+              const text = Buffer.concat(chunks).toString("utf8");
+              resolve({ status: res.statusCode ?? 0, json: JSON.parse(text) });
+            });
+          },
+        );
+        req.on("error", reject);
+        req.write(opts.body.slice(0, split));
+        setTimeout(() => {
+          onPaused();
+          req.end(opts.body.slice(split));
+        }, 60);
+      });
+
+    const holdMapLock = async (lockFile: string) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import fs from "node:fs";
+           const fd = fs.openSync(process.argv[1], fs.constants.O_RDWR | fs.constants.O_CREAT | 0x20, 0o600);
+           process.stdout.write("held\\n");
+           process.stdin.resume();
+           process.stdin.on("end", () => { fs.closeSync(fd); process.exit(0); });`,
+          lockFile,
+        ],
+        { stdio: ["pipe", "pipe", "pipe"] },
+      );
+      await new Promise<void>((resolve) => child.stdout.once("data", () => resolve()));
+      return () => {
+        child.stdin.end();
+        return new Promise<void>((resolve) => child.once("close", () => resolve()));
+      };
+    };
+
+    // 1. Release while blocked reading request body (PUT /map and POST /source/open).
+    for (const mode of ["release", "replace"] as const) {
+      const env = createSyntheticProfile("sealed");
+      const opened: string[][] = [];
+      const srv = await startLaptopFallbackServer({
+        enabled: true,
+        home: env.home,
+        projectIndex: env.entries,
+        open: async (args) => { opened.push(args); },
+      });
+      activeServers.push(srv);
+
+      const mutateSeal = () => {
+        if (mode === "release") {
+          const authDb = new DatabaseSync(env.authorityFile);
+          try { authDb.exec("UPDATE outgoing SET challenge = NULL"); } finally { authDb.close(); }
+        } else {
+          replaceSealOnDisk(env.authorityFile, env.registryFile);
+        }
+      };
+
+      const mapRes = await sendPausedBody(
+        srv.port,
+        {
+          method: "PUT",
+          path: "/api/atlas/proj-drains-01/map",
+          token: env.token,
+          body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [note("n1", "blocked")], edges: [] } }),
+        },
+        mutateSeal,
+      );
+      expect(mapRes.status, `PUT body ${mode}`).toBe(503);
+      expect(mapRes.json.code).toBe("legacy_registry_unsealed");
+      expect(fs.existsSync(mapPath(env.projectRootA, env.home))).toBe(false);
+
+      // Fresh profile for POST /source/open mid-body check.
+      const env2 = createSyntheticProfile("sealed");
+      const opened2: string[][] = [];
+      const srv2 = await startLaptopFallbackServer({
+        enabled: true,
+        home: env2.home,
+        projectIndex: env2.entries,
+        open: async (args) => { opened2.push(args); },
+      });
+      activeServers.push(srv2);
+      const openRes = await sendPausedBody(
+        srv2.port,
+        {
+          method: "POST",
+          path: "/api/atlas/proj-drains-01/source/open",
+          token: env2.token,
+          body: JSON.stringify({ root: env2.projectRootA, path: "paper.pdf" }),
+        },
+        () => {
+          if (mode === "release") {
+            const authDb = new DatabaseSync(env2.authorityFile);
+            try { authDb.exec("UPDATE outgoing SET challenge = NULL"); } finally { authDb.close(); }
+          } else {
+            replaceSealOnDisk(env2.authorityFile, env2.registryFile);
+          }
+        },
+      );
+      expect(openRes.status, `OPEN body ${mode}`).toBe(503);
+      expect(openRes.json.code).toBe("legacy_registry_unsealed");
+      expect(opened2).toEqual([]);
+      expect((await rawRequest(srv2.port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${env2.token}` } })).status).toBe(503);
+    }
+
+    // 2. Release AND replacement while blocked waiting on map.md.lock (rechecked inside map lock before replace).
+    for (const mode of ["release", "replace"] as const) {
+      const env = createSyntheticProfile("sealed");
+      const srv = await startLaptopFallbackServer({
+        enabled: true,
+        home: env.home,
+        projectIndex: env.entries,
+        lockWaitMs: 3000,
+      });
+      activeServers.push(srv);
+      const auth = { authorization: `Bearer ${env.token}`, "content-type": "application/json" };
+
+      const seed = await rawRequest(srv.port, {
+        method: "PUT",
+        path: "/api/atlas/proj-drains-01/map",
+        headers: auth,
+        body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [note("n1", "keep-v1")], edges: [] } }),
+      });
+      expect(seed.status).toBe(200);
+      const rev1 = seed.json.revision as string;
+      const mapFile = mapPath(env.projectRootA, env.home);
+      const beforeBytes = fs.readFileSync(mapFile);
+
+      const releaseLock = await holdMapLock(`${mapFile}.lock`);
+      const pendingSave = rawRequest(srv.port, {
+        method: "PUT",
+        path: "/api/atlas/proj-drains-01/map",
+        headers: auth,
+        body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n1", "must-not-write")], edges: [] } }),
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      if (mode === "release") {
+        const authDb = new DatabaseSync(env.authorityFile);
+        try { authDb.exec("UPDATE outgoing SET challenge = NULL"); } finally { authDb.close(); }
+      } else {
+        replaceSealOnDisk(env.authorityFile, env.registryFile);
+      }
+      await releaseLock();
+
+      const res = await pendingSave;
+      expect(res.status, `PUT lock ${mode}`).toBe(503);
+      expect(res.json.code).toBe("legacy_registry_unsealed");
+      expect(fs.readFileSync(mapFile).equals(beforeBytes)).toBe(true);
+      expect(fs.readdirSync(path.dirname(mapFile)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    }
   });
 });
