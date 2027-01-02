@@ -80,9 +80,12 @@ export interface CaptureFromRegistryOptions {
 }
 export interface SaveLaptopProjectIndexOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope; readonly entries: readonly LaptopProjectBinding[];
+  /** Still-selected bindings skipped due to inaccessible folders; their last persisted identity is preserved. */
+  readonly skipped?: readonly SkippedProjectBinding[];
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
-  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path. */
+  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path.
+   * Callers / future reselection UI must warn the user that existing path-based Research Map notes persist. */
   readonly rebindProjectIds?: readonly string[];
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
@@ -94,7 +97,8 @@ export interface CaptureAndSaveOptions {
     | { readonly kind: "bindings"; readonly bindings: readonly TrustedProjectBindingInput[] };
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
-  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path. */
+  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path.
+   * Callers / future reselection UI must warn the user that existing path-based Research Map notes persist. */
   readonly rebindProjectIds?: readonly string[];
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
@@ -332,13 +336,13 @@ async function verifyNoteParentNotRedirected(notePath: string, canonicalRoot: st
 async function inspectBindingOnDisk(entry: LaptopProjectBinding, realHome: string): Promise<LaptopProjectRootStatus> {
   let lst;
   try { lst = await fs.lstat(entry.root, { bigint: true }); } catch (err) {
-    if (isMissing(err)) return { status: "missing", projectId: entry.projectId, root: entry.root, reason: "project folder does not exist (it may have been renamed or removed)" };
+    if (isMissing(err)) return { status: "missing", projectId: entry.projectId, root: entry.root, reason: "project folder does not exist (it may have been moved or renamed; retry if the original folder returns)" };
     return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project folder cannot be read" };
   }
   if (lst.isSymbolicLink()) return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder was replaced by a symbolic link" };
   if (!lst.isDirectory()) return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project path is no longer a folder" };
   if (lst.dev.toString() !== entry.rootIdentity.dev || lst.ino.toString() !== entry.rootIdentity.ino) {
-    return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder was replaced by a different directory at the same path; explicit rebinding is required" };
+    return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project folder was replaced by a different directory at the same path; explicit rebinding is required (existing path-based Research Map notes persist unless cleared)" };
   }
   try {
     if ((await projectRoot(entry.root, realHome)) !== entry.root) {
@@ -820,6 +824,12 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
       rebindAllowed.add(id);
     }
   }
+  const skippedIds = new Set<string>();
+  if (options.skipped !== undefined) {
+    for (const item of options.skipped) {
+      if (isRecord(item) && validId(item.projectId)) skippedIds.add(item.projectId);
+    }
+  }
 
   const seen = new Set<string>();
   const sortedEntries: LaptopProjectBinding[] = [];
@@ -851,7 +861,9 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
       if (options.expectedGeneration !== 0 || options.expectedRevision !== undefined) {
         throw new LaptopProjectIndexError("stale_write", "Stale index write: expected an existing generation, found none");
       }
-    } else {
+    }
+    const mergedEntries: LaptopProjectBinding[] = [...sortedEntries];
+    if (current !== null) {
       if (current.scope.machineId !== scope.machineId || current.scope.profileDir !== scope.profileDir) {
         throw new LaptopProjectIndexError("scope_mismatch", "Existing project index belongs to another laptop or profile");
       }
@@ -881,6 +893,18 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
           );
         }
       }
+      // Preserve last known directory identity for still-selected bindings that were temporarily
+      // skipped (missing/inaccessible/symlinked), so repeated scans never drop replacement protection
+      // and never treat an inaccessible folder as an explicit removal.
+      for (const skippedId of skippedIds) {
+        if (seen.has(skippedId)) continue;
+        const prev = prevById.get(skippedId);
+        if (prev) mergedEntries.push(validateStoredBinding(prev, realHome));
+      }
+      mergedEntries.sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
+      if (mergedEntries.length > MAX_PROJECTS) {
+        throw new LaptopProjectIndexError("invalid_input", `Project index cannot exceed ${MAX_PROJECTS} projects`);
+      }
     }
 
     const payload: PersistedPayload = {
@@ -889,7 +913,7 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
       generation: options.expectedGeneration + 1,
       sourceGeneration: options.sourceGeneration,
       capturedAt,
-      projects: Object.freeze(sortedEntries),
+      projects: Object.freeze(mergedEntries),
     };
     const nextFile: PersistedFile = { ...payload, revision: computeRevision(payload) };
     const encoded = Buffer.from(`${JSON.stringify(nextFile, null, 2)}\n`, "utf8");
@@ -933,6 +957,7 @@ export async function captureAndSaveLaptopProjectIndex(options: CaptureAndSaveOp
     home: options.home,
     scope: options.scope,
     entries: captured.entries,
+    skipped: captured.skipped,
     expectedGeneration: options.expectedGeneration,
     expectedRevision: options.expectedRevision,
     sourceGeneration: options.sourceGeneration,

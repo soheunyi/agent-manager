@@ -1104,4 +1104,158 @@ finally:
     ).rejects.toMatchObject({ code: "unsafe_path" });
     expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
   });
+
+  it("preserves last known identity for still-selected skipped projects across repeated scans/restarts while allowing original return, true removal, and explicit rebind", async () => {
+    const fx = makeFixture();
+    const regFile = path.join(fx.baseDir, "registry.db");
+    const healthyRoot = path.join(fx.home, "projects", "healthy");
+    fs.mkdirSync(path.join(healthyRoot, "project-history"), { recursive: true });
+    fs.writeFileSync(path.join(healthyRoot, "project-history", "2026-04-04_h.md"), "# Healthy\n");
+
+    // Seed registry with project A and healthy project H; keep A's map.md canary untouched throughout.
+    const [wsA, wsH] = seedRegistry(
+      regFile,
+      [
+        { name: "Drains", root: fx.projectA },
+        { name: "Healthy", root: healthyRoot },
+      ],
+      "delete",
+    );
+    const idA = dirId(fx.projectA);
+    const idB = dirId(fx.projectB);
+    const idH = dirId(healthyRoot);
+    const mapFileA = mapPath(fx.projectA, fx.home);
+    const mapBytesBefore = fs.readFileSync(mapFileA);
+    const mapStatBefore = fs.lstatSync(mapFileA, { bigint: true });
+
+    // Capture 1: both A and H are healthy and bound.
+    const cap1 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+    expect(cap1.skipped).toEqual([]);
+    expect(cap1.index.get(wsA!)?.rootIdentity).toEqual(idA);
+    expect(cap1.index.get(wsH!)?.rootIdentity).toEqual(idH);
+
+    // Move A away (temporarily missing) while registry still selects A and H.
+    const movedA = path.join(fx.scratch, "drains-temporarily-away");
+    fs.renameSync(fx.projectA, movedA);
+
+    // Capture 2 (first absence): skips A, succeeds for H, and PRESERVES A's last known identity!
+    const cap2 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 1,
+      expectedRevision: cap1.index.revision,
+      sourceGeneration: 2,
+    });
+    expect(cap2.skipped).toEqual([{ projectId: wsA, reason: "missing-root" }]);
+    const reload2 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 });
+    expect(reload2.get(wsA!)?.rootIdentity).toEqual(idA);
+    expect(reload2.get(wsH!)?.rootIdentity).toEqual(idH);
+    expect(await reload2.inspectRoot(wsA!)).toMatchObject({
+      status: "missing",
+      reason: expect.stringMatching(/retry if the original folder returns/i),
+    });
+    const ver2 = await reload2.verifyAll();
+    expect(ver2.ready.map((p) => p.projectId)).toEqual([wsH]);
+    expect(ver2.unavailable.map((u) => [u.projectId, u.status])).toEqual([[wsA, "missing"]]);
+
+    // Capture 3 (repeated absence across another scan/restart, while H is still healthy): A's identity STILL preserved!
+    const cap3 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 2,
+      expectedRevision: cap2.index.revision,
+      sourceGeneration: 3,
+    });
+    expect(cap3.skipped).toEqual([{ projectId: wsA, reason: "missing-root" }]);
+    const reload3 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 3 });
+    expect(reload3.get(wsA!)?.rootIdentity).toEqual(idA);
+    const bytesAfterAbsence = fs.readFileSync(cap3.filePath);
+
+    // Place unrelated ordinary directory B (with its own project-history) at A's old path.
+    // Capture 4 WITHOUT rebindProjectIds MUST reject replacement and keep index byte-identical (still pinned to A)!
+    fs.renameSync(fx.projectB, fx.projectA);
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "registry" },
+        expectedGeneration: 3,
+        expectedRevision: cap3.index.revision,
+        sourceGeneration: 4,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    expect(fs.readFileSync(cap3.filePath).equals(bytesAfterAbsence)).toBe(true);
+    const reloadReplaced = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 3 });
+    expect(await reloadReplaced.inspectRoot(wsA!)).toMatchObject({
+      status: "replaced",
+      reason: expect.stringMatching(/different directory|Notes persist/i),
+    });
+    const verReplaced = await reloadReplaced.verifyAll();
+    expect(verReplaced.ready.map((p) => p.projectId)).toEqual([wsH]);
+    expect(verReplaced.unavailable.map((u) => [u.projectId, u.status])).toEqual([[wsA, "replaced"]]);
+
+    // Original A returns to its path (move B back out, restore movedA): recapture succeeds WITHOUT rebindProjectIds!
+    fs.renameSync(fx.projectA, fx.projectB);
+    fs.renameSync(movedA, fx.projectA);
+    const capReturned = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 3,
+      expectedRevision: cap3.index.revision,
+      sourceGeneration: 4,
+    });
+    expect(capReturned.skipped).toEqual([]);
+    expect(capReturned.index.get(wsA!)?.rootIdentity).toEqual(idA);
+    expect(await capReturned.index.inspectRoot(wsA!)).toMatchObject({ status: "ready", projectId: wsA });
+
+    // Move A away again and put B at A's path -> explicit trusted reselection with rebindProjectIds adopts B cleanly!
+    fs.renameSync(fx.projectA, movedA);
+    fs.renameSync(fx.projectB, fx.projectA);
+    const capRebound = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 4,
+      expectedRevision: capReturned.index.revision,
+      sourceGeneration: 5,
+      rebindProjectIds: [wsA!],
+    });
+    expect(capRebound.index.get(wsA!)?.rootIdentity).toEqual(idB);
+    expect(await capRebound.index.inspectRoot(wsA!)).toMatchObject({ status: "ready", projectId: wsA });
+
+    // True explicit removal in registry (DELETE from atlas_projects): A is genuinely removed while H remains!
+    const db = new DatabaseSync(regFile);
+    try {
+      db.prepare("DELETE FROM atlas_projects WHERE workstream_id = ?").run(wsA!);
+    } finally {
+      db.close();
+    }
+    const capRemoved = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 5,
+      expectedRevision: capRebound.index.revision,
+      sourceGeneration: 6,
+    });
+    expect(capRemoved.skipped).toEqual([]);
+    const reloadRemoved = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 6 });
+    expect(reloadRemoved.get(wsA!)).toBeNull();
+    expect(reloadRemoved.list().map((p) => p.projectId)).toEqual([wsH]);
+
+    // Verify map.md stayed completely untouched across all captures, absences, rejections, rebinds, and removals.
+    expect(fs.readFileSync(mapFileA).equals(mapBytesBefore)).toBe(true);
+    const mapStatAfter = fs.lstatSync(mapFileA, { bigint: true });
+    expect(mapStatAfter.ino).toBe(mapStatBefore.ino);
+    expect(mapStatAfter.mtimeNs).toBe(mapStatBefore.mtimeNs);
+  });
 });
