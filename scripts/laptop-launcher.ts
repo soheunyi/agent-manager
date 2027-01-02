@@ -129,13 +129,16 @@ async function openApplication(req: http.IncomingMessage, res: http.ServerRespon
   if (reserved.has(id)) {
     return reply(409, { error: "Click already received. Check the app before trying again.", code: "open_already_requested" });
   }
+  if (open === openInApp && process.platform !== "darwin") {
+    return reply(503, { error: "Application unavailable on this laptop", code: "app_unavailable" });
+  }
   reserved.add(id);
   try {
-    if (open === openInApp && process.platform !== "darwin") throw new Error("Requires macOS");
     // openInApp uses execFile("/usr/bin/open", args). No caller-provided arguments.
     await open(["-b", bundles[name]]);
   } catch {
-    return reply(503, { error: "Application unavailable on this laptop", code: "app_unavailable" });
+    // A timeout can arrive after macOS received the request. Never retry this click.
+    return reply(503, { error: "Check whether the application opened before trying again", code: "app_open_uncertain" });
   }
   reply(200, { ok: true });
 }
@@ -186,21 +189,22 @@ export async function launchLaptop(options: LaptopLaunch) {
     catch { stopped = true; throw new Error("Laptop fallback no longer available"); }
   }
 
-  const api = createLaptopFallbackHandler({ home, token, allowedHosts, projectIndex, verifySeal: verifyPinned, pinnedSeal, open });
+  const api = createLaptopFallbackHandler({
+    home, token, allowedHosts, projectIndex, verifySeal: verifyPinned, pinnedSeal, open,
+    onSealFailure() { stopped = true; },
+  });
   async function handleApi(url: string, req: http.IncomingMessage, res: http.ServerResponse) {
     if (url === "/api/fallback/open-app") return openApplication(req, res, token, inspectSeal, open, reserved);
     if (!tokenMatches("Bearer " + token, req.headers.authorization)) {
       res.writeHead(401, headers).end();
       return;
     }
-    // Latch an unavailable seal even when the handler cannot read it to call verifyPinned.
     try { inspectSeal(); } catch {
       res.writeHead(503, { ...headers, "content-type": "application/json" })
         .end(JSON.stringify({ code: "legacy_registry_unsealed" }));
       return;
     }
     await api(req, res);
-    if (res.statusCode === 503) inspectSeal();
   }
 
   const server = http.createServer((req, res) => {

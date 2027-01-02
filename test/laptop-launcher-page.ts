@@ -2,6 +2,7 @@
 // Deliver requests to the listener in memory. Never bind a port or run a Mac app.
 import fs from "node:fs";
 import http from "node:http";
+import { launcherSealTests } from "./laptop-seal-session.ts";
 import { Readable } from "node:stream";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -53,6 +54,11 @@ function inMemory() {
 }
 
 export function launcherPageTests(start: () => Promise<{ token: string; authority: string; open: Mock<(args: string[]) => Promise<unknown>> }>) {
+  launcherSealTests(async () => {
+    const { dispatch } = inMemory();
+    return { dispatch, ...await start() };
+  });
+
   it("offline menu selects exactly one bundle per click and stays idle during Notes edits", async () => {
     const { client, clicks, dispatch } = inMemory();
     const { token, open } = await start();
@@ -140,7 +146,7 @@ export function launcherPageTests(start: () => Promise<{ token: string; authorit
     await expect.poll(() => open.mock.calls.length).toBe(1);
     expect((await dispatch(route, clicks[0])).status).toBe(409);
     fail(new Error("synthetic failure"));
-    expect((await first).result).toBe("no");
+    expect(await first).toEqual({ result: "unsure" });
     expect((await dispatch(route, clicks[0])).status).toBe(409);
     expect(open).toHaveBeenCalledTimes(1);
     expect(await client.openApp("codex")).toEqual({ result: "opened" });

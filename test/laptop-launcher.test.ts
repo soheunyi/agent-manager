@@ -303,7 +303,7 @@ it("opens only the selected Mac bundle once per authenticated click through the 
   open.mockRejectedValueOnce(new Error("private diagnostic"));
   const error = await request(shortcut, { method: "POST", token: key, body: '{"app":"codex"}' });
   expect(error.status).toBe(503);
-  expect(JSON.parse(error.text)).toEqual({ error: "Application unavailable on this laptop", code: "app_unavailable" });
+  expect(JSON.parse(error.text)).toEqual({ error: "Check whether the application opened before trying again", code: "app_open_uncertain" });
   expect(open).toHaveBeenCalledTimes(4);
   expect(fingerprint(home)).toEqual(before);
 });

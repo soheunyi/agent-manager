@@ -18,7 +18,7 @@ export interface FallbackProject {
 export type Stop = "key" | "unsealed" | "other" | "silent";
 export interface FallbackStatus {
   /** `new` has no key yet. After `stopped` nothing goes out until the user asks for a new look. */
-  state: "new" | "open" | "stopped";
+  state: "new" | "checking" | "open" | "stopped";
   why: Stop | null;
   /** null until the first list. */
   projects: FallbackProject[] | null;
@@ -66,42 +66,55 @@ const isProject = (v: unknown): v is FallbackProject => ["projectId", "name", "r
 
 /** `unsaved` names the projects with words that are not in their file, so that a new list never hides them. */
 export function createFallbackClient(unsaved: () => readonly string[] = () => [], ask: typeof fetch = (...args) => fetch(...args)) {
-  /** Only here, so it ends with the page. */
-  let key: string | null = null;
+  // Object identity distinguishes attempts even when the user reuses the same key.
+  type Attempt = { readonly key: string };
+  let current: Attempt = { key: "" };
+  const requireCurrent = (attempt: Attempt) => {
+    if (attempt !== current) throw failure("the laptop connection changed", 503);
+  };
   let status: FallbackStatus = { state: "new", why: null, projects: null, canSave: false, canOpen: false, session: 0 };
   const listeners = new Set<() => void>();
   const set = (next: Partial<FallbackStatus>) => {
     status = { ...status, ...next };
     for (const run of listeners) run();
   };
-  const stop = (why: Stop): Error => {
-    set({ state: "stopped", why });
-    return failure(SAID[why], 503);
+  class Refused extends Error { readonly status = 503; }
+  const stop = (attempt: Attempt, why: Stop): Error => {
+    requireCurrent(attempt);
+    current = { key: attempt.key };
+    set({ state: "stopped", why, canSave: false, canOpen: false });
+    return new Refused(SAID[why]);
   };
 
   /** Without an answer the page stops, unless there is an `openId`, which marks one click on an app. */
-  const send = async (method: string, path: string, body?: unknown, openId?: string): Promise<{ ok: boolean; code: number; data: Record<string, unknown>; json: boolean }> => {
-    let res: Response;
+  const send = async (attempt: Attempt, method: string, path: string, body?: unknown, openId?: string): Promise<{ ok: boolean; code: number; data: Record<string, unknown>; json: boolean }> => {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    requireCurrent(attempt);
+    let res: Response, text: string;
     try {
       res = await ask(path, {
-        method, headers: { authorization: `Bearer ${key ?? ""}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...(openId && { "x-atlas-open-id": openId }) },
-        body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(ANSWER_MS),
+        method, headers: { authorization: `Bearer ${attempt.key}`, ...(body === undefined ? {} : { "content-type": "application/json" }), ...(openId && { "x-atlas-open-id": openId }) },
+        body: payload, cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(ANSWER_MS),
       });
-      // An answer that breaks off fails here, like one that never came.
-      const answer = parsed(await res.text());
-      const data = fields(answer);
-      if (res.status === 401) throw stop("key");
-      if (data.code === "legacy_registry_unsealed") throw stop("unsealed");
-      return { ok: res.ok, code: res.status, data, json: answer === data };
+      requireCurrent(attempt);
+      text = await res.text();
     } catch (err) {
-      throw openId || status.state === "stopped" ? err : stop("silent");
+      requireCurrent(attempt);
+      throw openId ? err : stop(attempt, "silent");
     }
+    requireCurrent(attempt);
+    const answer = parsed(text);
+    const data = fields(answer);
+    if (res.status === 401) throw stop(attempt, "key");
+    if (data.code === "legacy_registry_unsealed") throw stop(attempt, "unsealed");
+    return { ok: res.ok, code: res.status, data, json: answer === data };
   };
   /** Asked before each request, and after each refusal, because the normal server can take over this address. */
-  const check = async () => {
-    const { ok, data } = await send("GET", "/api/fallback/health");
-    if (data.mode !== "laptop-fallback" || data.authority !== "hub-sealed") throw stop("other");
-    if (!ok || data.ok !== true) throw stop("unsealed");
+  const check = async (attempt: Attempt) => {
+    const { ok, data } = await send(attempt, "GET", "/api/fallback/health");
+    requireCurrent(attempt);
+    if (data.mode !== "laptop-fallback" || data.authority !== "hub-sealed") throw stop(attempt, "other");
+    if (!ok || data.ok !== true) throw stop(attempt, "unsealed");
     const can = fields(data.capabilities);
     return { canSave: can.notesWrite === true, canOpen: can.sourceOpen === true };
   };
@@ -110,18 +123,20 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
     const route = routeOf(method, path);
     if (!route) throw failure("this is not available without the Hub", 403);
     if (status.state !== "open") throw failure(status.why ? SAID[status.why] : "there is no access key yet", 503);
-    const can = await check();
+    const attempt = current;
+    const can = await check(attempt);
+    requireCurrent(attempt);
     if (method === "PUT" && !can.canSave) throw failure("notes cannot be saved on this computer", 501);
-    // Another request can have found out in between.
-    if (status.state !== "open") throw failure(SAID[status.why!], 503);
-    const { ok, code, data, json } = await send(method, route, body);
+    const { ok, code, data, json } = await send(attempt, method, route, body);
+    requireCurrent(attempt);
     if (!ok) {
       // A server that does not know this route refuses it too, so first see who that was.
-      await check();
+      await check(attempt);
+      requireCurrent(attempt);
       throw failure(typeof data.error === "string" ? data.error : `request failed (${code})`, code);
     }
     // Words count as saved only when this server says so.
-    if (!json || (method === "PUT" && typeof data.revision !== "string")) throw stop("other");
+    if (!json || (method === "PUT" && typeof data.revision !== "string")) throw stop(attempt, "other");
     return data;
   };
   /**
@@ -135,28 +150,38 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
     const no = (err: unknown): Opening => ({ result: "no", why: (err as Error).message });
     if (!APPS.some((a) => a.id === app)) return no(failure("this app is not on the list", 403));
     if (status.state !== "open") return no(failure(status.why ? SAID[status.why] : "there is no access key yet", 503));
+    const attempt = current;
     let id: string;
     try {
       id = crypto.randomUUID();
-      await check();
-      if (status.state !== "open") throw failure(SAID[status.why!], 503);
+      await check(attempt);
+      requireCurrent(attempt);
     } catch (err) {
       return no(err);
     }
-    const look = () => check().then(() => null, (err: unknown) => err);
+    // After dispatch, neither a changed session nor a missing reply proves that the app stayed closed.
+    const unsure: Opening = { result: "unsure" };
+    let response;
     try {
-      const { ok, code, data, json } = await send("POST", "/api/fallback/open-app", { app }, id);
-      if (ok && json && data.ok === true) return { result: "opened" };
-      const gone = await look();
-      if (ok || code === 409) return { result: "unsure" };
-      if (data.code === "app_unavailable") return no(gone ?? failure("it is not available on this laptop", code));
-      return no(gone ?? failure(typeof data.error === "string" ? data.error : `request failed (${code})`, code));
+      response = await send(attempt, "POST", "/api/fallback/open-app", { app }, id);
+      requireCurrent(attempt);
     } catch (err) {
-      // `stop` gives a status. Then the server refused, and nothing was opened.
-      if (typeof fields(err).status === "number") return no(err);
-      await look();
-      return { result: "unsure" };
+      if (err instanceof Refused) return no(err);
+      if (current === attempt) await check(attempt).catch(() => {});
+      return unsure;
     }
+    const { ok, code, data, json } = response;
+    if (ok && json && data.ok === true) return { result: "opened" };
+    const ambiguous = ok || code === 409 || (code >= 500 && data.code !== "app_unavailable");
+    try {
+      await check(attempt);
+      requireCurrent(attempt);
+    } catch (err) {
+      return !ambiguous && err instanceof Refused ? no(err) : unsure;
+    }
+    if (ambiguous) return unsure;
+    if (data.code === "app_unavailable") return no(failure("it is not available on this laptop", code));
+    return no(failure(typeof data.error === "string" ? data.error : `request failed (${code})`, code));
   };
   return {
     get: () => status,
@@ -168,19 +193,22 @@ export function createFallbackClient(unsaved: () => readonly string[] = () => []
     openApp,
     /** Looks at the server again, with a new key if there is one. Only the user starts this. */
     async connect(next?: string): Promise<void> {
-      if (next !== undefined) key = next.trim();
-      // A header cannot hold anything else.
-      if (!key || !/^[!-~]+$/.test(key)) return void stop("key");
-      set({ state: "open", why: null });
+      const attempt = { key: next === undefined ? current.key : next.trim() };
+      current = attempt;
+      if (!/^[!-~]+$/.test(attempt.key)) return void stop(attempt, "key");
+      set({ state: "checking", why: null, canSave: false, canOpen: false });
       try {
-        const can = await check();
-        const { ok, data } = await send("GET", "/api/fallback/projects");
-        if (!ok || !Array.isArray(data.projects)) throw stop("other");
+        const can = await check(attempt);
+        requireCurrent(attempt);
+        const { ok, data } = await send(attempt, "GET", "/api/fallback/projects");
+        requireCurrent(attempt);
+        if (!ok || !Array.isArray(data.projects)) throw stop(attempt, "other");
         const projects = data.projects.filter(isProject).map(({ projectId, name, root }) => ({ projectId, name, root }));
         const kept = (status.projects ?? []).filter((p) => unsaved().includes(p.projectId) && !projects.some((q) => q.projectId === p.projectId));
-        set({ ...can, projects: [...projects, ...kept], session: status.session + 1 });
+        requireCurrent(attempt);
+        set({ state: "open", ...can, projects: [...projects, ...kept], session: status.session + 1 });
       } catch {
-        // `status` says why.
+        if (current === attempt) stop(attempt, "other");
       }
     },
   };
