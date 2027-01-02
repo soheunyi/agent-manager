@@ -1,0 +1,63 @@
+/* The phone view of the Hub. Colors and small parts come from the overview. Amber stays for "needs you", so a
+   warning about the copy is neutral. */
+.hp { flex-direction: column; flex: 1; min-height: 0; height: auto; font-size: 15px; line-height: 21px; }
+.hp :is(button, select, textarea) { font-family: inherit; letter-spacing: inherit; }
+.hp-head { display: block; flex: none; padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); border-bottom: 1px solid var(--ov-line); }
+.hp-project { position: relative; display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; min-height: 44px; border-radius: 8px; }
+.hp-project:focus-within { box-shadow: var(--ov-focus); }
+.hp h1 { min-width: 0; overflow: hidden; font-size: 20px; line-height: 26px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.hp-project select { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
+.hp-when { color: var(--ov-ink-3); font-size: 13px; line-height: 18px; }
+.hp-warn { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--ov-fill); font-size: 14px; line-height: 19px; list-style: none; }
+.hp-warn li + li { margin-top: 6px; }
+.hp .ov-tabs { margin-top: 12px; }
+.hp .ov-tabs button { flex: 1 1 auto; height: 44px; padding: 0 6px; font-size: 15px; }
+.hp-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.hp-scroll { flex: 1; min-height: 0; padding: 16px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left)); overflow-y: auto; overscroll-behavior: contain; }
+.hp-scroll > * + * { margin-top: 20px; }
+.hp .ov-prose { font-size: 16px; line-height: 24px; }
+.hp h2 { padding-bottom: 6px; font-size: 17px; line-height: 23px; font-weight: 600; }
+.hp-kind { display: flex; gap: 8px; color: var(--ov-ink-2); font-size: 14px; line-height: 19px; }
+.hp-kind .icon { margin-top: 1px; }
+.hp-kind strong { color: var(--ov-ink); font-weight: 600; }
+.hp-empty { padding: 24px 16px; color: var(--ov-ink-2); }
+.hp-record { border-top: 1px solid var(--ov-line); }
+.hp-record summary { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; padding: 10px 0; cursor: pointer; overflow-wrap: anywhere; list-style: none; }
+.hp-record summary::-webkit-details-marker { display: none; }
+.hp-record summary > span { font-weight: 500; }
+.hp-record summary small { color: var(--ov-ink-3); font-size: 13px; line-height: 18px; }
+.hp-record[open] { padding-bottom: 16px; }
+.hp summary:focus-visible { border-radius: 4px; outline: none; box-shadow: var(--ov-focus); }
+.hp-notes { display: grid; gap: 12px; }
+.hp-notes li { padding: 12px 14px; border: 1px dashed var(--ov-dash); border-radius: 12px; background: var(--ov-ground); }
+.hp-before ul { display: grid; gap: 8px; margin: 12px 0 0; padding-left: 18px; list-style: disc; }
+.hp-scroll > .hp-talk { display: grid; gap: 18px; margin: 18px 0 0; padding: 0; list-style: none; }
+.hp-scroll > .hp-talk:empty { display: none; }
+.hp-talk header { padding-bottom: 2px; font-size: 13px; line-height: 18px; }
+.hp-talk header strong { font-weight: 500; }
+.hp-talk time { color: var(--ov-ink-3); }
+.hp-talk .is-you { justify-self: end; max-width: 88%; padding: 9px 14px; border-radius: 12px; background: var(--ov-fill); }
+.hp-return { padding: 14px; border-radius: 12px; background: var(--ov-ground); }
+.hp-return p + p { margin-top: 6px; }
+.hp-return summary { display: list-item; padding: 12px 0; color: var(--ov-select-ink); font-weight: 500; cursor: pointer; }
+.hp-return dl { display: grid; gap: 10px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.hp-return dt { color: var(--ov-ink-3); font-size: 13px; line-height: 18px; }
+.hp-return dd { margin: 0; }
+.hp-foot { display: grid; gap: 8px; flex: none; padding: 10px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); border-top: 1px solid var(--ov-line); background: var(--ov-page); font-size: 14px; line-height: 19px; }
+.hp-bad { color: var(--ov-bad); }
+/* Below 16px, an iPhone zooms in on a field. */
+.hp-foot textarea { box-sizing: border-box; width: 100%; max-height: 30vh; margin: 0; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--ov-card); box-shadow: var(--ov-lift); color: var(--ov-ink); font-size: 16px; line-height: 22px; resize: none; }
+.hp-foot textarea::placeholder { color: var(--ov-ink-3); opacity: 1; }
+.hp-foot textarea[readonly] { background: var(--ov-fill); box-shadow: none; }
+.hp-foot .ov-btn { height: 44px; border-radius: 12px; font-size: 16px; }
+/* On a small phone or held sideways, the head and the message box would leave little room between them, so everything scrolls. */
+@media (max-height: 620px) {
+  .hp { overflow-y: auto; }
+  .hp-panel, .hp-scroll { flex: none; overflow: visible; }
+}
+.hp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Around the view, in the preview only. */
+.hp-preview { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.hp-preview > label { display: flex; flex: none; align-items: center; gap: 8px; padding: 4px 16px; background: var(--ov-root); color: var(--ov-on-root); font-size: 13px; line-height: 18px; }
+.hp-preview > label select { flex: 1; min-width: 0; height: 32px; font: inherit; font-size: 16px; }
