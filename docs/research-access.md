@@ -1,6 +1,17 @@
 # Phone access to research on the Hub
 
-Status on 1 Jan 2027: the grant store, the check and the private page entry exist, with tests. The Hub does not start them. There is no setting, default file or command for them, and nobody has a grant. Connecting them needs its own change and the approval of the user.
+The Hub starts with research disabled. This release provides no authorized copy source, so changing environment variables alone cannot expose the page. No grant or credential is issued at startup.
+
+## Startup and shutdown
+
+`server/hubResearchStartup.ts` composes the private page with the existing control listener. It needs all of the following.
+
+- Explicit `AM_HUB_RESEARCH=1`, Hub mode and control enabled, the standard Hub phone settings from `scripts/hub.ts` with one trusted owner, and no registry override.
+- The approved release with its separately built private page. The loader checks the inventory and the bytes before any store opens.
+- An owner-only directory `~/.config/project-atlas-research/` containing exactly two pre-provisioned private files, `grants.db` and `copies.db`. Keep these outside profile backups. Never replace them while running or restore them from backup.
+- A trusted `openAuthorizedCopies` factory supplied in code. It must authorize the current pair independently of the files and return the copy store or refuse. Presence, permissions and matching epochs cannot prove that a pair was never rolled back. Only the store's synchronous read source reaches the handler.
+
+If preparation fails, the ordinary control listener starts without a research route. The listener owns the two open stores until it stops. Neither the receiver nor a provisioning command is installed. Before activation, verify that the reader discards earlier content on a change of `X-Atlas-Research-Access`, even with the same copy version.
 
 ## What it decides
 
