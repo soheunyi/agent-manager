@@ -418,7 +418,7 @@ describe("Phase 5 laptop fallback configuration and startup gates", () => {
       token: "a".repeat(40),
       projectIndex: createLaptopFallbackProjectIndex([]),
       allowedHosts: new Set(["127.0.0.1:7777"]),
-      inspectSeal: () => ({
+      syntheticSealForTests: () => ({
         kind: "sealed",
         holdId: "00000000-0000-0000-0000-000000000001",
         backupSha256: "b".repeat(64),
@@ -1936,5 +1936,223 @@ finally:
     expect(writeAfter.status).toBe(503);
     expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(beforeMapText);
     expect(fs.readdirSync(noteDir).filter((f) => f.startsWith(".map-"))).toEqual([]);
+  });
+
+  it("keeps both SQLite seal read locks across rename on the real launcher inspectSeal/verifySeal paths", async () => {
+    const env = createSyntheticProfile("sealed");
+    const authFile = path.join(env.home, ".config", "agent-manager", "writer", "authority.db");
+    const regFile = path.join(env.home, ".config", "agent-manager", "registry.db");
+    const indexRevFile = path.join(env.home, ".config", "agent-manager", "launcher-index.rev");
+    fs.writeFileSync(indexRevFile, "rev-initial\n", { mode: 0o600 });
+
+    const runCompetingSql = (dbFile: string, sql: string): string =>
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { DatabaseSync } from "node:sqlite";
+           const db = new DatabaseSync(process.argv[1]);
+           try { db.exec("PRAGMA busy_timeout=0; " + process.argv[2]); console.log("COMMIT"); }
+           catch (err) { console.log("BUSY:" + String(err?.message ?? err)); }
+           finally { db.close(); }`,
+          dbFile,
+          sql,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    const probeFcntl = (dbFile: string): string =>
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+        print("LOST")
+    except BlockingIOError:
+        print("HELD")
+finally:
+    os.close(fd)
+`,
+          dbFile,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    const pinnedSeal = inspectSealedLegacyProfile(env.home);
+    const projectIndex = createLaptopFallbackProjectIndex([
+      {
+        projectId: "proj-launch",
+        name: "Launcher Lock",
+        root: env.projectRootA,
+        notePath: mapPath(env.projectRootA, env.home),
+        historyPath: path.join(env.projectRootA, "project-history"),
+      },
+    ]);
+
+    // 1. Exact launcher shape (1b543add scripts/laptop-launcher.ts:175-189):
+    // passes pinnedSeal + inspectSeal() that calls inspectSealedLegacyProfile(home), checks pinnedSeal + index revision, and latches stopped.
+    let stopped = false;
+    let inspectCalls = 0;
+    let driftOnCall = 0;
+    let authCompete = "";
+    let regCompete = "";
+    let authLock = "";
+    let regLock = "";
+    const inspectSeal = () => {
+      inspectCalls++;
+      if (driftOnCall > 0 && inspectCalls === driftOnCall) {
+        fs.writeFileSync(indexRevFile, "rev-drifted\n", { mode: 0o600 });
+      }
+      try {
+        if (stopped) throw new Error("stopped");
+        const current = inspectSealedLegacyProfile(env.home);
+        const rev = fs.readFileSync(indexRevFile, "utf8").trim();
+        if (
+          current.holdId !== pinnedSeal.holdId ||
+          current.backupSha256 !== pinnedSeal.backupSha256 ||
+          current.stateDigest !== pinnedSeal.stateDigest ||
+          current.seedSha256 !== pinnedSeal.seedSha256 ||
+          current.challenge !== pinnedSeal.challenge ||
+          current.sourceMarker !== pinnedSeal.sourceMarker ||
+          rev !== "rev-initial"
+        ) {
+          throw new Error("seal or index changed");
+        }
+        return current;
+      } catch {
+        stopped = true;
+        throw new Error("Laptop fallback no longer available");
+      }
+    };
+
+    // Combining syntheticSealForTests with trusted checks must be rejected immediately.
+    expect(() =>
+      createLaptopFallbackHandler({
+        home: env.home,
+        token: generateFallbackToken(),
+        projectIndex,
+        allowedHosts: new Set(["127.0.0.1:7777"]),
+        inspectSeal,
+        syntheticSealForTests: () => pinnedSeal,
+      }),
+    ).toThrow(/Cannot combine syntheticSealForTests/i);
+
+    const token = generateFallbackToken();
+    const authHdr = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const allowedHosts = new Set<string>();
+    const handler = createLaptopFallbackHandler({
+      home: env.home,
+      token,
+      allowedHosts,
+      projectIndex,
+      inspectSeal,
+      pinnedSeal,
+      onBeforeMapReplace: () => {
+        authCompete = runCompetingSql(authFile, "BEGIN IMMEDIATE; UPDATE outgoing SET challenge=NULL; COMMIT;");
+        regCompete = runCompetingSql(regFile, "BEGIN IMMEDIATE; DELETE FROM hub_cutover_hold; COMMIT;");
+        authLock = probeFcntl(authFile);
+        regLock = probeFcntl(regFile);
+      },
+    });
+    const srv = http.createServer((req, res) => { void handler(req, res); });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    const port = (srv.address() as { port: number }).port;
+    allowedHosts.add(`127.0.0.1:${port}`);
+    try {
+      const view = await rawRequest(port, { path: "/api/fallback/atlas/proj-launch", headers: { authorization: `Bearer ${token}` } });
+      expect(view.status).toBe(200);
+      const rev1 = (view.json as { revision: string }).revision;
+
+      // Competing unseal transition at onBeforeMapReplace MUST be blocked by both SQLite SHARED locks even when inspectSeal is passed!
+      const saved = await rawRequest(port, {
+        method: "PUT",
+        path: "/api/fallback/atlas/proj-launch/map",
+        headers: authHdr,
+        body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n-launch", "launcher-locked")], edges: [] } }),
+      });
+      expect(saved.status).toBe(200);
+      expect(authCompete).toMatch(/^BUSY:/);
+      expect(regCompete).toMatch(/^BUSY:/);
+      expect(authLock).toBe("HELD");
+      expect(regLock).toBe("HELD");
+      expect(stopped).toBe(false);
+      const rev2 = (saved.json as { revision: string }).revision;
+      expect((await loadMap(mapPath(env.projectRootA, env.home))).map.notes.map((n) => n.id)).toContain("n-launch");
+
+      // Index revision drift right at the locked replace check fails closed with 503, keeps map.md intact, and latches stopped permanently.
+      const beforeDrift = fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8");
+      // Calls in PUT /map: +1 request start, +2 post-body, +3 post-verifyNote, +4 before(pre-lock), +5 before(in-lock), +6 inside locked replace.
+      driftOnCall = inspectCalls + 6;
+      const drifted = await rawRequest(port, {
+        method: "PUT",
+        path: "/api/fallback/atlas/proj-launch/map",
+        headers: authHdr,
+        body: JSON.stringify({ root: env.projectRootA, revision: rev2, map: { notes: [note("n-drift", "should-block")], edges: [] } }),
+      });
+      expect(drifted.status).toBe(503);
+      expect(stopped).toBe(true);
+      expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(beforeDrift);
+      expect(fs.readdirSync(path.dirname(mapPath(env.projectRootA, env.home))).filter((f) => f.startsWith(".map-"))).toEqual([]);
+
+      // Even if index file is restored, launcher stopped latch stays tripped.
+      fs.writeFileSync(indexRevFile, "rev-initial\n", { mode: 0o600 });
+      const afterRestore = await rawRequest(port, { path: "/api/fallback/health", headers: { authorization: `Bearer ${token}` } });
+      expect(afterRestore.status).toBe(503);
+    } finally {
+      srv.closeIdleConnections?.();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+
+    // 2. Optional zero-reopen verifySeal path also holds both SQLite locks across onBeforeMapReplace and enforces index checks.
+    let vAuthCompete = "";
+    let vRegCompete = "";
+    let vChecks = 0;
+    const vToken = generateFallbackToken();
+    const vHosts = new Set<string>();
+    const vHandler = createLaptopFallbackHandler({
+      home: env.home,
+      token: vToken,
+      allowedHosts: vHosts,
+      projectIndex,
+      pinnedSeal,
+      verifySeal: (current) => {
+        vChecks++;
+        if (current.holdId !== pinnedSeal.holdId || fs.readFileSync(indexRevFile, "utf8").trim() !== "rev-initial") {
+          throw new Error("verifySeal failed");
+        }
+      },
+      onBeforeMapReplace: () => {
+        vAuthCompete = runCompetingSql(authFile, "BEGIN IMMEDIATE; UPDATE outgoing SET challenge=NULL; COMMIT;");
+        vRegCompete = runCompetingSql(regFile, "BEGIN IMMEDIATE; DELETE FROM hub_cutover_hold; COMMIT;");
+      },
+    });
+    const vSrv = http.createServer((req, res) => { void vHandler(req, res); });
+    await new Promise<void>((resolve) => vSrv.listen(0, "127.0.0.1", () => resolve()));
+    const vPort = (vSrv.address() as { port: number }).port;
+    vHosts.add(`127.0.0.1:${vPort}`);
+    try {
+      const view = await rawRequest(vPort, { path: "/api/fallback/atlas/proj-launch", headers: { authorization: `Bearer ${vToken}` } });
+      expect(view.status).toBe(200);
+      const rev = (view.json as { revision: string }).revision;
+      const saved = await rawRequest(vPort, {
+        method: "PUT",
+        path: "/api/fallback/atlas/proj-launch/map",
+        headers: { authorization: `Bearer ${vToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ root: env.projectRootA, revision: rev, map: { notes: [note("n-verify", "verify-locked")], edges: [] } }),
+      });
+      expect(saved.status).toBe(200);
+      expect(vAuthCompete).toMatch(/^BUSY:/);
+      expect(vRegCompete).toMatch(/^BUSY:/);
+      expect(vChecks).toBeGreaterThanOrEqual(6);
+    } finally {
+      vSrv.closeIdleConnections?.();
+      await new Promise<void>((resolve) => vSrv.close(() => resolve()));
+    }
   });
 });

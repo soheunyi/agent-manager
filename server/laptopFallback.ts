@@ -83,7 +83,10 @@ export interface LaptopFallbackHandlerOptions {
   readonly home: string; readonly token: string; readonly projectIndex: LaptopFallbackProjectIndex;
   readonly allowedHosts: ReadonlySet<string>; readonly open?: OpenFileDeps["open"];
   readonly platform?: string; readonly lockWaitMs?: number;
-  readonly inspectSeal?: () => SealedLegacyProfile; readonly pinnedSeal?: SealedLegacyProfile;
+  readonly inspectSeal?: () => SealedLegacyProfile;
+  readonly verifySeal?: (current: SealedLegacyProfile) => void;
+  readonly pinnedSeal?: SealedLegacyProfile;
+  readonly syntheticSealForTests?: () => SealedLegacyProfile;
   readonly onBeforeMapReplace?: () => void;
 }
 
@@ -472,18 +475,21 @@ export function createLaptopFallbackHandler(
   const open = options.open ?? openInApp;
   const platform = options.platform ?? process.platform;
   const lockWaitMs = options.lockWaitMs;
-  const inspectSeal = options.inspectSeal ?? (() => inspectSealedLegacyProfile(realHome));
+  if (options.syntheticSealForTests && (options.inspectSeal || options.verifySeal)) {
+    throw new Error("Cannot combine syntheticSealForTests with trusted seal checks");
+  }
+  const readSeal = options.syntheticSealForTests ?? options.inspectSeal ?? (() => inspectSealedLegacyProfile(realHome));
   const pinnedSeal = options.pinnedSeal;
 
   const assertIdenticalSeal = (expected: SealedLegacyProfile): SealedLegacyProfile => {
     let current: SealedLegacyProfile;
     try {
-      current = inspectSeal();
-    } catch {
+      current = readSeal();
+      if (!isSameSeal(expected, current)) throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+      options.verifySeal?.(current);
+    } catch (err) {
+      if (err instanceof FallbackSealError) throw err;
       throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
-    }
-    if (!isSameSeal(expected, current)) {
-      throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
     }
     return current;
   };
@@ -579,10 +585,11 @@ export function createLaptopFallbackHandler(
     // Fail closed if the legacy registry seal was lifted, tampered with, or replaced.
     let sealed: SealedLegacyProfile;
     try {
-      const current = inspectSeal();
+      const current = readSeal();
       if (pinnedSeal && !isSameSeal(pinnedSeal, current)) {
         throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
       }
+      options.verifySeal?.(current);
       sealed = current;
     } catch (err) {
       const message = err instanceof FallbackSealError ? err.message : "legacy registry is no longer sealed";
@@ -647,15 +654,28 @@ export function createLaptopFallbackHandler(
                 } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
                 renameSync(temp, target);
               };
-              if (options.inspectSeal) { assertIdenticalSeal(sealed); doReplace(); return; }
+              if (options.syntheticSealForTests) { assertIdenticalSeal(sealed); doReplace(); return; }
               let inReplace = false;
+              let checkedExtra = false;
               try {
                 withSealedProfileReadLock(realHome, (current) => {
                   if (!isSameSeal(sealed, current)) throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+                  if (options.inspectSeal) {
+                    checkedExtra = true;
+                    const extra = options.inspectSeal();
+                    if (!isSameSeal(sealed, extra)) throw new FallbackSealError("legacy registry seal changed; fallback stopped serving");
+                  }
+                  if (options.verifySeal) {
+                    checkedExtra = true;
+                    options.verifySeal(current);
+                  }
                   inReplace = true;
                   doReplace();
                 });
               } catch (err) {
+                if (!inReplace && !checkedExtra && options.inspectSeal) {
+                  try { options.inspectSeal(); } catch { /* latch caller stop */ }
+                }
                 if (inReplace || err instanceof FallbackSealError) throw err;
                 throw new FallbackSealError("legacy registry is no longer sealed; fallback stopped serving");
               }
