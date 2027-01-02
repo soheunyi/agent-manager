@@ -249,7 +249,7 @@ async function inspect(stage: string, target: string, obs: Observations) {
     requireCheck(obs.listeners.length === ports.length && ports.every(port =>
       obs.listeners.some(l => l.address === "127.0.0.1" && l.pid === service.pid && l.port === port)),
       "Check loopback addresses, control mode, unexpected listeners and PID ownership.");
-    return "upgrade: offline checks passed. " + (verified ? "" : "Legacy fallback has no inventory. Structural checks only. Verify all files against its trusted archive and rehearse recovery. ") +
+    return "upgrade: offline service checks passed. Transfer not checked. Run --source-sqlite on the source laptop. " + (verified ? "" : "Legacy fallback has no inventory. Structural checks only. Verify all files against its trusted archive and rehearse recovery. ") +
       "Verify live health and recovery before any switch.";
   } catch (err) {
     if (err instanceof Stop) throw new Stop(step + ". " + err.message, err.status);
@@ -258,7 +258,42 @@ async function inspect(stage: string, target: string, obs: Observations) {
   }
 }
 
+// Exercise both the cutover snapshot and the named history restore without opening a profile.
+async function probeSourceSqlite() {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`PRAGMA temp_store=MEMORY;
+      CREATE TABLE probe(value INTEGER); INSERT INTO probe VALUES(1);
+      ATTACH ':memory:' AS source; BEGIN IMMEDIATE;
+      CREATE TABLE source.probe(value INTEGER); INSERT INTO source.probe VALUES(2);`);
+    const copy = new DatabaseSync(":memory:");
+    try {
+      copy.deserialize(db.serialize("source"));
+      if (copy.prepare("SELECT value FROM probe").get()?.value !== 2) return false;
+      db.exec("ATTACH ':memory:' AS history");
+      db.deserialize(copy.serialize(), { dbName: "history" });
+      return db.isTransaction && db.prepare("SELECT value FROM history.probe").get()?.value === 2 &&
+        db.prepare("SELECT value FROM main.probe").get()?.value === 1;
+    } finally { copy.close(); }
+  } finally { db.close(); }
+}
+
 if (import.meta.main || process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === "--source-sqlite") {
+    if (process.argv.length !== 3) {
+      console.error("Usage: node scripts/check-hub-upgrade.ts --source-sqlite");
+      process.exitCode = 2;
+    } else if (await probeSourceSqlite().catch(() => false)) {
+      console.log("source-sqlite: supported on Node " + process.version + ". In-memory serialize/deserialize passed. Transfer readiness still needs independent checks.");
+    } else {
+      console.error("source-sqlite: blocked on Node " + process.version + ". Use a source runtime with working node:sqlite serialize/deserialize before preparation, cutover or rollback.");
+      process.exitCode = 1;
+    }
+  } else await checkService();
+}
+
+async function checkService() {
   try {
     const [stage, target, ...extra] = process.argv.slice(2);
     if (!stage || !target || extra.length || process.stdin.isTTY)

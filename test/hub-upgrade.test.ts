@@ -254,3 +254,32 @@ it("requires both staged recovery tools and their checksums, even if an inventor
   }
   check(observations, 0, /Legacy fallback/);
 });
+
+it("separates the offline source SQLite probe from Hub service checks", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const empty = join(root, "source-probe-home");
+  mkdirSync(empty);
+  const run = (args: string[], setup = "", input = "") => spawnSync(process.execPath, [
+    ...(setup ? ["--import", "data:text/javascript," + encodeURIComponent('import { DatabaseSync } from "node:sqlite";' + setup)] : []),
+    join(stage, "scripts/check-hub-upgrade.ts"), ...args,
+  ], { cwd: root, env: { HOME: input ? home : empty, PATH: "" }, input, encoding: "utf8", timeout: 8000 });
+  const probe = ["--source-sqlite"];
+  const native = run(probe);
+  const available = !!DatabaseSync.prototype.serialize && !!DatabaseSync.prototype.deserialize;
+  expect(native.status, native.stderr).toBe(available ? 0 : 1);
+  expect(native.stdout + native.stderr).toContain(available ? "source-sqlite: supported" : "source-sqlite: blocked");
+  expect(run([...probe, "extra"]).status).toBe(2);
+  const missing = "delete DatabaseSync.prototype.serialize; delete DatabaseSync.prototype.deserialize;";
+  for (const setup of [missing, "DatabaseSync.prototype.deserialize = () => {};",
+    "DatabaseSync.prototype.serialize = () => { throw Error('private-value'); };",
+    "const read = DatabaseSync.prototype.deserialize; DatabaseSync.prototype.deserialize = function(b,o){ if (!o?.dbName) read.call(this,b); };"]) {
+    const failed = run(probe, setup);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("serialize/deserialize");
+    expect(failed.stderr).not.toContain("private-value");
+  }
+  expect(readdirSync(empty)).toEqual([]);
+  const serviceOnly = run([stage, revision], missing, JSON.stringify(observations));
+  expect(serviceOnly.status, serviceOnly.stderr).toBe(0);
+  expect(serviceOnly.stdout).toContain("Transfer not checked");
+});

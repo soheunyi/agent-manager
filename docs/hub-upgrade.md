@@ -4,7 +4,36 @@ Run this before planning a switch. It works without the Atlas API. It does
 not install anything, contact the network, open the registry, read the token,
 or run launchctl. It cannot authorize a switch, migration or rollback.
 
-## Inputs
+## Check the source runtime separately
+
+The service check below tests the Hub installation only. Before any offline
+registry transfer, run this separate probe **on the source laptop** with the
+exact Node executable planned for source commands. Keep a verified executable
+available for rollback.
+
+```sh
+"$SOURCE_NODE" scripts/check-hub-upgrade.ts --source-sqlite
+```
+
+This mode takes no observations or profile. It copies an attached in-memory
+SQLite database and restores it into a named database inside a transaction.
+Exit 0 confirms only those operations on that executable. Exit 1 blocks
+source preparation, cutover and rollback until a compatible executable passes.
+Exit 2 indicates invalid arguments. A version number alone is insufficient.
+A local Node 24.23.0 build passed while a 25.9.0 build lacked both methods.
+
+| Commands in `scripts/hub-machine-registry.ts` | Dependency on SQLite serialization |
+| --- | --- |
+| `prepare`, `inspect`, `pair`, `pair-hub`, `directory-copy` | The generation helpers require both methods on the machine preparing or inspecting images. |
+| `hold-source`, `cancel-source`, `offer-source`, `seal-source`, `release-source`, `restore-source` | The source cutover checks require both methods. Restore also needs named deserialization. |
+| `source-status` | Reads writer status without the image helpers. |
+| `reserve-hub`, `activate-hub`, `reject-hub`, `install-workstreams`, `retire-hub`, `retirement-receipt` | These receiver paths use the exported projection, files or SQLite backup. They do not require these two methods. |
+
+Keep the Hub service runtime and the source executable separate when needed.
+The probe cannot verify backups, transfer authority, data compatibility or
+recovery. Rehearse the [offline transfer and return](hub-access.md) separately.
+
+## Service check inputs
 
 1. Use a trusted copy of the checker and its sibling modules from the approved
    revision. Verify the archive SHA-256 independently against the builder's
@@ -77,7 +106,7 @@ node scripts/check-hub-upgrade.ts "$STAGE" "$APPROVED_COMMIT" < observations.jso
 
 | Exit | Meaning and next step |
 | --- | --- |
-| 0 | Upgrade passed offline checks only. Complete the live checks below. |
+| 0 | Hub service passed offline checks only. Transfer remains unchecked. Complete the live checks below. |
 | 1 | Blocked or unsupported layout. Investigate the reported step and preserve the prior installation. |
 | 2 | Unknown. Supply missing evidence or resolve access, format or service problems. |
 | 3 | Fresh layout with no detected profile, job or listeners. Use the separate first-install checks. |
