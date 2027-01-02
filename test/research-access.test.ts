@@ -454,8 +454,11 @@ describe("the store", () => {
     const { dir, file } = setup();
     const at = (name: string) => path.join(dir, name);
     symlinkSync(file, at("link.db"));
-    writeFileSync(at("open.db"), "", { mode: 0o644 });
-    mkdirSync(at("open"), { mode: 0o755 });
+    // The umask can take away what a mode asks for at creation.
+    writeFileSync(at("open.db"), "");
+    chmodSync(at("open.db"), 0o644);
+    mkdirSync(at("open"));
+    chmodSync(at("open"), 0o755);
     for (const bad of [at("link.db"), at("open.db"), at("open/grants.db"), at("missing/grants.db"), "grants.db", ":memory:"]) {
       expect(() => new ResearchGrants(bad), bad).toThrow();
     }
