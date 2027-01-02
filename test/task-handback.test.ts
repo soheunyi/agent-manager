@@ -148,6 +148,39 @@ describe("what the user allowed", () => {
     expect(why(sim.tell(yes({ limit: 40 })))).toBe("conflict");
   });
 
+  it("ends with a no that names no amount, also after a restart and a repeat of either answer", () => {
+    const sim = working();
+    sim.tell(submit("a"));
+    sim.tell({ type: "job.submitted", submission: "a", jobId: "77" });
+    const no = yes({ id: "no-1", allowed: false, limit: 0 });
+    expect(why(sim.tell(no))).toBe("applied");
+    sim.tell({ type: "restarted" });
+    expect([why(sim.tell(no)), why(sim.tell(yes()))]).toEqual(["repeated", "repeated"]);
+    expect(why(sim.tell(submit("b")))).toBe("not-allowed");
+    expect(why(sim.tell(submit("b", { decision: "no-1" })))).toBe("not-allowed");
+    expect(sim.sent("job.submit").map((e) => e.submission)).toEqual(["a"]);
+    // A later yes still counts the job from before the no.
+    sim.tell(yes({ id: "yes-2", limit: 1 }));
+    expect(why(sim.tell(submit("b", { decision: "yes-2" })))).toBe("over-limit");
+    sim.tell(yes({ id: "yes-3", limit: 2 }));
+    expect(why(sim.tell(submit("b", { decision: "yes-3" })))).toBe("applied");
+  });
+
+  it("ends only on the resource that the no names", () => {
+    const sim = working();
+    sim.tell(yes({ id: "b", resource: "cluster-b" }));
+    sim.tell(yes({ id: "no-1", allowed: false, limit: 0 }));
+    expect(why(sim.tell(submit("a")))).toBe("not-allowed");
+    expect(why(sim.tell(submit("a", { decision: "b", resource: "cluster-b" })))).toBe("applied");
+  });
+
+  it("needs a positive whole amount for a yes", () => {
+    const sim = working();
+    for (const limit of [0, -1, 1.5]) expect(why(sim.tell(yes({ id: "yes-2", limit })))).toBe("invalid");
+    expect(why(sim.tell(yes({ id: "no-1", allowed: false, limit: -1 })))).toBe("invalid");
+    expect(why(sim.tell(submit("a")))).toBe("applied");
+  });
+
   it("counts a submission with an unknown result against the limit", () => {
     const sim = working();
     sim.tell(submit("a", { units: 3 }));
@@ -397,6 +430,36 @@ describe("while it is not certain that the original Main is away", () => {
     expect(sim.state.holder).toBe("sealed");
   });
 
+  it("news of another Main also counts after its connection ended, until the original one has a newer connection", () => {
+    const sealed = simulate();
+    for (const sim of [simulate(), sealed]) {
+      if (sim === sealed) sim.tell(message("m1")); // Starts an assistant, and the task is sealed when Main connects.
+      sim.tell(connect(1));
+      sim.tell({ type: "laptop.disconnected", connection: 1 });
+      expect(why(sim.tell(connect(1)))).toBe("stale-connection");
+      expect(sim.state.otherMain).toBe(false);
+      expect(why(sim.tell(connect(1, other)))).toBe("applied");
+      const before = work(sim);
+      sim.tell({ type: "laptop.disconnected", connection: 1 });
+      sim.tell({ type: "restarted" });
+      expect(why(sim.tell(connect(1)))).toBe("stale-connection");
+      if (sim !== sealed) sim.tell(message("m1"));
+      expect([sim.state.otherMain, work(sim)]).toEqual([true, before]);
+      sim.tell(connect(2));
+      expect([sim.state.otherMain, sim.sent("main.offer").at(-1)!.connection]).toEqual([false, 2]);
+    }
+  });
+
+  it("news of another Main from before the latest connection holds nothing", () => {
+    const sim = simulate();
+    sim.tell(connect(1));
+    sim.tell(connect(2));
+    sim.tell({ type: "laptop.disconnected", connection: 2 });
+    expect(why(sim.tell(connect(1, other)))).toBe("stale-connection");
+    sim.tell(message("m1"));
+    expect(sim.effects.map((e) => e.type)).toEqual(["assistant.start"]);
+  });
+
   it("a restart of the Hub during a connection holds the work until the laptop is back or certainly gone", () => {
     for (const back of [true, false]) {
       const sim = simulate();
@@ -554,7 +617,7 @@ it("keeps its promises in any order of events, with repeats", () => {
       const main = any(6) ? MAIN : { ...MAIN, chat: "codex-app:new" };
       const all: Simulated[] = [
         { type: "page.opened" }, message(`m${any(6)}`), message(`m${any(6)}`),
-        yes({ id: `d${any(4)}`, allowed: any(4) > 0, limit: 2, resource: CLUSTER }),
+        any(4) ? yes({ id: `d${any(4)}`, limit: 2 }) : yes({ id: `d${any(4)}`, allowed: false, limit: 0 }),
         { type: "assistant.started", run, session: `s${run}` }, { type: "assistant.started", run, session: `s${run}` },
         any(4) ? { type: "assistant.startLost", run } : { type: "assistant.gone", run },
         { type: "assistant.idle", run, turn: sim.state.run?.turn ?? 1, took: any(4) > 0 },

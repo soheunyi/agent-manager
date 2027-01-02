@@ -12,7 +12,7 @@ The file decides what may happen next. It has no clock, storage, network or prov
 | First message | Starts one assistant. If the laptop's Main is connected, Main gets the message and no assistant starts |
 | Same message again | Nothing new. The same ID with other content is refused |
 | Assistant start with a lost reply | Unknown. No second start until there is proof that the first one does not run |
-| Compute | Needs the user's answer for this task and this resource, and for one script if the question named one. The latest answer about a resource replaces the earlier ones. Its limit is the total for the task on that resource: it includes unknown, running and ended jobs under earlier answers. The question to the user must say so |
+| Compute | Needs the user's answer for this task and this resource, and for one script if the question named one. The latest answer about a resource replaces the earlier ones. Its limit is the total for the task on that resource: it includes unknown, running and ended jobs under earlier answers. The question to the user must say so. A "no" ends the earlier answer and needs no amount (0). A "yes" needs at least 1 |
 | Lost SSH reply, or a restart before the reply was stored | Unknown. The same work is refused, also under a new ID. An empty queue is no proof |
 | Same script and inputs again after the job ID is known | Refused while the job runs and after it ended, also under a new answer. Only proof that no job exists frees the work |
 | Contradicting reports about a job | The first outcome stays, and a contradicting one is added for Main to check. A report that says less changes nothing |
@@ -20,6 +20,7 @@ The file decides what may happen next. It has no clock, storage, network or prov
 | Connection lost after the seal | The same handback is offered after each return until Main accepts it. The assistant never gets the task back |
 | News about a job after the seal | Sent to Main as an update until Main has seen it |
 | Another chat or a new laptop enrollment | Gets nothing. No assistant starts, gets a message or submits, also after a restart, until the laptop has the original Main again |
+| News of another Main that arrives after its connection ended | The same hold, because it is the latest that is known about the laptop. A repeated disconnect or a restart does not end it. Only a newer connection with the original Main does. News from before the latest connection is refused and holds nothing |
 | Hub restart while the laptop was connected | The same hold, until the laptop returns or its old connection has certainly ended |
 
 **Authority.** The adapter may report `user.decided` only after it has checked the user's own answer to a question about this task and resource. A message, its ID, a copied History or a copied `CURRENT.md` is not an answer. Without one, the work waits. The rehearsal cannot check where an answer came from.

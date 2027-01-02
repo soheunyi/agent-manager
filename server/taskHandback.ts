@@ -224,7 +224,8 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
     }
 
     case "user.decided": {
-      check(e.id && e.resource && positive(e.limit) && (e.script === null || sha256.test(e.script)), "invalid");
+      // A "no" needs no amount. Refusing it for its amount would leave the earlier "yes" in force.
+      check(e.id && e.resource && (positive(e.limit) || (!e.allowed && e.limit === 0)) && (e.script === null || sha256.test(e.script)), "invalid");
       const known = s.decisions.find((d) => d.id === e.id);
       if (known) {
         check(known.resource === e.resource && known.script === e.script && known.limit === e.limit && known.allowed === e.allowed, "conflict");
@@ -367,7 +368,9 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
       // A late number must not bring back a connection that ended.
       check(positive(e.connection) && e.connection >= s.connection, "stale-connection");
       const same = sameMain(e.main, s.main);
-      // An equal number is a repeat, or the laptop got another Main during this connection.
+      // An equal number is a repeat, or news that the laptop got another Main. That news also counts if it arrives
+      // after the end of this connection: it is the latest that is known about the laptop. The original Main
+      // needs a new connection, because its late event can be older than the end.
       if (e.connection === s.connection && (same || s.otherMain)) {
         check(!same || s.connected, "stale-connection");
         return false;
