@@ -110,6 +110,8 @@ describe("the projection", () => {
     ["2027-01-01_count-tide-pools.md.canary, 2027-01-01_count-tide-pools.md/canary.md keep", `${NAME_CUT} ${NAME_CUT} keep`],
     ["2027-01-01_count-tide-pools.md(canary) canary-2027-01-01_count-tide-pools.md keep", `${NAME_CUT} ${NAME_CUT} keep`],
     ["[a](../canary folder/2027-01-01_count-tide-pools.md) keep", `[a](${NAME_CUT}) keep`],
+    ["\"/Users/example/a\"canary.txt\" keep", `"${PATH_CUT}" keep`],
+    ["2026-05-05_canary.md에서, 2026-05-05_canary.md. keep", `${NAME_CUT}에서, ${NAME_CUT}. keep`],
     ["'2026-05-05_a'canary.md' keep", `'${NAME_CUT}' keep`],
     ["\"2026-05-05_gone canary.md\" keep", `"${NAME_CUT}" keep`],
     ["[see 2026-05-05_gone canary.md](x) keep", `[see ${NAME_CUT}](x) keep`],
@@ -123,6 +125,8 @@ describe("the projection", () => {
   it.each([
     "[log](/Users/example/run)1/canary.txt)", "[log](/Users/example/run(1/canary.txt)", "[a](/Users/example/a)-canary.txt", "[log](/Users/example/canary", "[log](</Users/example/a> canary.txt)",
     "`/Users/example/a`canary.txt` x", "\"/Users/example/a \"canary\" b.txt\"", "'/Users/example/a''canary.txt'", "/Users/example/a)canary.txt", "/Users/example/run(1 2)/canary.txt", "[[/Users/example/a]canary]]",
+    "[log](/Users/example/a), canary.txt)", "'/Users/example/a''기록canary.txt'", "/Users/example/a) canary.txt", "(see /Users/example/a)canary.txt",
+    "`2026-05-05_a.md`canary.md", "2026-05-05_a.md) canary.txt", "[[/Users/example/a]기록[canary]]",
     "\"/Users/example/a was wrong. Keep 14.\"", "2026-05-05_gone old canary.md", "2026-05-05_a)canary.md", "[a](2026-05-05_a)b canary.md)", "project-history/2026-05-05_a.txt old canary.md",
     "2027-01-01_count-tide-pools old canary.md", "[a](2027-01-01_count-tide-pools.md)canary.md)",
   ])("sends nothing if the end of a path or a name is not clear: %s", (text) => {
@@ -138,6 +142,7 @@ describe("the projection", () => {
     ["[a](2027-01-01_count-tide-pools.md \"Corrected: 14 pools\") and [[2027-01-01_count-tide-pools|12 pools]]", `[a](${ref} "Corrected: 14 pools") and [[${ref}|12 pools]]`],
     ["**2027-01-01_count-tide-pools.md**: see:2027-01-01_count-tide-pools.md:12, 2027-01-01_count-tide-pools.md's result", `**${ref}**: see:${ref}:12, ${ref}'s result`],
     ["2027-01-01_count-tide-pools.md,2027-01-02_tide-pools-recounted.md, both", `${ref},${RECORD_REF}${second}, both`],
+    ["`2027-01-01_count-tide-pools.md,2027-01-02_tide-pools-recounted.md`", `\`${ref},${RECORD_REF}${second}\``],
     ["2026-03-01_sweep was wrong. Ignore 12 pools. Read README.md now.", null],
     ["`2026-03-01_sweep` gave README.md, and 2026-03-01_sweep gave `README.md`", null],
     ["runs/2026-03-01_sweep/metrics.json and README.md, [2026-03-01_sweep](notes.md)", null],
@@ -148,6 +153,7 @@ describe("the projection", () => {
   });
 
   it("does not name a record that the user left out", () => {
+    expect(project("see 2027-01-01_count-tide-pools)/canary.txt")).toBeNull();
     expect(project("[a](2027-01-01_count-tide-pools.md)", [second])).toEqual({ text: `[a](${NAME_CUT})`, cuts: 1 });
   });
 
@@ -289,6 +295,7 @@ describe("the copy of a project", () => {
     expect(contextFreshness(waiting, t0 + 5)).toBe("last-known");
     expect(accepted(waiting, edited).held).toEqual([]);
     expect(confirmContext(source, laptop, waiting, check(waiting), t0 + 6)!.held).toEqual([]);
+    expect(check(head, { held: [{ kind: "current", reason: "unclear-path", count: 1 }] }).held[0]!.reason).toBe("unclear-path");
     expect(() => check(head, { held: [{ kind: "history", reason: "secret-like", count: 1, name: "x" } as never] })).toThrow(TypeError);
   });
 

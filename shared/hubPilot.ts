@@ -171,8 +171,8 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
   const { pair, quotes, extra, last } = signs(line);
   const starts = new RegExp(`(?<path>${PLACE})|(?<day>${DAY})|\\]\\(`, "gi");
   let text = "", done = 0, cuts = 0, stop = -1, md = -1;
-  const put = (start: number, end: number, by: string) => {
-    text += line.slice(done, start) + by;
+  const put = (start: number, end: number, { by, keep }: Replacement) => {
+    text += line.slice(done, start) + by + keep;
     if (by === PATH_CUT || by === NAME_CUT) cuts++;
     done = starts.lastIndex = end;
   };
@@ -242,10 +242,10 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
       const open = found.index + 1, close = closing(open);
       if (!close) continue;
       const address = addressOf(line, open + 1, close.end), url = line.slice(address.start, address.end);
-      const by = LOCAL.test(url) ? { by: PATH_CUT, keep: "" } : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
+      const by = LOCAL.test(url) ? LOCAL_CUT : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
       if (!close.sure && (by || (DATED.test(url) && nextEnd(close.end) < Infinity))) return null;
       if (!by) continue;
-      put(address.start, address.end, by.by + by.keep);
+      put(address.start, address.end, by);
       continue;
     }
 
@@ -253,7 +253,7 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
       const start = found.index, close = closing(start - 1), sign = line[start - 1] ?? "";
       if (close) {
         if (!close.sure || (!/[`<]/.test(sign) && SENTENCE.test(line.slice(start, close.end)))) return null;
-        put(start, close.end, PATH_CUT);
+        put(start, close.end, LOCAL_CUT);
         continue;
       }
       if (unclosed(start)) return null;
@@ -262,7 +262,7 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
       for (let more; !spaced && !/[.,;:!?]/.test(line[end - 1]!) && (more = at(MORE_PATH, line, end)) && !LOCAL.test(line.slice(end, end + more[0].length + 12)); ) ({ end, spaced } = bare(end + more[0].length));
       if (spaced || broken(end)) return null;
       while (/[.,;:!?]/.test(line[end - 1]!)) end--;
-      put(start, end, PATH_CUT);
+      put(start, end, LOCAL_CUT);
       continue;
     }
 
@@ -279,7 +279,7 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
       const one = !spaces || (!HAS_END.test(first) && HAS_END.test(whole) && whole.search(HAS_END) >= whole.length - 5 && !SENTENCE.test(whole));
       if (by && (known || one) && !LIST.test(whole)) {
         if (!close.sure) return null;
-        put(start, close.end, by.by + by.keep);
+        put(start, close.end, by);
         continue;
       }
     }
@@ -287,27 +287,35 @@ function projectLine(line: string, record: ProjectionInput["record"]): Projected
     const unclear = spaced || broken(end) || unclosed(start) || close?.sure === false;
     if (by && !by.stem) {
       if (unclear) return null;
-      put(start, end, by.by + by.keep);
+      put(start, end, by);
       continue;
     }
     // No ".md" yet. It is a run or a folder, or the first word of a name with spaces. A file in a dated folder is clear.
     const next = nextEnd(end);
     if ((unclear && next < Infinity) || (by && broken(end))) return null;
     if (next > Math.min(nextStop(Math.max(0, end - 1)), close?.end ?? line.length) || /\/.*\.[a-z][a-z0-9]{0,5}[.,;:!?*]*$/i.test(line.slice(found.index, end))) {
-      if (by) put(start, end, by.by + by.keep);
+      if (by) put(start, end, by);
       else starts.lastIndex = end;
       continue;
     }
     const to = bare(next).end, name = nameOf(line.slice(start, to), found.index - start, record);
     const near = !/[.,;:!?]$/.test(written) && at(MORE_NAME, line, end);
     if (!name || broken(to) || !(name.by.startsWith(RECORD_REF) || (near && end + near[0].length <= next))) return null;
-    put(start, to, name.by + name.keep);
+    put(start, to, name);
   }
   return { text: text + line.slice(done), cuts };
 }
 
-/** What replaces a reference whose date is at `day`, and what stays after it. `stem`: a record without its ".md". Null: neither. */
-function nameOf(whole: string, day: number, record: ProjectionInput["record"]): { by: string; keep: string; stem?: true } | null {
+interface Replacement {
+  by: string;
+  /** What touched the name and stays, such as a full stop. */
+  keep: string;
+  /** A record without its ".md". */
+  stem?: true;
+}
+const LOCAL_CUT: Replacement = { by: PATH_CUT, keep: "" };
+/** What replaces a reference whose date is at `day`. Null: it has no ".md" and is no record. */
+function nameOf(whole: string, day: number, record: ProjectionInput["record"]): Replacement | null {
   const own = OWN_FOLDER.test(whole.slice(0, day)), name = whole.slice(day);
   const find = (written: string) => (own ? record(plainName(written)) : null);
   const keep = NAME_END.exec(name)?.[0] ?? "", exact = name.slice(0, name.length - keep.length);
