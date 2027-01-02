@@ -2,23 +2,13 @@
 
 import type { AtlasRecord } from "../../../shared/projectAtlas.ts";
 import { ToolButton } from "../overview/controls.tsx";
+import { LEVEL_NAME, LevelMark } from "./Level.tsx";
 import { atLevel, countLevels, dayOf, LEVELS, type Level } from "./notes.ts";
-
-const NAME: Record<Level, string> = { major: "Major", standard: "Standard", minor: "Minor" };
-
-/** The shape says the same as the word, so the colour is never needed to tell the levels apart. */
-export function LevelMark({ level }: { level: Level }) {
-  return (
-    <svg className={`rs-mark is-${level}`} aria-hidden="true" width="12" height="12" viewBox="0 0 12 12">
-      {level === "major" ? <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" transform="rotate(45 6 6)" /> : <circle cx="6" cy="6" r={level === "minor" ? 3.4 : 3.6} />}
-    </svg>
-  );
-}
 
 export function Significance({ of }: { of: AtlasRecord }) {
   // An older record has no label, and the page does not make one up.
   if (!of.significance) return <span className="rs-level">Not set</span>;
-  return <span className={`rs-level is-${of.significance}`}><LevelMark level={of.significance} />{NAME[of.significance]}</span>;
+  return <span className={`rs-level is-${of.significance}`}><LevelMark level={of.significance} />{LEVEL_NAME[of.significance]}</span>;
 }
 
 export function RecordTable({ records, now, onOpen }: { records: readonly AtlasRecord[]; now: number; onOpen: (record: AtlasRecord) => void }) {
@@ -56,7 +46,7 @@ export function RecordList({ all, found, level, onLevel, now, onOpen }: {
       {(all.length > 1 || level !== null) && (
         <div role="group" className="ov-group rs-levels" aria-label="Significance">
           <ToolButton pressed={level === null} onClick={() => onLevel(null)}>All</ToolButton>
-          {LEVELS.map((l) => <ToolButton key={l} pressed={level === l} onClick={() => onLevel(l)}><LevelMark level={l} />{NAME[l]} <small>{counts[l]}</small></ToolButton>)}
+          {LEVELS.map((l) => <ToolButton key={l} pressed={level === l} onClick={() => onLevel(l)}><LevelMark level={l} />{LEVEL_NAME[l]} <small>{counts[l]}</small></ToolButton>)}
         </div>
       )}
       {shown.length > 0 ? <RecordTable records={shown} now={now} onOpen={onOpen} /> : (

@@ -1,0 +1,13 @@
+/* The research page on the phone. Nearly all of it comes from hubPhone.css. */
+#root:has(> .pr) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.pr .hp-when:empty { display: none; }
+.pr-news > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px max(16px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left)); border-bottom: 1px solid var(--ov-line); background: var(--ov-ground); font-size: 14px; line-height: 19px; }
+.pr-news p { flex: 1 1 200px; }
+.pr .ov-btn { display: inline-flex; align-items: center; box-sizing: border-box; height: 44px; padding: 0 16px; border-radius: 12px; font-size: 15px; text-decoration: none; }
+.pr .hp-empty .ov-btn, .pr-again .ov-btn { margin-top: 12px; }
+.pr .rs-levels .ov-tool { height: 44px; padding: 0 10px; font-size: 14px; }
+.pr .hp-record summary .rs-level { font-size: 13px; vertical-align: baseline; }
+.pr .rs-mark { align-self: center; }
+.pr .hp-notes li { padding: 0 14px; }
+.pr .hp-notes .hp-record { border: 0; }
+.pr-alone { display: grid; gap: 12px; align-content: center; justify-items: start; box-sizing: border-box; flex: 1; width: 100%; max-width: 460px; margin: 0 auto; padding: 24px max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); }
