@@ -15,15 +15,15 @@
 // Wiring stays disabled outside tests until follow-up UI and launcher integration.
 
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { closeSync, constants, lstatSync, openSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, renameSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { uniqueId } from "../shared/hubProtocol.ts";
-import type { AtlasView } from "../shared/projectAtlas.ts";
+import { NEW_MAP, type AtlasView } from "../shared/projectAtlas.ts";
 import { tokenMatches } from "./auth.ts";
 import { openFile, openInApp, type OpenFileDeps } from "./openFile.ts";
 import { machineImageLimit } from "./registryBackup.ts";
@@ -429,6 +429,35 @@ async function verifyNoteLocation(notePath: string, canonicalRoot: string, realH
   return expected;
 }
 
+// An editor can ignore map.md.lock while we sync the temporary file. Recheck the
+// byte revision synchronously under both seals, immediately before rename.
+function assertMapRevision(target: string, revision: unknown): void {
+  const changed = () => new RegistryError(409, "the map changed elsewhere. Nothing was saved");
+  const stat = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+  if (!stat) {
+    if (revision !== NEW_MAP) throw changed();
+    return;
+  }
+  if (revision === NEW_MAP || !stat.isFile() || stat.nlink !== 1n || stat.size > MAX_MAP_BYTES) throw changed();
+  let fd: number;
+  try {
+    fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch { throw changed(); }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino) throw changed();
+    const bytes = Buffer.alloc(Number(stat.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (!n) throw changed();
+      offset += n;
+    }
+    if (createHash("sha256").update(bytes).digest("hex") !== revision) throw changed();
+    const after = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (!after || after.dev !== stat.dev || after.ino !== stat.ino || after.ctimeNs !== stat.ctimeNs) throw changed();
+  } finally { closeSync(fd); }
+}
+
 export type LaptopFallbackAtlasView =
   | Exclude<AtlasView, { state: "ready" }>
   | (Extract<AtlasView, { state: "ready" }> & { readonly historyUnavailableReason?: string });
@@ -446,6 +475,21 @@ async function inspectHistoryStatus(historyPath: string | null, canonicalRoot: s
   }
   if (historyFolder(canonicalRoot) !== expected) return { kind: "reserved", reason: "project-history (reserved skill folder; unavailable in fallback mode)" };
   return historyPath === null ? { kind: "unbound" } : { kind: "bound", dir: expected };
+}
+
+async function viewHistory(entry: LaptopFallbackProjectEntry) {
+  const unavailable = (reason: string) => ({ records: [], skipped: [reason], historyUnavailableReason: reason });
+  try {
+    const hist = await inspectHistoryStatus(entry.historyPath, entry.root);
+    if (hist.kind === "linked" || hist.kind === "reserved") return unavailable(hist.reason);
+    if (hist.kind !== "bound") return { records: [], skipped: [] };
+    return await loadRecords(entry.root);
+  } catch (err) {
+    // A mismatched trusted path is still an error. A local History I/O failure
+    // leaves the independently stored Notes usable.
+    if (err instanceof RegistryError) throw err;
+    return unavailable("project-history (cannot read the folder; check its permissions and try again)");
+  }
 }
 
 function validateWrittenSourcePath(written: unknown): string {
@@ -549,6 +593,19 @@ export function createLaptopFallbackHandler(
     return entry;
   };
 
+  // The original folder may still exist after the index has been rebound.
+  const assertCurrentBinding = (entry: LaptopFallbackProjectEntry, requireFolder = true) => {
+    let current: LaptopFallbackProjectEntry;
+    try { current = lookupEntry(entry.projectId); }
+    catch { throw new RegistryError(409, "project binding is no longer available. Reload the project"); }
+    if (current.root !== entry.root || current.rootIdentity.dev !== entry.rootIdentity.dev ||
+        current.rootIdentity.ino !== entry.rootIdentity.ino || current.notePath !== entry.notePath ||
+        current.historyPath !== entry.historyPath) {
+      throw new RegistryError(409, "project binding changed. Reload the project");
+    }
+    if (requireFolder) assertRootIdentitySync(entry.root, entry.rootIdentity);
+  };
+
   const resolveProject = async (projectId: string, shownRoot: unknown): Promise<LaptopFallbackProjectEntry> => {
     const entry = lookupEntry(projectId);
     if (typeof shownRoot !== "string") throw new RegistryError(400, "root must be the project folder that the page shows");
@@ -571,25 +628,17 @@ export function createLaptopFallbackHandler(
     return real;
   };
 
-  const viewProject = async (projectId: string): Promise<LaptopFallbackAtlasView> => {
-    const entry = lookupEntry(projectId);
+  const viewProject = async (entry: LaptopFallbackProjectEntry): Promise<LaptopFallbackAtlasView> => {
     try {
       await assertRootIdentity(entry.root, entry.rootIdentity);
       const canonical = await projectRoot(entry.root, realHome);
       if (canonical !== entry.root) throw new RegistryError(409, "the folder is now a link to another place");
       const noteFile = await verifyNoteLocation(entry.notePath, canonical, realHome);
-      const hist = await inspectHistoryStatus(entry.historyPath, canonical);
-      const [{ revision, map }, historyData] = await Promise.all([
-        loadMap(noteFile),
-        hist.kind === "bound" ? loadRecords(canonical) : Promise.resolve({ records: [], skipped: [] }),
-      ]);
+      const [{ revision, map }, historyData] = await Promise.all([loadMap(noteFile), viewHistory(entry)]);
       await assertRootIdentity(entry.root, entry.rootIdentity);
-      const degraded = hist.kind === "linked" || hist.kind === "reserved" ? hist.reason : undefined;
-      const skipped = degraded ? [degraded] : historyData.skipped;
       return {
         state: "ready", root: canonical, project: entry.name?.trim() || path.basename(canonical),
-        revision, map, records: historyData.records, skipped, links: [],
-        ...(degraded ? { historyUnavailableReason: degraded } : {}),
+        revision, map, ...historyData, links: [],
       };
     } catch (err) {
       return { state: "unavailable", root: entry.root, reason: safeViewReason(err) };
@@ -677,8 +726,11 @@ export function createLaptopFallbackHandler(
         }
         if (sub === "") {
           if (method !== "GET") return sendJson(res, 405, { error: "method not allowed" }, { allow: "GET" });
-          const view = await viewProject(projectId);
+          const entry = lookupEntry(projectId);
+          const view = await viewProject(entry);
           assertIdenticalSeal(sealed);
+          // An unavailable view can describe a missing folder, but only for the same binding.
+          assertCurrentBinding(entry, view.state === "ready");
           return sendJson(res, 200, view);
         }
         if (sub === "/map") {
@@ -690,19 +742,16 @@ export function createLaptopFallbackHandler(
           const noteFile = await verifyNoteLocation(entry.notePath, entry.root, realHome);
           assertIdenticalSeal(sealed);
           const saved = await saveMapGuarded(noteFile, body.revision, body.map, lockWaitMs, {
-            before: () => { assertIdenticalSeal(sealed); assertRootIdentitySync(entry.root, entry.rootIdentity); },
+            before: () => { assertIdenticalSeal(sealed); assertCurrentBinding(entry); },
             replace: (temp, target) => {
               const doReplace = () => {
                 options.onBeforeMapReplace?.();
-                assertRootIdentitySync(entry.root, entry.rootIdentity);
+                assertCurrentBinding(entry);
                 const dirStat = lstatSync(path.dirname(target));
                 if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || realpathSync.native(path.dirname(target)) !== path.dirname(target)) {
                   throw new RegistryError(409, "note directory changed before save");
                 }
-                try {
-                  const targetStat = lstatSync(target);
-                  if (targetStat.isSymbolicLink() || !targetStat.isFile()) throw new RegistryError(409, "note file changed before save");
-                } catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
+                assertMapRevision(target, body.revision);
                 renameSync(temp, target);
               };
               if (options.syntheticSealForTests) { assertIdenticalSeal(sealed); doReplace(); return; }
@@ -732,6 +781,8 @@ export function createLaptopFallbackHandler(
               }
             },
           });
+          // A no-op save returns directly from the locked read, bypassing replace.
+          if (saved.revision === body.revision) assertCurrentBinding(entry);
           return sendJson(res, 200, saved);
         }
         if (sub === "/source") {
@@ -739,8 +790,8 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, url.searchParams.get("root") ?? undefined);
           const real = await resolveSourceRealPath(entry, url.searchParams.get("path"), url.searchParams.get("from"));
           const src = await readSource(entry.root, real);
-          await assertRootIdentity(entry.root, entry.rootIdentity);
           assertIdenticalSeal(sealed);
+          assertCurrentBinding(entry);
           return sendJson(res, 200, src);
         }
         if (sub === "/source/open") {
@@ -766,9 +817,13 @@ export function createLaptopFallbackHandler(
               await assertNotUnboundHistoryTarget(resolved, entry.root, platform);
             }
             assertIdenticalSeal(sealed);
+            assertCurrentBinding(entry);
             return open(args);
           };
-          return sendJson(res, 200, await openFile(real, [], { home: realHome, open: scopedOpen }));
+          const result = await openFile(real, [], { home: realHome, open: scopedOpen });
+          assertIdenticalSeal(sealed);
+          assertCurrentBinding(entry);
+          return sendJson(res, 200, result);
         }
       }
 
