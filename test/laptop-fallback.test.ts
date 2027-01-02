@@ -127,6 +127,11 @@ function installCutoverGuards(registryFile: string, marker: string): void {
 }
 
 const temps: string[] = [];
+const dirId = (dir: string) => {
+  const st = fs.lstatSync(dir, { bigint: true });
+  return { dev: st.dev.toString(), ino: st.ino.toString() };
+};
+
 const activeServers: LaptopFallbackServer[] = [];
 
 afterEach(async () => {
@@ -229,12 +234,14 @@ function createSyntheticProfile(stage: "active" | "held" | "offered" | "sealed")
       projectId: "proj-drains-01",
       name: "Drains",
       root: projectRootA,
+      rootIdentity: dirId(projectRootA),
       notePath: mapPath(projectRootA, home),
       historyPath: path.join(projectRootA, "project-history"),
     },
     {
       projectId: "proj-no-history",
       root: noHistoryRoot,
+      rootIdentity: dirId(noHistoryRoot),
       notePath: mapPath(noHistoryRoot, home),
       historyPath: null,
     },
@@ -716,6 +723,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       projectId: "proj-drains-01",
       name: "Glaciers",
       root: env.projectRootB,
+      rootIdentity: dirId(env.projectRootB),
       notePath: mapPath(env.projectRootB, env.home),
       historyPath: path.join(env.projectRootB, "project-history"),
     };
@@ -778,7 +786,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     fs.unlinkSync(mapFile);
     fs.renameSync(movedMap, mapFile);
 
-    currentEntry = { projectId: "proj-drains-01", root: env.home, notePath: mapPath(env.home, env.home), historyPath: null };
+    currentEntry = { projectId: "proj-drains-01", root: env.home, rootIdentity: dirId(env.home), notePath: mapPath(env.home, env.home), historyPath: null };
     expect((await get("/api/fallback/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
     expect((await send("PUT", "/api/fallback/atlas/proj-drains-01/map", { root: env.home, revision: "new", map: { notes: [], edges: [] } })).status).toBe(400);
     currentEntry = env.entries[0]!;
@@ -1045,6 +1053,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
       {
         projectId: "proj-sym-history",
         root: symHistRoot,
+        rootIdentity: dirId(symHistRoot),
         notePath: mapPath(symHistRoot, env.home),
         historyPath: null,
       },
@@ -1165,11 +1174,11 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
     fs.writeFileSync(path.join(swappedRoot, "notes.md"), "# Safe swapped note\n");
 
     const entries: LaptopFallbackProjectEntry[] = [
-      { projectId: "proj-linked-bound", name: "LinkedBound", root: linkedRoot, notePath: mapPath(linkedRoot, env.home), historyPath: path.join(linkedRoot, "project-history") },
-      { projectId: "proj-linked-null", name: "LinkedNull", root: linkedRoot, notePath: mapPath(linkedRoot, env.home), historyPath: null },
-      { projectId: "proj-reserved-bound", name: "ReservedBound", root: reservedRoot, notePath: mapPath(reservedRoot, env.home), historyPath: path.join(reservedRoot, "project-history") },
-      { projectId: "proj-reserved-null", name: "ReservedNull", root: reservedRoot, notePath: mapPath(reservedRoot, env.home), historyPath: null },
-      { projectId: "proj-swapped", name: "Swapped", root: swappedRoot, notePath: mapPath(swappedRoot, env.home), historyPath: path.join(swappedRoot, "project-history") },
+      { projectId: "proj-linked-bound", name: "LinkedBound", root: linkedRoot, rootIdentity: dirId(linkedRoot), notePath: mapPath(linkedRoot, env.home), historyPath: path.join(linkedRoot, "project-history") },
+      { projectId: "proj-linked-null", name: "LinkedNull", root: linkedRoot, rootIdentity: dirId(linkedRoot), notePath: mapPath(linkedRoot, env.home), historyPath: null },
+      { projectId: "proj-reserved-bound", name: "ReservedBound", root: reservedRoot, rootIdentity: dirId(reservedRoot), notePath: mapPath(reservedRoot, env.home), historyPath: path.join(reservedRoot, "project-history") },
+      { projectId: "proj-reserved-null", name: "ReservedNull", root: reservedRoot, rootIdentity: dirId(reservedRoot), notePath: mapPath(reservedRoot, env.home), historyPath: null },
+      { projectId: "proj-swapped", name: "Swapped", root: swappedRoot, rootIdentity: dirId(swappedRoot), notePath: mapPath(swappedRoot, env.home), historyPath: path.join(swappedRoot, "project-history") },
     ];
     const opened: string[][] = [];
     const srv = await startLaptopFallbackServer({
@@ -1501,6 +1510,7 @@ describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () =
         projectId: sharedId,
         name: "Drains",
         root: sealed.projectRootA,
+        rootIdentity: dirId(sealed.projectRootA),
         notePath: mapPath(sealed.projectRootA, sealed.home),
         historyPath: path.join(sealed.projectRootA, "project-history"),
       },
@@ -1770,6 +1780,7 @@ finally:
           projectId: "proj-lock",
           name: "Locked Seal",
           root: env.projectRootA,
+          rootIdentity: dirId(env.projectRootA),
           notePath: mapPath(env.projectRootA, env.home),
           historyPath: path.join(env.projectRootA, "project-history"),
         },
@@ -1990,6 +2001,7 @@ finally:
         projectId: "proj-launch",
         name: "Launcher Lock",
         root: env.projectRootA,
+        rootIdentity: dirId(env.projectRootA),
         notePath: mapPath(env.projectRootA, env.home),
         historyPath: path.join(env.projectRootA, "project-history"),
       },
@@ -2154,5 +2166,105 @@ finally:
       vSrv.closeIdleConnections?.();
       await new Promise<void>((resolve) => vSrv.close(() => resolve()));
     }
+  });
+
+  it("refuses reads, writes, source reads, and opens when an ordinary different directory replaces a bound root at the same path", async () => {
+    const env = createSyntheticProfile("sealed");
+    const movedA = path.join(env.scratch, "drains-moved-aside");
+    const replacementB = env.projectRootB;
+    fs.writeFileSync(path.join(replacementB, "project-history", "2026-04-10_b-only.md"), "# Unrelated B History\n");
+    fs.writeFileSync(path.join(replacementB, "notes.md"), "# Unrelated B Secret\n");
+    fs.writeFileSync(path.join(replacementB, "paper.pdf"), "%PDF-1.4 unrelated B\n");
+
+    let swapDirOnReplace = false;
+    const opened: string[][] = [];
+    const token = generateFallbackToken();
+    const authHdr = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const server = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      token,
+      projectIndex: [env.entries[0]!],
+      open: async (args) => { opened.push(args); },
+      onBeforeMapReplace: () => {
+        if (swapDirOnReplace) {
+          fs.renameSync(env.projectRootA, movedA);
+          fs.renameSync(replacementB, env.projectRootA);
+        }
+      },
+    });
+    activeServers.push(server);
+
+    // Baseline read + write succeed against original directory A.
+    const view1 = await rawRequest(server.port, { path: "/api/fallback/atlas/proj-drains-01", headers: { authorization: `Bearer ${token}` } });
+    expect(view1.status).toBe(200);
+    expect((view1.json as { state: string }).state).toBe("ready");
+    const rev1 = (view1.json as { revision: string }).revision;
+
+    const saved1 = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-drains-01/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev1, map: { notes: [note("n-orig", "belongs to A")], edges: [] } }),
+    });
+    expect(saved1.status).toBe(200);
+    const rev2 = (saved1.json as { revision: string }).revision;
+    const mapTextBeforeSwap = fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8");
+
+    // 1. Mid-save ordinary folder replacement at onBeforeMapReplace MUST fail 409 and NOT overwrite map.md!
+    swapDirOnReplace = true;
+    const midSwap = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-drains-01/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev2, map: { notes: [note("n-mid", "should-not-write")], edges: [] } }),
+    });
+    swapDirOnReplace = false;
+    expect(midSwap.status).toBe(409);
+    expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(mapTextBeforeSwap);
+    expect(fs.readdirSync(path.dirname(mapPath(env.projectRootA, env.home))).filter((f) => f.startsWith(".map-"))).toEqual([]);
+
+    // 2. With ordinary directory B now sitting at A's exact path: GET atlas, PUT map, GET source, and POST source/open ALL refuse!
+    const viewReplaced = await rawRequest(server.port, { path: "/api/fallback/atlas/proj-drains-01", headers: { authorization: `Bearer ${token}` } });
+    expect(viewReplaced.status).toBe(200);
+    expect(viewReplaced.json).toMatchObject({ state: "unavailable", root: env.projectRootA });
+    expect(JSON.stringify(viewReplaced.json)).not.toContain("Unrelated B History");
+
+    const putReplaced = await rawRequest(server.port, {
+      method: "PUT",
+      path: "/api/fallback/atlas/proj-drains-01/map",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, revision: rev2, map: { notes: [note("n-b", "nope")], edges: [] } }),
+    });
+    expect(putReplaced.status).toBe(409);
+    expect(fs.readFileSync(mapPath(env.projectRootA, env.home), "utf8")).toBe(mapTextBeforeSwap);
+
+    const srcReplaced = await rawRequest(server.port, {
+      path: `/api/fallback/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(srcReplaced.status).toBe(409);
+    expect(JSON.stringify(srcReplaced.json)).not.toContain("Unrelated B Secret");
+
+    const openReplaced = await rawRequest(server.port, {
+      method: "POST",
+      path: "/api/fallback/atlas/proj-drains-01/source/open",
+      headers: authHdr,
+      body: JSON.stringify({ root: env.projectRootA, path: "paper.pdf" }),
+    });
+    expect(openReplaced.status).toBe(409);
+    expect(opened).toEqual([]);
+
+    // 3. Index entries missing rootIdentity are rejected at index creation.
+    expect(() =>
+      createLaptopFallbackProjectIndex([
+        {
+          projectId: "proj-no-id",
+          root: env.projectRootA,
+          notePath: mapPath(env.projectRootA, env.home),
+          historyPath: null,
+        } as unknown as LaptopFallbackProjectEntry,
+      ]),
+    ).toThrow(/directory identity/i);
   });
 });

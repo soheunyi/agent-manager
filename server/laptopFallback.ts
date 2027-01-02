@@ -32,6 +32,7 @@ import { sourceMarker } from "./registryTransfer.ts";
 import { historyFolder, loadMap, loadRecords, mapPath, MAX_MAP_BYTES, projectRoot, readSource, saveMapGuarded, sourcePath } from "./researchMap.ts";
 
 const HEX64 = /^[a-f0-9]{64}$/;
+const UINT64_STR = /^(?:0|[1-9][0-9]{0,19})$/;
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SQLITE_TABLE_NAME = /^[a-z_]+$/;
 const CUTOVER_PREFIX = "hub_cutover_";
@@ -53,8 +54,11 @@ export interface SealedLegacyProfile {
   readonly stateDigest: string; readonly seedSha256: string; readonly challenge: string; readonly sourceMarker: string;
 }
 
+export interface LaptopFallbackDirectoryIdentity { readonly dev: string; readonly ino: string }
+
 export interface LaptopFallbackProjectEntry {
   readonly projectId: string; readonly name?: string; readonly root: string;
+  readonly rootIdentity: LaptopFallbackDirectoryIdentity;
   readonly notePath: string; readonly historyPath: string | null;
 }
 
@@ -301,12 +305,46 @@ export function readLocalAuthToken(home: string): string {
 const validProjectId = (id: unknown): id is string => typeof id === "string" && PROJECT_ID.test(id) && !id.includes("..");
 const validAbsPath = (p: unknown): p is string => typeof p === "string" && path.isAbsolute(p) && !p.includes("\0");
 
+function normalizeRootIdentity(raw: unknown, projectId: string): LaptopFallbackDirectoryIdentity {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Missing directory identity for ${projectId}`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length !== 2 || typeof obj.dev !== "string" || !UINT64_STR.test(obj.dev) ||
+      typeof obj.ino !== "string" || !UINT64_STR.test(obj.ino)) {
+    throw new Error(`Invalid directory identity for ${projectId}`);
+  }
+  return Object.freeze({ dev: obj.dev, ino: obj.ino });
+}
+
 function normalizeEntry(entry: LaptopFallbackProjectEntry): LaptopFallbackProjectEntry {
   if (!validProjectId(entry.projectId)) throw new Error("Invalid stable projectId in laptop fallback index");
   if (!validAbsPath(entry.root)) throw new Error(`Invalid project root for ${entry.projectId}`);
+  const rootIdentity = normalizeRootIdentity(entry.rootIdentity, entry.projectId);
   if (!validAbsPath(entry.notePath)) throw new Error(`Invalid notePath for ${entry.projectId}`);
   if (entry.historyPath !== null && !validAbsPath(entry.historyPath)) throw new Error(`Invalid historyPath for ${entry.projectId}`);
-  return Object.freeze({ projectId: entry.projectId, ...(entry.name !== undefined ? { name: entry.name } : {}), root: entry.root, notePath: entry.notePath, historyPath: entry.historyPath });
+  return Object.freeze({ projectId: entry.projectId, ...(entry.name !== undefined ? { name: entry.name } : {}), root: entry.root, rootIdentity, notePath: entry.notePath, historyPath: entry.historyPath });
+}
+
+async function assertRootIdentity(root: string, expected: LaptopFallbackDirectoryIdentity): Promise<void> {
+  let st;
+  try { st = await fs.lstat(root, { bigint: true }); } catch {
+    throw new RegistryError(409, "project folder is missing or unreadable; explicit rebinding is required");
+  }
+  if (st.isSymbolicLink() || !st.isDirectory() || st.dev.toString() !== expected.dev || st.ino.toString() !== expected.ino) {
+    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required");
+  }
+}
+
+function assertRootIdentitySync(root: string, expected: LaptopFallbackDirectoryIdentity): void {
+  let st;
+  try { st = lstatSync(root, { bigint: true }); } catch {
+    throw new RegistryError(409, "project folder is missing or unreadable; explicit rebinding is required");
+  }
+  if (st.isSymbolicLink() || !st.isDirectory() || st.dev.toString() !== expected.dev || st.ino.toString() !== expected.ino) {
+    throw new RegistryError(409, "project folder was replaced by a different directory at the same path; explicit rebinding is required");
+  }
 }
 
 function isProjectIndex(v: LaptopFallbackProjectIndex | readonly LaptopFallbackProjectEntry[]): v is LaptopFallbackProjectIndex {
@@ -507,7 +545,9 @@ export function createLaptopFallbackHandler(
     const entry = lookupEntry(projectId);
     if (typeof shownRoot !== "string") throw new RegistryError(400, "root must be the project folder that the page shows");
     if (shownRoot !== entry.root) throw new RegistryError(409, "stale project root: the trusted project binding changed. Nothing was changed");
+    await assertRootIdentity(entry.root, entry.rootIdentity);
     if ((await projectRoot(entry.root, realHome)) !== entry.root) throw new RegistryError(409, "the project folder is now a link to another place");
+    await assertRootIdentity(entry.root, entry.rootIdentity);
     return entry;
   };
 
@@ -526,6 +566,7 @@ export function createLaptopFallbackHandler(
   const viewProject = async (projectId: string): Promise<LaptopFallbackAtlasView> => {
     const entry = lookupEntry(projectId);
     try {
+      await assertRootIdentity(entry.root, entry.rootIdentity);
       const canonical = await projectRoot(entry.root, realHome);
       if (canonical !== entry.root) throw new RegistryError(409, "the folder is now a link to another place");
       const noteFile = await verifyNoteLocation(entry.notePath, canonical, realHome);
@@ -534,6 +575,7 @@ export function createLaptopFallbackHandler(
         loadMap(noteFile),
         hist.kind === "bound" ? loadRecords(canonical) : Promise.resolve({ records: [], skipped: [] }),
       ]);
+      await assertRootIdentity(entry.root, entry.rootIdentity);
       const degraded = hist.kind === "linked" || hist.kind === "reserved" ? hist.reason : undefined;
       const skipped = degraded ? [degraded] : historyData.skipped;
       return {
@@ -640,10 +682,11 @@ export function createLaptopFallbackHandler(
           const noteFile = await verifyNoteLocation(entry.notePath, entry.root, realHome);
           assertIdenticalSeal(sealed);
           const saved = await saveMapGuarded(noteFile, body.revision, body.map, lockWaitMs, {
-            before: () => { assertIdenticalSeal(sealed); },
+            before: () => { assertIdenticalSeal(sealed); assertRootIdentitySync(entry.root, entry.rootIdentity); },
             replace: (temp, target) => {
               const doReplace = () => {
                 options.onBeforeMapReplace?.();
+                assertRootIdentitySync(entry.root, entry.rootIdentity);
                 const dirStat = lstatSync(path.dirname(target));
                 if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || realpathSync.native(path.dirname(target)) !== path.dirname(target)) {
                   throw new RegistryError(409, "note directory changed before save");
@@ -688,6 +731,7 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, url.searchParams.get("root") ?? undefined);
           const real = await resolveSourceRealPath(entry, url.searchParams.get("path"), url.searchParams.get("from"));
           const src = await readSource(entry.root, real);
+          await assertRootIdentity(entry.root, entry.rootIdentity);
           assertIdenticalSeal(sealed);
           return sendJson(res, 200, src);
         }
@@ -699,9 +743,10 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, body.root);
           const real = await resolveSourceRealPath(entry, body.path, body.from);
           assertIdenticalSeal(sealed);
-          // Re-verify the identical seal and unchanged real destination right before invoking open.
+          // Re-verify the identical seal, directory identity, and unchanged real destination right before invoking open.
           const scopedOpen: OpenFileDeps["open"] = async (args) => {
             assertIdenticalSeal(sealed);
+            await assertRootIdentity(entry.root, entry.rootIdentity);
             const target = args.at(-1);
             if (!target) throw new RegistryError(400, "missing target path");
             const lst = await fs.lstat(target);
