@@ -115,6 +115,23 @@ function leavesProject(destination: string): boolean {
   return false;
 }
 
+// A command or path list can contain multiple destinations. Start each
+// value at History depth, including quoted assignments. If one leaves the
+// project, hold the text. The boundaries of that entry may be ambiguous.
+function relativePath(value: string): "inside" | "outside" | "unclear" {
+  if (!PARENT.test(value)) return "inside";
+  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\/\S+$/i.test(value)) return "inside";
+  // Split option assignments at a word boundary. An '=' in a folder
+  // name must not erase the preceding parent steps.
+  const fields = value.split(/(?:^|\s)[\w.-]+=|:(?!\/\/)/);
+  if (fields.length === 1 && leavesProject(value)) return "outside";
+  for (const field of fields) {
+    const item = field.trim().replace(/^["']|["']$/g, "");
+    if (leavesProject(item) || item.split(/[\s"'=;,]+/).some(leavesProject)) return "unclear";
+  }
+  return "inside";
+}
+
 const DATED = new RegExp(DAY, "i");
 const HAS_END = new RegExp(END, "i");
 const ENDS = new RegExp(END, "gi");
@@ -435,6 +452,10 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
     const { path, parent, day, mark } = found.groups!;
     if (mark !== undefined) {
       const end = starts.lastIndex;
+      // A replacement in an argument must cover the full path, even
+      // when an attached component has no extension.
+      if (/[=:]/.test(line[found.index - 1] ?? "") && !at(LOOSE, line, end)) return null;
+      if (line[found.index - 1] === "/" && /[=:]/.test(line[firstComponent(found.index) - 1] ?? "")) return null;
       const close = around(found.index);
       if (close ? !close.sure : unclosed(found.index) || wrapped(found.index)) return null;
       const bounds = close && tight(found.index) ? { start: found.index, end: close.end } : enclosedTarget(found.index);
@@ -462,7 +483,9 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
         starts.lastIndex = address.end;
         continue;
       }
-      const by = LOCAL.test(url) || leavesProject(url) ? LOCAL_CUT : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
+      const relative = relativePath(url);
+      if (relative === "unclear") return null;
+      const by = LOCAL.test(url) || relative === "outside" ? LOCAL_CUT : DATED.test(url) ? nameOf(url, url.search(DATED), record) : null;
       if (!close.sure && (by || (DATED.test(url) && nextEnd(close.end) < Infinity))) return null;
       if (!by) {
         // Do not resolve a suffix of a complete, already checked link again.
@@ -493,10 +516,10 @@ function projectLine(line: string, below: string, record: ProjectionInput["recor
           }
         }
         const candidate = line.slice(start, checkedPath - suffix);
-        if (!leavesProject(candidate)) {
-          // A code span might be a command containing a path. Conversely,
-          // two bare words may be one path with a space in a folder name.
-          if (/\s/.test(candidate) && candidate.split(/\s+/).some(leavesProject)) return null;
+        const relative = relativePath(candidate);
+        if (relative === "unclear") return null;
+        if (relative === "inside") {
+          // Two bare words may be one path with a space in a folder name.
           const tail = /^[ \t]+([^\s`"'<>]+)/.exec(line.slice(checkedPath))?.[1];
           if (!suffix && tail && PARENT.test(tail) && !leavesProject(tail) && leavesProject(candidate + " " + tail)) return null;
           continue;

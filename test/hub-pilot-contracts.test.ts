@@ -377,6 +377,48 @@ describe("the projection", () => {
     }
   });
 
+  it.each([
+    "`python run.py --input=../../Canary.txt`",
+    "PYTHONPATH=../src:../../Canary/lib",
+    "[x](PYTHONPATH=../src:../../Canary/lib)",
+    "[example](<python run.py --input=../../Canary.txt>)",
+    `PYTHONPATH=../src:Canary/${PATH_CUT}`,
+    `--input=Canary/${NAME_CUT}`,
+    "`run --output=../src --input=\".././../Canary.txt\"`",
+    "`run --input=../src:dir/../../../Canary/lib:../tests`",
+    "PYTHONPATH=../src:../lib:..%2F%2E%2E/Canary",
+    "`run --input=../x=y/../../Canary.txt`",
+    `PYTHONPATH=${PATH_CUT}:../src:../../Canary/lib`,
+    `PYTHONPATH=${NAME_CUT}:../src:../../Canary/lib`,
+    `PYTHONPATH=../src:../../Canary/${NAME_CUT}`,
+    `PYTHONPATH=../src:${PATH_CUT}/Canary`,
+    `--input=${PATH_CUT}/Canary`,
+    `\`run --input=../../Canary.txt --output=${PATH_CUT}\``,
+  ])("holds the whole command or path list if an entry exposes a private path: %s", raw => {
+    for (const text of [raw, `Before\n${raw}\nAfter`]) {
+      expect(projectText(text, { record: () => null, secrets: [] })).toBe("unclear-path");
+      expect(isProjected(text, [])).toBe(false);
+    }
+    expectRefused(raw);
+  });
+
+  it.each([
+    "dir/../../src/model.py",
+    "`python run.py --input=dir/../../src/model.py`",
+    "`run --input=../src/model.py --output=dir/../../src/model.py`",
+    "PYTHONPATH=../src:dir/../../src/model.py",
+    "[x](PYTHONPATH=../src:dir/../../src/model.py)",
+    "`PYTHONPATH=../src:../lib python run.py`",
+    "`python run.py --input=dir/../../src:dir/../../src/model.py`",
+    "PYTHONPATH=../src:../lib:../tests",
+    "https://example.org/a/../../../b",
+  ])("preserves valid components of a command or path list: %s", raw => {
+    expect(project(raw)).toEqual({ text: raw, cuts: 0 });
+    expect(isProjected(raw, [])).toBe(true);
+    const body = { ...snapshot(), title: raw };
+    expect(parseContextUpdate({ ...body, digest: contextDigest(body) }, [])).toMatchObject({ title: raw });
+  });
+
   it("does not name a record that the user left out", () => {
     expect(project("see 2027-01-01_count-tide-pools)/canary.txt")).toBeNull();
     expect(project("[a](2027-01-01_count-tide-pools.md)", [second])).toEqual({ text: `[a](${NAME_CUT})`, cuts: 1 });
