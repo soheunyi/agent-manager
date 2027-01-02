@@ -1,8 +1,8 @@
 # Phone task and its handback: rules and rehearsal
 
-Status: a rehearsal. `server/taskHandback.ts` holds the rules, and `test/task-handback.test.ts` runs them with simulated events. Nothing calls them. No chat, connection, job, table, route or setting changed.
+Status: a rehearsal. `server/taskHandback.ts` holds the rules for one task, and `server/projectExecutionGuard.ts` stores the tasks and compares them with each other. Their tests use simulated events only. Nothing calls them. No chat, connection, job, route or setting changed.
 
-The file decides what may happen next. It has no clock, storage, network or provider. An adapter reports an event, stores the returned state, and then carries out the returned effects. Its names are internal. The format between machines belongs to the shared Hub pilot contracts.
+`taskHandback.ts` decides what may happen next. It has no clock, storage, network or provider. An adapter reports an event, stores the returned state, and then carries out the returned effects. Its names are internal. The format between machines belongs to the shared Hub pilot contracts.
 
 ## Rules
 
@@ -25,7 +25,26 @@ The file decides what may happen next. It has no clock, storage, network or prov
 
 **Authority.** The adapter may report `user.decided` only after it has checked the user's own answer to a question about this task and resource. A message, its ID, a copied History or a copied `CURRENT.md` is not an answer. Without one, the work waits. The rehearsal cannot check where an answer came from.
 
-**Storage.** Keep this state in a file of its own. A new table in the Hub registry, or a row in its workflow or notice tables, makes a later pairing fail (`server/offlineHubIdentity.ts`, `server/hubWorkstreams.ts`).
+## Rules between tasks
+
+`ProjectExecutionGuard` applies one event to one task. In the same SQLite transaction it checks the other tasks of the project, asks for permission, stores the new state and reserves the work. Only then does it return the effects. If anything fails, nothing is stored and no effect is returned.
+
+**The same work** is the same script and the same inputs in the same project. Task, request and submission IDs do not matter. The resource does not matter either, because one cluster can have two names and a copy on a second cluster is a second run.
+
+| Earlier submission of the same work, in any task | New submission |
+|---|---|
+| Sent, unknown or running, also after the handback to Main | Refused (`work-held`), also with permission |
+| Ended | Refused (`work-ended`), unless the request names the latest ended submission in `rerunOf` and has permission for that rerun |
+| Proof that no job exists | Allowed as new work. If that job turns up later, the work is held again |
+
+- **Permission.** `ExecutionAuthority` is the only source. It must return the user's budget for the task and resource, still in force, and a permission for exactly this job. The guard compares every field and needs both. It asks in the transaction that reserves the work, so a withdrawn budget stops the job also if the task has not heard of it. An existing rule of the user can be the permission, so the user is not asked twice.
+- **Restart.** Call `restarted()` once, before anything else. Each submission without a stored result becomes unknown and stays held.
+- **Simultaneous callers.** SQLite lets one writer in at a time, also across processes. The second one sees the reservation of the first.
+- **IDs.** One submission ID belongs to one task, and one job ID on a resource belongs to one submission.
+
+**How to connect it.** Give it an own file in a private folder and an `ExecutionAuthority`. Report each event with `tell()`, and carry out the returned effects once. Before the first message of a new task, report the present connection of the laptop with its Main. Make `inputs` from the real call: arguments, resources and the hashes of the files that the script loads. Do not take it from the assistant.
+
+**Storage.** Keep this state in a file of its own. The guard refuses any other database before SQLite opens it. A new table in the Hub registry, or a row in its workflow or notice tables, makes a later pairing fail (`server/offlineHubIdentity.ts`, `server/hubWorkstreams.ts`).
 
 ## Smallest path to a real private trial
 
@@ -41,7 +60,10 @@ The file decides what may happen next. It has no clock, storage, network or prov
 - **Process separation.** Nothing yet limits what the assistant can read on the Hub or do over SSH. This must exist before the assistant gets any SSH access.
 - **Existing rules.** [The Hub plan](hub-plan.md) lets the Hub run a coding agent only for an emergency relay. The user has to approve the change before a live trial.
 - **Another Main.** Nobody has decided how the user hands a waiting task to a new Main or a new enrollment. Until then such a task stays on hold.
-- **Running the same work again.** A deliberate rerun of an ended job needs a new task. There is no answer yet by which the user can allow one within the same task.
-- **Two tasks.** One task does not know the jobs or limits of another. Before a real submission, the adapter must also compare the work with every other task of the project.
+- **Running the same work again.** A deliberate rerun needs a new task, because one task still refuses to repeat its own work.
+- **Work outside the guard.** It does not know jobs that Main, the user or another tool submitted directly. After a handback, Main must check the jobs that it received before it submits the same work.
+- **A sender that hangs.** A proof that no job exists counts only if the process that sent it has certainly ended. Otherwise it could still submit after the proof. The guard cannot check this.
+- **Budgets.** A limit covers one task. There is no limit for the whole project.
+- **Old records.** Nothing is deleted yet, and each new job ID is compared with every stored task. That is enough for a pilot.
 - **Approvals.** They have no end date, and an earlier decision of the user needs a trusted source that the adapter can check.
 - **Not verified.** Free capacity on the Hub, unattended sign-in of a provider, and SSH access without a prompt.
