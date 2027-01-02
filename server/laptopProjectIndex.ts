@@ -8,7 +8,7 @@
 // Exposed list()/get() results are structurally compatible with the Phase 5 fallback
 // backend's injected project index without coupling to that branch.
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
@@ -73,26 +73,29 @@ export interface LaptopProjectIndex {
   inspectRoot(projectId: string): Promise<LaptopProjectRootStatus>;
   verifyAll(): Promise<{ readonly ready: readonly LaptopProjectBinding[]; readonly unavailable: readonly LaptopProjectRootStatus[] }>;
 }
-export interface CaptureGuardRendezvous { readonly readyFile: string; readonly resumeFile: string }
 export interface CaptureFromRegistryOptions {
   readonly home: string; readonly registryPath?: string; readonly expectedUid?: number;
-  /** Test-only synchronization hook inside the read transaction after guard checks and before the join. */
-  readonly onAfterGuards?: CaptureGuardRendezvous;
+  /** Test-only in-memory synchronization hook inside the read transaction after guard checks and before the join. */
+  readonly onAfterGuards?: () => void | Promise<void>;
 }
 export interface SaveLaptopProjectIndexOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope; readonly entries: readonly LaptopProjectBinding[];
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
+  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path. */
+  readonly rebindProjectIds?: readonly string[];
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
 export interface SaveLaptopProjectIndexResult { readonly index: LaptopProjectIndex; readonly filePath: string }
 export interface CaptureAndSaveOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope;
   readonly source:
-    | { readonly kind: "registry"; readonly registryPath?: string; readonly onAfterGuards?: CaptureGuardRendezvous }
+    | { readonly kind: "registry"; readonly registryPath?: string; readonly onAfterGuards?: () => void | Promise<void> }
     | { readonly kind: "bindings"; readonly bindings: readonly TrustedProjectBindingInput[] };
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
+  /** Explicit projectIds approved by user reselection to adopt a new directory identity at an unchanged path. */
+  readonly rebindProjectIds?: readonly string[];
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
 export interface CaptureAndSaveResult { readonly index: LaptopProjectIndex; readonly skipped: readonly SkippedProjectBinding[]; readonly filePath: string }
@@ -505,11 +508,11 @@ export async function resolveTrustedProjectBindings(
 // registry schema, and binding join for mutable DELETE and active-WAL files; reserves immutable=1
 // strictly for independently quiescent closed-WAL files with pre/post header + stat stability checks.
 const REGISTRY_CAPTURE_SCRIPT = `
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
-const [file, uidStr, readyFile = "", resumeFile = ""] = process.argv.slice(1);
+const [file, uidStr, pauseFlag = ""] = process.argv.slice(1);
 const uid = Number(uidStr);
 const check = (p, label) => {
   let st;
@@ -536,6 +539,21 @@ const readHeader = (expectedSt) => {
       throw new Fail("corrupt_index", "Expected SQLite registry database");
     return { hdr, fst };
   } finally { closeSync(fd); }
+};
+const waitForPipeGo = () => {
+  process.stderr.write("AFTER_GUARDS\\n");
+  const buf = Buffer.alloc(1);
+  const sab = new Int32Array(new SharedArrayBuffer(4));
+  const limit = Date.now() + 5000;
+  while (Date.now() < limit) {
+    try {
+      const n = readSync(0, buf, 0, 1, null);
+      if (n >= 0) return;
+    } catch (e) {
+      if (e?.code !== "EAGAIN") return;
+      Atomics.wait(sab, 0, 0, 5);
+    }
+  }
 };
 try {
   const st = check(file, "registry");
@@ -574,12 +592,7 @@ try {
     requireTable("agents", ["id", "source", "kind"]);
     requireTable("messages", ["id", "to_agent_id", "text"]);
     requireTable("workstream_threads", ["workstream_id", "agent_id"]);
-    if (readyFile && resumeFile) {
-      writeFileSync(readyFile, "ready\\n", { mode: 0o600 });
-      const sab = new Int32Array(new SharedArrayBuffer(4));
-      const limit = Date.now() + 5000;
-      while (!existsSync(resumeFile) && Date.now() < limit) Atomics.wait(sab, 0, 0, 5);
-    }
+    if (pauseFlag === "1") waitForPipeGo();
     const hasAtlas = hasTable("atlas_projects");
     if (hasAtlas) requireTable("atlas_projects", ["workstream_id", "root"]);
     const rows = hasAtlas
@@ -612,29 +625,80 @@ const VALID_CHILD_CODES = new Set<LaptopProjectIndexErrorCode>([
   "not_found", "unsafe_path", "corrupt_index", "suspended_registry", "invalid_input", "lock_timeout",
 ]);
 
+async function runCaptureChildWithHook(args: string[], onAfterGuards: () => void | Promise<void>): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    const outChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errText = "";
+    let hookTriggered = false;
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(() => reject(new LaptopProjectIndexError("corrupt_index", "Isolated registry capture timed out")));
+    }, 10_000);
+    child.on("error", (err) => finish(() => reject(new LaptopProjectIndexError("corrupt_index", err.message))));
+    child.stdout.on("data", (chunk: Buffer) => {
+      outBytes += chunk.length;
+      if (outBytes > 4 * 1024 * 1024) {
+        child.kill("SIGKILL");
+        finish(() => reject(new LaptopProjectIndexError("corrupt_index", "Isolated registry capture exceeded output limit")));
+        return;
+      }
+      outChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      errText += chunk.toString("utf8");
+      if (!hookTriggered && errText.includes("AFTER_GUARDS\n")) {
+        hookTriggered = true;
+        void Promise.resolve()
+          .then(() => onAfterGuards())
+          .then(
+            () => { if (!child.stdin.destroyed) child.stdin.end("1\n"); },
+            (err) => {
+              child.kill("SIGKILL");
+              finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+            },
+          );
+      }
+    });
+    child.once("close", (code) => {
+      finish(() => {
+        if (code !== 0) reject(new LaptopProjectIndexError("corrupt_index", `Isolated registry capture exited with code ${code}`));
+        else resolve(Buffer.concat(outChunks).toString("utf8"));
+      });
+    });
+  });
+}
+
 async function captureRegistryRowsIsolated(
   file: string,
   uid: number,
-  onAfterGuards?: CaptureGuardRendezvous,
+  onAfterGuards?: () => void | Promise<void>,
 ): Promise<{
   readonly rows: { project_id: unknown; name: unknown; root: unknown }[];
   readonly fileIdentity: DirectoryIdentity;
 }> {
   const args = ["--input-type=module", "-e", REGISTRY_CAPTURE_SCRIPT, file, String(uid)];
-  if (onAfterGuards) {
-    if (!validAbsPath(onAfterGuards.readyFile) || !validAbsPath(onAfterGuards.resumeFile)) {
-      throw new LaptopProjectIndexError("invalid_input", "onAfterGuards paths must be absolute");
-    }
-    args.push(onAfterGuards.readyFile, onAfterGuards.resumeFile);
-  }
   let stdout: string;
-  try {
-    const out = await execFileAsync(process.execPath, args, {
-      env: {}, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
-    });
-    stdout = out.stdout;
-  } catch (err) {
-    throw new LaptopProjectIndexError("corrupt_index", err instanceof Error ? err.message : "Isolated registry capture failed");
+  if (onAfterGuards) {
+    args.push("1");
+    stdout = await runCaptureChildWithHook(args, onAfterGuards);
+  } else {
+    try {
+      const out = await execFileAsync(process.execPath, args, {
+        env: {}, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
+      });
+      stdout = out.stdout;
+    } catch (err) {
+      throw new LaptopProjectIndexError("corrupt_index", err instanceof Error ? err.message : "Isolated registry capture failed");
+    }
   }
   let parsed: unknown;
   try { parsed = JSON.parse(stdout); } catch {
@@ -749,6 +813,14 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
     throw new LaptopProjectIndexError("invalid_input", `Project index cannot exceed ${MAX_PROJECTS} projects`);
   }
 
+  const rebindAllowed = new Set<string>();
+  if (options.rebindProjectIds !== undefined) {
+    for (const id of options.rebindProjectIds) {
+      if (!validId(id)) throw new LaptopProjectIndexError("invalid_input", "Invalid projectId in rebindProjectIds");
+      rebindAllowed.add(id);
+    }
+  }
+
   const seen = new Set<string>();
   const sortedEntries: LaptopProjectBinding[] = [];
   for (const raw of options.entries) {
@@ -791,6 +863,23 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
       }
       if (options.sourceGeneration < current.sourceGeneration) {
         throw new LaptopProjectIndexError("stale_write", `Stale capture: sourceGeneration ${options.sourceGeneration} predates current ${current.sourceGeneration}`);
+      }
+      // Prevent silent adoption of a different directory that replaced a bound folder at the same path.
+      // Only an explicit user reselection listing the projectId in rebindProjectIds may replace identity at an unchanged path.
+      const prevById = new Map(current.projects.map((p) => [p.projectId, p]));
+      for (const next of sortedEntries) {
+        const prev = prevById.get(next.projectId);
+        if (
+          prev &&
+          prev.root === next.root &&
+          (prev.rootIdentity.dev !== next.rootIdentity.dev || prev.rootIdentity.ino !== next.rootIdentity.ino) &&
+          !rebindAllowed.has(next.projectId)
+        ) {
+          throw new LaptopProjectIndexError(
+            "unsafe_path",
+            `Directory identity changed at unchanged path for ${next.projectId}; explicit reselection via rebindProjectIds is required`,
+          );
+        }
       }
     }
 
@@ -850,6 +939,7 @@ export async function captureAndSaveLaptopProjectIndex(options: CaptureAndSaveOp
     capturedAt: options.capturedAt,
     lockWaitMs: options.lockWaitMs,
     expectedUid: options.expectedUid,
+    rebindProjectIds: options.rebindProjectIds,
     beforeRename: async (tempFile) => {
       if (options.beforeRename) await options.beforeRename(tempFile);
       if (registrySource) {

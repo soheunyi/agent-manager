@@ -794,8 +794,10 @@ finally:
     }
   });
 
-  it("distinguishes replacement by another ordinary directory at the same path and requires explicit rebinding", async () => {
+  it("distinguishes replacement by another ordinary directory at the same path, blocks silent registry recapture, and requires explicit reselection", async () => {
     const fx = makeFixture();
+    const regFile = path.join(fx.baseDir, "registry.db");
+    const [wsA] = seedRegistry(regFile, [{ name: "Drains", root: fx.projectA }], "delete");
     const idA = dirId(fx.projectA);
     const idB = dirId(fx.projectB);
     expect(idA).not.toEqual(idB);
@@ -803,43 +805,76 @@ finally:
     const saved = await captureAndSaveLaptopProjectIndex({
       home: fx.home,
       scope: fx.scope,
-      source: { kind: "bindings", bindings: [{ projectId: "proj-a", name: "Drains", root: fx.projectA }] },
+      source: { kind: "registry" },
       expectedGeneration: 0,
       sourceGeneration: 1,
     });
-    expect(saved.index.get("proj-a")?.rootIdentity).toEqual(idA);
+    expect(saved.index.get(wsA!)?.rootIdentity).toEqual(idA);
+    const beforeBytes = fs.readFileSync(saved.filePath);
 
     // Move A away and move unrelated ordinary directory B (with its own project-history) into A's exact path.
+    // registry.db still holds the unchanged path string for wsA (the user did NOT reselect it).
     const movedA = path.join(fx.scratch, "drains-moved-away");
     fs.renameSync(fx.projectA, movedA);
     fs.renameSync(fx.projectB, fx.projectA);
 
     const reloaded = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope });
-    expect(reloaded.get("proj-a")?.rootIdentity).toEqual(idA);
-    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({
+    expect(reloaded.get(wsA!)?.rootIdentity).toEqual(idA);
+    expect(await reloaded.inspectRoot(wsA!)).toMatchObject({
       status: "replaced",
-      projectId: "proj-a",
+      projectId: wsA,
       root: fx.projectA,
       reason: expect.stringMatching(/different directory|explicit rebinding/i),
     });
     const verified = await reloaded.verifyAll();
     expect(verified.ready).toEqual([]);
     expect(verified.unavailable).toHaveLength(1);
-    expect(verified.unavailable[0]).toMatchObject({ status: "replaced", projectId: "proj-a" });
+    expect(verified.unavailable[0]).toMatchObject({ status: "replaced", projectId: wsA });
 
-    // Explicit rebinding captures B's new directory identity and restores readiness.
+    // 1. Routine real registry recapture at the unchanged path MUST NOT silently treat B as a user rebind!
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "registry" },
+        expectedGeneration: 1,
+        expectedRevision: saved.index.revision,
+        sourceGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
+    expect(await loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope }).inspectRoot(wsA!)).toMatchObject({
+      status: "replaced",
+    });
+
+    // 2. Routine bindings capture without rebindProjectIds (or with an unrelated projectId) also refuses and keeps A's identity!
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "bindings", bindings: [{ projectId: wsA!, name: "Drains", root: fx.projectA }] },
+        expectedGeneration: 1,
+        expectedRevision: saved.index.revision,
+        sourceGeneration: 2,
+        rebindProjectIds: ["some-other-project"],
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
+
+    // 3. Explicit trusted user reselection listing wsA in rebindProjectIds updates identity to B and restores readiness.
     const rebound = await captureAndSaveLaptopProjectIndex({
       home: fx.home,
       scope: fx.scope,
-      source: { kind: "bindings", bindings: [{ projectId: "proj-a", name: "Drains Rebound", root: fx.projectA }] },
+      source: { kind: "bindings", bindings: [{ projectId: wsA!, name: "Drains Reselected", root: fx.projectA }] },
       expectedGeneration: 1,
       expectedRevision: saved.index.revision,
       sourceGeneration: 2,
+      rebindProjectIds: [wsA!],
     });
-    expect(rebound.index.get("proj-a")?.rootIdentity).toEqual(idB);
-    expect(await rebound.index.inspectRoot("proj-a")).toMatchObject({
+    expect(rebound.index.get(wsA!)?.rootIdentity).toEqual(idB);
+    expect(await rebound.index.inspectRoot(wsA!)).toMatchObject({
       status: "ready",
-      projectId: "proj-a",
+      projectId: wsA,
       root: fx.projectA,
       historyPath: path.join(fx.projectA, "project-history"),
     });
@@ -923,13 +958,6 @@ finally:
 
   it("holds one consistent SQLite snapshot across guards and join in WAL/DELETE modes and rejects unstable or replaced sources", async () => {
     const fx = makeFixture();
-    const waitForFile = async (p: string) => {
-      const limit = Date.now() + 5000;
-      while (!fs.existsSync(p)) {
-        if (Date.now() >= limit) throw new Error(`Timed out waiting for ${p}`);
-        await new Promise((r) => setTimeout(r, 10));
-      }
-    };
 
     // 1. WAL mode: commit adding hub_cutover_hold + a new atlas_projects row BETWEEN guard checks and join
     // must NOT leak into the active BEGIN snapshot, and the next capture refuses while preserving prior index!
@@ -949,22 +977,17 @@ finally:
       walWriter.exec("PRAGMA journal_mode=WAL; SELECT 1 FROM workstreams;");
       if (fs.existsSync(walReg + "-wal")) fs.chmodSync(walReg + "-wal", 0o600);
       if (fs.existsSync(walReg + "-shm")) fs.chmodSync(walReg + "-shm", 0o600);
-      const ready1 = path.join(fx.scratch, "wal.ready");
-      const resume1 = path.join(fx.scratch, "wal.go");
-      const capturePromise = captureBindingsFromLocalRegistry({
+      const snap = await captureBindingsFromLocalRegistry({
         home: fx.home,
         registryPath: walReg,
-        onAfterGuards: { readyFile: ready1, resumeFile: resume1 },
+        onAfterGuards: () => {
+          // Commit both a new project AND suspension marker while child is inside BEGIN between guard checks and join.
+          walWriter.exec("BEGIN IMMEDIATE");
+          walWriter.prepare("INSERT INTO workstreams(id, name, main_agent_id, created_at) VALUES('ws-after', 'After', NULL, 2)").run();
+          walWriter.prepare("INSERT INTO atlas_projects(workstream_id, root, chosen_at) VALUES('ws-after', ?, 2)").run(fx.projectB);
+          walWriter.exec("CREATE TABLE hub_cutover_hold(id TEXT NOT NULL) STRICT; INSERT INTO hub_cutover_hold VALUES('hold-mid'); COMMIT;");
+        },
       });
-      await waitForFile(ready1);
-      // Commit both a new project AND suspension marker while child is inside BEGIN between guard checks and join.
-      walWriter.exec("BEGIN IMMEDIATE");
-      walWriter.prepare("INSERT INTO workstreams(id, name, main_agent_id, created_at) VALUES('ws-after', 'After', NULL, 2)").run();
-      walWriter.prepare("INSERT INTO atlas_projects(workstream_id, root, chosen_at) VALUES('ws-after', ?, 2)").run(fx.projectB);
-      walWriter.exec("CREATE TABLE hub_cutover_hold(id TEXT NOT NULL) STRICT; INSERT INTO hub_cutover_hold VALUES('hold-mid'); COMMIT;");
-      fs.writeFileSync(resume1, "go\n");
-
-      const snap = await capturePromise;
       expect(snap.entries.map((e) => e.projectId)).toEqual([wsBefore]);
     } finally {
       walWriter.close();
@@ -985,32 +1008,29 @@ finally:
     // 2. DELETE mode: real SQLite SHARED lock (NOT immutable=1) blocks a competing commit between guard checks and join!
     const delReg = path.join(fx.scratch, "snapshot-del.db");
     const [wsDel] = seedRegistry(delReg, [{ name: "DelProj", root: fx.projectA }], "delete");
-    const ready2 = path.join(fx.scratch, "del.ready");
-    const resume2 = path.join(fx.scratch, "del.go");
-    const delPromise = captureBindingsFromLocalRegistry({
+    let competeResult = "";
+    const delCap = await captureBindingsFromLocalRegistry({
       home: fx.home,
       registryPath: delReg,
-      onAfterGuards: { readyFile: ready2, resumeFile: resume2 },
+      onAfterGuards: () => {
+        competeResult = execFileSync(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            `import { DatabaseSync } from "node:sqlite";
+             const d = new DatabaseSync(process.argv[1]);
+             d.exec("PRAGMA busy_timeout=0");
+             try { d.exec("BEGIN IMMEDIATE; CREATE TABLE hub_cutover_hold(id TEXT); COMMIT;"); console.log("COMMIT"); }
+             catch (e) { console.log("BUSY:" + (e instanceof Error ? e.message : String(e))); }
+             finally { d.close(); }`,
+            delReg,
+          ],
+          { encoding: "utf8", timeout: 5000 },
+        ).trim();
+      },
     });
-    await waitForFile(ready2);
-    const competeResult = execFileSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "-e",
-        `import { DatabaseSync } from "node:sqlite";
-         const d = new DatabaseSync(process.argv[1]);
-         d.exec("PRAGMA busy_timeout=0");
-         try { d.exec("BEGIN IMMEDIATE; CREATE TABLE hub_cutover_hold(id TEXT); COMMIT;"); console.log("COMMIT"); }
-         catch (e) { console.log("BUSY:" + (e instanceof Error ? e.message : String(e))); }
-         finally { d.close(); }`,
-        delReg,
-      ],
-      { encoding: "utf8", timeout: 5000 },
-    ).trim();
     expect(competeResult).toMatch(/^BUSY:/);
-    fs.writeFileSync(resume2, "go\n");
-    const delCap = await delPromise;
     expect(delCap.entries.map((e) => e.projectId)).toEqual([wsDel]);
     for (const s of ["-wal", "-shm", "-journal"]) expect(fs.existsSync(delReg + s)).toBe(false);
 
@@ -1018,26 +1038,29 @@ finally:
     const closedWal = path.join(fx.scratch, "closed-wal-mutate.db");
     seedRegistry(closedWal, [{ name: "Quiescent", root: fx.projectA }], "wal");
     expect(fs.existsSync(closedWal + "-wal")).toBe(false);
-    const ready3 = path.join(fx.scratch, "cwal.ready");
-    const resume3 = path.join(fx.scratch, "cwal.go");
-    const cwalPromise = captureAndSaveLaptopProjectIndex({
-      home: fx.home,
-      scope: fx.scope,
-      source: { kind: "registry", registryPath: closedWal, onAfterGuards: { readyFile: ready3, resumeFile: resume3 } },
-      expectedGeneration: 1,
-      expectedRevision: saved.index.revision,
-      sourceGeneration: 2,
-    });
-    await waitForFile(ready3);
-    const intruder = new DatabaseSync(closedWal);
+    let intruder: DatabaseSync | undefined;
     try {
-      intruder.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; INSERT INTO workstreams(id, name, main_agent_id, created_at) VALUES('ws-intr', 'Intr', NULL, 3); COMMIT;");
-      if (fs.existsSync(closedWal + "-wal")) fs.chmodSync(closedWal + "-wal", 0o600);
-      if (fs.existsSync(closedWal + "-shm")) fs.chmodSync(closedWal + "-shm", 0o600);
-      fs.writeFileSync(resume3, "go\n");
-      await expect(cwalPromise).rejects.toMatchObject({ code: "unsafe_path" });
+      await expect(
+        captureAndSaveLaptopProjectIndex({
+          home: fx.home,
+          scope: fx.scope,
+          source: {
+            kind: "registry",
+            registryPath: closedWal,
+            onAfterGuards: () => {
+              intruder = new DatabaseSync(closedWal);
+              intruder.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; INSERT INTO workstreams(id, name, main_agent_id, created_at) VALUES('ws-intr', 'Intr', NULL, 3); COMMIT;");
+              if (fs.existsSync(closedWal + "-wal")) fs.chmodSync(closedWal + "-wal", 0o600);
+              if (fs.existsSync(closedWal + "-shm")) fs.chmodSync(closedWal + "-shm", 0o600);
+            },
+          },
+          expectedGeneration: 1,
+          expectedRevision: saved.index.revision,
+          sourceGeneration: 2,
+        }),
+      ).rejects.toMatchObject({ code: "unsafe_path" });
     } finally {
-      intruder.close();
+      intruder?.close();
     }
     expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
 
@@ -1048,20 +1071,22 @@ finally:
     seedRegistry(swapReg, [{ name: "Orig", root: fx.projectA }], "delete");
     seedRegistry(altReg1, [{ name: "Alt1", root: fx.projectB }], "delete");
     seedRegistry(altReg2, [{ name: "Alt2", root: fx.projectB }], "delete");
-    const ready4 = path.join(fx.scratch, "swap.ready");
-    const resume4 = path.join(fx.scratch, "swap.go");
-    const midSwapPromise = captureAndSaveLaptopProjectIndex({
-      home: fx.home,
-      scope: fx.scope,
-      source: { kind: "registry", registryPath: swapReg, onAfterGuards: { readyFile: ready4, resumeFile: resume4 } },
-      expectedGeneration: 1,
-      expectedRevision: saved.index.revision,
-      sourceGeneration: 2,
-    });
-    await waitForFile(ready4);
-    fs.renameSync(altReg1, swapReg);
-    fs.writeFileSync(resume4, "go\n");
-    await expect(midSwapPromise).rejects.toMatchObject({ code: "unsafe_path" });
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: {
+          kind: "registry",
+          registryPath: swapReg,
+          onAfterGuards: () => {
+            fs.renameSync(altReg1, swapReg);
+          },
+        },
+        expectedGeneration: 1,
+        expectedRevision: saved.index.revision,
+        sourceGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
     expect(fs.readFileSync(saved.filePath).equals(beforeBytes)).toBe(true);
 
     await expect(
