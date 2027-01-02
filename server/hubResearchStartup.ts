@@ -1,7 +1,4 @@
 // Local composition only. No request, module name or backup can supply the trusted store.
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { startHubControl } from "./hubControl.ts";
 import type { PhoneProjectionConfig } from "./phoneServer.ts";
@@ -9,6 +6,7 @@ import type { PhoneCredentialStore } from "./phoneCredentials.ts";
 import { ResearchGrants } from "./researchAccess.ts";
 import { researchEntry, type ResearchReadSource } from "./researchEntry.ts";
 import { loadResearchPage } from "./researchPage.ts";
+import { takeResearchStart, type ResearchStart } from "./researchRestart.ts";
 
 interface Copies {
   source: ResearchReadSource;
@@ -18,29 +16,15 @@ interface Copies {
 interface Startup {
   database: () => DatabaseSync;
   releaseRoot: string;
+  restart?: ResearchStart | null;
   // Inject only for a separately authorized, current pair. Return null on uncertainty.
   // ResearchCopies satisfies this without giving the handler its receiver.
   openAuthorizedCopies?: (file: string) => Copies | null;
   startControl?: typeof startHubControl;
 }
 
-// Both constructors can initialize empty files. Never discover backups, recover a sidecar
-// or provision state here. The owner must keep the pair in place until shutdown.
-function pilotFiles() {
-  const dir = join(homedir(), ".config", "project-atlas-research");
-  const stat = lstatSync(dir);
-  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o077 ||
-      realpathSync.native(dir) !== dir || readdirSync(dir).length !== 2) throw new Error();
-  function existing(name: string) {
-    const file = join(dir, name);
-    const s = lstatSync(file);
-    if (!s.isFile() || s.nlink !== 1 || s.uid !== process.getuid?.() || s.mode & 0o077 || !s.size) throw new Error();
-    return file;
-  }
-  return { grants: existing("grants.db"), copies: existing("copies.db") };
-}
-
-function prepare(config: PhoneProjectionConfig, { database, releaseRoot, openAuthorizedCopies }: Startup) {
+function prepare(config: PhoneProjectionConfig, { database, releaseRoot, restart, openAuthorizedCopies }: Startup) {
+  const verify = restart && takeResearchStart(restart);
   const env = process.env;
   if (env.AM_HUB_RESEARCH !== "1" || env.AM_HUB_MODE !== "1" || env.AM_HUB_CONTROL !== "1") return;
   let copies: Copies | null = null;
@@ -50,14 +34,15 @@ function prepare(config: PhoneProjectionConfig, { database, releaseRoot, openAut
     try { copies?.close(); } catch { /* never take down control */ }
   }
   try {
-    if (!openAuthorizedCopies || env.AM_REGISTRY !== undefined || !config.enabled || !config.ready ||
+    if (!verify || !openAuthorizedCopies || env.AM_REGISTRY !== undefined || !config.enabled || !config.ready ||
         config.configError || config.host !== "127.0.0.1" || config.port !== 7778 || config.allowSensitiveDetails ||
         !config.browserSignIn || !config.requireTailscaleIdentity || config.trustedTailscaleUsers.length !== 1 ||
         !/^[a-zA-Z0-9._+%-]+@[a-zA-Z0-9.-]+$/.test(config.trustedTailscaleUsers[0]!) ||
         config.allowedHosts.length !== 1 ||
         !/^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*\.ts\.net$/.test(config.allowedHosts[0]!)) throw new Error();
     const page = loadResearchPage(releaseRoot);
-    const files = pilotFiles();
+    const registry = database();
+    const files = verify(releaseRoot, config, registry);
     copies = openAuthorizedCopies(files.copies);
     if (!copies || typeof copies.close !== "function") throw new Error();
     const source = copies.source;
@@ -65,11 +50,12 @@ function prepare(config: PhoneProjectionConfig, { database, releaseRoot, openAut
         typeof source.item !== "function") throw new Error();
     grants = new ResearchGrants(files.grants);
     // Probe existing grants without running the gate (which can prune grants).
-    for (const { project } of grants.list()) {
-      const epoch = source.projectEpoch(project);
-      if (epoch !== null && (typeof epoch !== "string" || !epoch)) throw new Error();
+    for (const { project, epoch } of grants.list()) {
+      if (!epoch || source.projectEpoch(project) !== epoch) throw new Error();
     }
-    const entry = researchEntry({ config, registry: database(), grants, source, page });
+    // A factory or a second process may have changed the pair during opening.
+    verify(releaseRoot, config, registry);
+    const entry = researchEntry({ config, registry, grants, source, page });
     return { entry, close };
   } catch {
     close();
