@@ -342,6 +342,195 @@ describe("a stale Main", () => {
   });
 });
 
+describe("while it is not certain that the original Main is away", () => {
+  const other: MainRef = { ...MAIN, chat: "codex-app:new" };
+  const work = (sim: Sim) => sim.effects.filter((e) => ["assistant.start", "assistant.give", "job.submit"].includes(e.type)).length;
+
+  it("the assistant gets no new message and submits nothing once the laptop has another Main", () => {
+    const sim = working();
+    sim.tell(connect(1));
+    sim.tell(message("m2"));
+    sim.tell(connect(2, other));
+    const before = work(sim);
+    finishTurn(sim);
+    expect(why(sim.tell(submit("a")))).toBe("on-hold");
+    sim.tell({ type: "laptop.disconnected", connection: 2 });
+    sim.tell({ type: "restarted" });
+    expect(why(sim.tell(submit("a")))).toBe("on-hold");
+    sim.tell(message("m3"));
+    sim.tell({ type: "assistant.gone", run: 1 });
+    sim.tell(message("m4"));
+    expect([work(sim), sim.sent("main.offer")]).toEqual([before, []]);
+    // The original Main is back and gets everything.
+    sim.tell(connect(3));
+    expect(sim.state.sealed!.handback.messages.map((m) => m.id)).toEqual(["m2", "m3", "m4"]);
+    expect(work(sim)).toBe(before);
+  });
+
+  it("no assistant starts for a first message, also after a restart", () => {
+    const sim = simulate();
+    sim.tell(connect(1, other));
+    sim.tell(message("m1"));
+    sim.tell({ type: "restarted" });
+    sim.tell(message("m2"));
+    expect([sim.effects, sim.state.messages.length]).toEqual([[], 2]);
+    sim.tell(connect(2));
+    expect(sim.effects.map((e) => e.type)).toEqual(["main.offer"]);
+  });
+
+  it("an assistant that was already asked for gets no message", () => {
+    const sim = simulate();
+    sim.tell(message("m1"));
+    sim.tell(connect(1, other));
+    expect(why(sim.tell({ type: "assistant.started", run: 1, session: "s1" }))).toBe("applied");
+    expect(sim.sent("assistant.give")).toEqual([]);
+  });
+
+  it("a change of Main during the connection counts, and the same connection does not bring the old one back", () => {
+    const sim = working();
+    sim.tell(connect(1));
+    expect(why(sim.tell(connect(1, other)))).toBe("applied");
+    finishTurn(sim);
+    expect(why(sim.tell(connect(1)))).toBe("stale-connection");
+    expect([sim.state.otherMain, sim.state.connected, sim.sent("main.offer")]).toEqual([true, false, []]);
+    sim.tell(connect(2));
+    expect(sim.state.holder).toBe("sealed");
+  });
+
+  it("a restart of the Hub during a connection holds the work until the laptop is back or certainly gone", () => {
+    for (const back of [true, false]) {
+      const sim = simulate();
+      sim.tell(connect(1));
+      sim.tell({ type: "restarted" });
+      sim.tell({ type: "restarted" });
+      sim.tell(message("m1"));
+      expect(sim.effects).toEqual([]);
+      sim.tell(back ? connect(2) : { type: "laptop.disconnected", connection: 1 });
+      expect(sim.effects.map((e) => e.type)).toEqual([back ? "main.offer" : "assistant.start"]);
+    }
+  });
+
+  it("a restart in the middle of a turn does not let it submit", () => {
+    const sim = working();
+    sim.tell(connect(1));
+    sim.tell({ type: "restarted" });
+    expect(why(sim.tell(submit("a")))).toBe("on-hold");
+    sim.tell({ type: "laptop.disconnected", connection: 1 });
+    expect(why(sim.tell(submit("a")))).toBe("applied");
+  });
+});
+
+describe("the same work under a new ID", () => {
+  const inputs = sha("seed 1");
+
+  it.each(["running", "ended"] as const)("is refused after the lost submission turned out to be %s", (status) => {
+    const sim = working();
+    sim.tell(submit("j", { inputs }));
+    sim.tell({ type: "job.receiptLost", submission: "j" });
+    sim.tell({ type: "job.reported", submission: "j", jobId: "77", status, outcome: null });
+    expect(why(sim.tell(submit("k", { inputs })))).toBe("already-submitted");
+    sim.tell(yes({ id: "yes-2", limit: 9 }));
+    expect(why(sim.tell(submit("k", { inputs, decision: "yes-2" })))).toBe("already-submitted");
+    expect(sim.sent("job.submit").map((e) => e.submission)).toEqual(["j"]);
+  });
+
+  it("is refused after an ordinary receipt, and free only with proof that no job exists", () => {
+    const sim = working();
+    sim.tell(submit("j", { inputs }));
+    sim.tell({ type: "job.submitted", submission: "j", jobId: "77" });
+    expect(why(sim.tell(submit("k", { inputs })))).toBe("already-submitted");
+    const free = working();
+    free.tell(submit("j", { inputs }));
+    free.tell({ type: "job.notFound", submission: "j", proof: true });
+    expect(why(free.tell(submit("k", { inputs })))).toBe("applied");
+    // The first job exists after all. Both are facts now, and a third one is refused.
+    free.tell({ type: "job.submitted", submission: "j", jobId: "77" });
+    expect(why(free.tell(submit("l", { inputs })))).not.toBe("applied");
+  });
+});
+
+describe("a new answer with another limit", () => {
+  it.each([
+    ["unknown", { type: "job.receiptLost", submission: "j" }],
+    ["running", { type: "job.reported", submission: "j", jobId: "77", status: "running", outcome: null }],
+    ["ended", { type: "job.reported", submission: "j", jobId: "77", status: "ended", outcome: "FAILED" }],
+  ] as [string, Simulated][])("counts the %s job under the earlier answer", (_name, event) => {
+    const sim = working();
+    sim.tell(submit("j"));
+    sim.tell(event);
+    sim.tell(yes({ id: "less", limit: 1 }));
+    expect(why(sim.tell(submit("k", { decision: "less" })))).toBe("over-limit");
+    sim.tell(yes({ id: "more", limit: 2 }));
+    expect(why(sim.tell(submit("k", { decision: "more" })))).toBe("applied");
+    expect(why(sim.tell(submit("l", { decision: "more" })))).toBe("over-limit");
+  });
+
+  it("leaves out a job that certainly does not exist, and one on another resource", () => {
+    const sim = working();
+    sim.tell(yes({ id: "b", resource: "cluster-b", limit: 1 }));
+    sim.tell(submit("j"));
+    expect(why(sim.tell(submit("i", { decision: "b", resource: "cluster-b" })))).toBe("applied");
+    sim.tell({ type: "job.notFound", submission: "j", proof: true });
+    sim.tell(yes({ id: "less", limit: 1 }));
+    expect(why(sim.tell(submit("k", { decision: "less" })))).toBe("applied");
+  });
+});
+
+describe("how a job ended", () => {
+  const ended = (outcome: string | null): Simulated => ({ type: "job.reported", submission: "j", jobId: "77", status: "ended", outcome });
+  function away() {
+    const sim = working();
+    sim.tell(submit("j"));
+    sim.tell({ type: "job.submitted", submission: "j", jobId: "77" });
+    finishTurn(sim);
+    sim.tell(connect(1));
+    sim.tell({ type: "laptop.disconnected", connection: 1 });
+    return sim;
+  }
+  const news = (sim: Sim) => {
+    sim.tell(connect(2));
+    return sim.sent("main.update").map(({ job }) => [job.status, job.outcome, job.otherOutcomes]);
+  };
+
+  it("is kept when a later report says less", () => {
+    const sim = away();
+    sim.tell(ended("FAILED"));
+    expect(why(sim.tell(ended(null)))).toBe("repeated");
+    expect(why(sim.tell({ type: "job.reported", submission: "j", jobId: "77", status: "running", outcome: null }))).toBe("repeated");
+    expect(news(sim)).toEqual([["ended", "FAILED", []]]);
+  });
+
+  it("is added when a later report says more", () => {
+    const sim = away();
+    sim.tell(ended(null));
+    sim.tell(ended("FAILED"));
+    expect(news(sim)).toEqual([["ended", "FAILED", []]]);
+  });
+
+  it("goes to Main with each contradiction, in the order of arrival", () => {
+    const sim = away();
+    for (const outcome of ["FAILED", "COMPLETED", "FAILED", "COMPLETED", null]) sim.tell(ended(outcome));
+    expect(news(sim)).toEqual([["ended", "FAILED", ["COMPLETED"]]]);
+  });
+
+  it("does not change a handback that is already sealed, also without a trip to disk", () => {
+    const sim = working();
+    sim.tell(submit("j"));
+    sim.tell(ended("FAILED"));
+    finishTurn(sim);
+    let state = step(sim.state, { ...connect(1), task: "task-1" } as TaskEvent).state;
+    state = step(state, { ...ended("COMPLETED"), task: "task-1" } as TaskEvent).state;
+    expect(state.jobs[0]!.otherOutcomes).toEqual(["COMPLETED"]);
+    expect(sha(JSON.stringify(state.sealed!.handback))).toBe(state.sealed!.digest);
+  });
+
+  it("is not accepted for a job that still runs", () => {
+    const sim = working();
+    sim.tell(submit("j"));
+    expect(why(sim.tell({ type: "job.reported", submission: "j", jobId: "77", status: "running", outcome: "FAILED" }))).toBe("invalid");
+  });
+});
+
 /** The same numbers in every run. */
 function numbers(seed: number) {
   let n = seed;
@@ -352,8 +541,8 @@ function numbers(seed: number) {
 }
 
 it("keeps its promises in any order of events, with repeats", () => {
-  const seen = { sealed: 0, main: 0, jobs: 0, updates: 0, runs: 0 };
-  for (let seed = 1; seed <= 400; seed++) {
+  const seen = { sealed: 0, main: 0, jobs: 0, updates: 0, runs: 0, held: 0 };
+  for (let seed = 1; seed <= 600; seed++) {
     const any = numbers(seed), sim = simulate();
     const taken = new Set<string>(), jobIds = new Map<string, string>();
     let digest: string | null = null;
@@ -372,7 +561,7 @@ it("keeps its promises in any order of events, with repeats", () => {
         submit(submission, { run, decision: `d${any(4)}`, inputs: sha(`input ${any(2)}`) }), submit(submission, { run, decision: `d${any(4)}`, inputs: sha(`input ${any(2)}`) }),
         { type: "job.submitted", submission, jobId: `id-${submission}` }, { type: "job.receiptLost", submission },
         { type: "job.notFound", submission, proof: false },
-        { type: "job.reported", submission, jobId: `id-${submission}`, status: any(2) ? "running" : "ended", outcome: null },
+        { type: "job.reported", submission, jobId: `id-${submission}`, ...(any(3) ? { status: "ended", outcome: [null, "FAILED", "COMPLETED"][any(3)]! } : { status: "running", outcome: null }) },
         { type: "restarted" }, ...(away ? [] : [connect(connection, main), { type: "laptop.disconnected", connection } as const]),
         { type: "main.accepted", main, connection, digest: sim.state.sealed?.digest ?? sha("none") },
       ];
@@ -391,10 +580,22 @@ it("keeps its promises in any order of events, with repeats", () => {
       }
       // No submission runs over an unknown one or over what the user allowed.
       for (const e of done.effects) if (e.type === "job.submit") {
-        expect(before.jobs.filter((j) => j.inputs === e.inputs && ["sent", "unknown"].includes(j.state)), at).toEqual([]);
+        expect(before.jobs.filter((j) => j.inputs === e.inputs), at).toEqual([]);
         const decision = before.decisions.find((d) => d.id === e.decision)!;
         expect([decision.allowed, decision.current], at).toEqual([true, true]);
-        expect(now.jobs.filter((j) => j.decision === e.decision).length, at).toBeLessThanOrEqual(decision.limit);
+        expect(now.jobs.length, at).toBeLessThanOrEqual(decision.limit);
+      }
+      // Nothing new starts while another Main, or an unclear one, may have the project.
+      if ((before.otherMain || before.unclear) && (now.otherMain || now.unclear)) for (const t of ["assistant.start", "assistant.give", "job.submit"] as const) {
+        expect(types, at).not.toContain(t);
+        seen.held++;
+      }
+      // Nothing that is known about a job is lost.
+      for (const was of before.jobs) {
+        const is = now.jobs.find((j) => j.submission === was.submission)!;
+        if (was.jobId) expect(is.jobId, at).toBe(was.jobId);
+        if (was.status === "ended") expect(is.status, at).toBe("ended");
+        if (was.outcome) expect([is.outcome, ...is.otherOutcomes].slice(0, 1 + was.otherOutcomes.length), at).toEqual([was.outcome, ...was.otherOutcomes]);
       }
       // A repeat changes nothing and asks for no work.
       if (event.type !== "restarted") {

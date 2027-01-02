@@ -12,12 +12,15 @@ The file decides what may happen next. It has no clock, storage, network or prov
 | First message | Starts one assistant. If the laptop's Main is connected, Main gets the message and no assistant starts |
 | Same message again | Nothing new. The same ID with other content is refused |
 | Assistant start with a lost reply | Unknown. No second start until there is proof that the first one does not run |
-| Compute | Needs the user's answer for this task and this resource, and for one script if the question named one. The latest answer about a resource replaces the earlier ones. Unknown jobs count against the limit |
+| Compute | Needs the user's answer for this task and this resource, and for one script if the question named one. The latest answer about a resource replaces the earlier ones. Its limit is the total for the task on that resource: it includes unknown, running and ended jobs under earlier answers. The question to the user must say so |
 | Lost SSH reply, or a restart before the reply was stored | Unknown. The same work is refused, also under a new ID. An empty queue is no proof |
+| Same script and inputs again after the job ID is known | Refused while the job runs and after it ended, also under a new answer. Only proof that no job exists frees the work |
+| Contradicting reports about a job | The first outcome stays, and a contradicting one is added for Main to check. A report that says less changes nothing |
 | Laptop returns | No new turn and no new submission starts. When the current turn and the last SSH call have ended, the task is sealed and offered to the same Main. Running jobs continue and are passed by job ID |
 | Connection lost after the seal | The same handback is offered after each return until Main accepts it. The assistant never gets the task back |
 | News about a job after the seal | Sent to Main as an update until Main has seen it |
-| Another chat or a new laptop enrollment | Gets nothing. The task waits for the user to decide |
+| Another chat or a new laptop enrollment | Gets nothing. No assistant starts, gets a message or submits, also after a restart, until the laptop has the original Main again |
+| Hub restart while the laptop was connected | The same hold, until the laptop returns or its old connection has certainly ended |
 
 **Authority.** The adapter may report `user.decided` only after it has checked the user's own answer to a question about this task and resource. A message, its ID, a copied History or a copied `CURRENT.md` is not an answer. Without one, the work waits. The rehearsal cannot check where an answer came from.
 
@@ -36,6 +39,8 @@ The file decides what may happen next. It has no clock, storage, network or prov
 - **Proof.** Nothing yet reports that an assistant certainly ended or that a cluster certainly never took a job. Without proof, both stay unknown.
 - **Process separation.** Nothing yet limits what the assistant can read on the Hub or do over SSH. This must exist before the assistant gets any SSH access.
 - **Existing rules.** [The Hub plan](hub-plan.md) lets the Hub run a coding agent only for an emergency relay. The user has to approve the change before a live trial.
-- **Another Main.** Nobody has decided how the user hands a waiting task to a new Main or a new enrollment.
+- **Another Main.** Nobody has decided how the user hands a waiting task to a new Main or a new enrollment. Until then such a task stays on hold.
+- **Running the same work again.** A deliberate rerun of an ended job needs a new task. There is no answer yet by which the user can allow one within the same task.
+- **Two tasks.** One task does not know the jobs or limits of another. Before a real submission, the adapter must also compare the work with every other task of the project.
 - **Approvals.** They have no end date, and an earlier decision of the user needs a trusted source that the adapter can check.
 - **Not verified.** Free capacity on the Hub, unattended sign-in of a provider, and SSH access without a prompt.

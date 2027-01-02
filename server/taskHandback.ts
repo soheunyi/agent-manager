@@ -28,7 +28,10 @@ interface Message {
   /** An assistant was asked for since this arrived. So one message starts at most one, also after a failure. */
   tried: boolean;
 }
-/** What the user allowed for this task on one resource. The limit is in units that the question to the user named. */
+/**
+ * What the user allowed for this task on one resource. The limit is in units that the question to the user named. It is
+ * the total for the task, so it includes the jobs under earlier answers. More work needs a higher total.
+ */
 interface Decision {
   id: string;
   resource: string;
@@ -52,7 +55,10 @@ interface Job extends Work {
   state: "sent" | "unknown" | "submitted" | "not-submitted";
   jobId: string | null;
   status: "running" | "ended" | null;
+  /** The first one that was reported. */
   outcome: string | null;
+  /** Later reports that contradict it. Main has to check the job. */
+  otherOutcomes: string[];
 }
 /** A pointer to something the assistant made or found. Main checks it before any of it goes into the History. */
 interface Note {
@@ -73,6 +79,7 @@ interface Handback {
   project: string;
   /** What the assistant did not answer. "given": it may have acted on it. */
   messages: { id: string; state: "waiting" | "given" }[];
+  /** "used": what the task has used on that resource under all answers. */
   decisions: (Decision & { used: number })[];
   jobs: Job[];
   notes: Note[];
@@ -88,8 +95,10 @@ export interface PhoneTask {
   /** The latest connection of the laptop, counted by the Hub. */
   connection: number;
   connected: boolean;
-  /** The laptop now has another Main. The user has to say who gets the task. */
+  /** The laptop now has another Main. Nothing new starts until it has the original one again. Only that ends it. */
   otherMain: boolean;
+  /** The Hub started again while the laptop was connected, so Main may still be there. Nothing new starts. */
+  unclear: boolean;
   run: Run | null;
   messages: Message[];
   decisions: Decision[];
@@ -144,24 +153,26 @@ export type Effect =
 
 export type Refusal =
   | "other-task" | "invalid" | "conflict" | "sealed" | "stale-run" | "handing-back" | "not-allowed" | "over-limit"
-  | "unknown-submission" | "not-this-main" | "stale-connection" | "stale-handback" | "no-such-job";
+  | "unknown-submission" | "already-submitted" | "on-hold" | "not-this-main" | "stale-connection" | "stale-handback" | "no-such-job";
 
 export type Step =
   | { result: "applied" | "repeated"; state: PhoneTask; effects: Effect[] }
   | { result: "refused"; reason: Refusal; state: PhoneTask; effects: Effect[] };
 
 export const newTask = (task: string, project: string, main: MainRef): PhoneTask => ({
-  task, project, main: { ...main }, holder: "nobody", connection: 0, connected: false, otherMain: false, run: null,
+  task, project, main: { ...main }, holder: "nobody", connection: 0, connected: false, otherMain: false, unclear: false, run: null,
   messages: [], decisions: [], jobs: [], notes: [], sealed: null, updates: [], updated: 0,
 });
 
 const isSealed = (s: PhoneTask) => s.holder === "sealed" || s.holder === "main";
+/** It is not certain that the original Main is away, so the assistant gets no new work. */
+const onHold = (s: PhoneTask) => s.otherMain || s.unclear;
 const sha256 = /^[0-9a-f]{64}$/;
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0;
 const sameMain = (a: MainRef, b: MainRef) => a.enrollment === b.enrollment && a.chat === b.chat;
-/** An uncertain submission may be running, so it counts. */
-const used = (s: PhoneTask, decision: string) =>
-  s.jobs.reduce((n, j) => n + (j.decision === decision && j.state !== "not-submitted" ? j.units : 0), 0);
+/** Under every answer, so that a new answer forgets nothing. An uncertain submission may be running, so it counts. */
+const used = (s: PhoneTask, resource: string) =>
+  s.jobs.reduce((n, j) => n + (j.resource === resource && j.state !== "not-submitted" ? j.units : 0), 0);
 const turnKey = (run: Run) => `${run.n}/${run.turn}`;
 /** The assistant runs, or nobody can say that it does not. */
 const mayRun = (run: Run | null) => run !== null && run.state !== "gone";
@@ -293,13 +304,17 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
         check(same(known) && known.decision === decision && known.units === units, "conflict");
         return false;
       }
+      check(!onHold(s), "on-hold");
       check(!s.connected, "handing-back");
-      // The same work under a new ID would be a repeat of a job that may already run.
-      check(!s.jobs.some((j) => same(j) && (j.state === "sent" || j.state === "unknown")), "unknown-submission");
+      // The same work under a new ID looks like a retry, whatever became of the first job. Only proof that the
+      // resource never took it frees the work. Running an ended job again needs a new task.
+      const earlier = s.jobs.find((j) => same(j) && j.state !== "not-submitted");
+      check(!earlier || earlier.state === "submitted", "unknown-submission");
+      check(!earlier, "already-submitted");
       const allowed = s.decisions.find((d) => d.id === decision);
       check(allowed?.allowed && allowed.current && allowed.resource === resource && (allowed.script ?? script) === script, "not-allowed");
-      check(used(s, decision) + units <= allowed.limit, "over-limit");
-      s.jobs.push({ submission, ...work, state: "sent", jobId: null, status: null, outcome: null });
+      check(used(s, resource) + units <= allowed.limit, "over-limit");
+      s.jobs.push({ submission, ...work, state: "sent", jobId: null, status: null, outcome: null, otherOutcomes: [] });
       effects.push({ type: "job.submit", submission, ...work });
       return true;
     }
@@ -337,27 +352,30 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
 
     case "job.reported": {
       const job = jobOf(s, e.submission);
-      check(e.jobId && ["running", "ended"].includes(e.status), "invalid");
+      check(e.jobId && ["running", "ended"].includes(e.status) && (e.outcome === null || (e.outcome && e.status === "ended")), "invalid");
       check(job.jobId === null ? isFree(s, job, e.jobId) : job.jobId === e.jobId, "conflict");
-      // A late "running" does not bring back a job that ended.
+      // A report that says less takes nothing back: neither the end of a job nor its outcome.
+      if (job.status === e.status && (e.outcome === null || e.outcome === job.outcome || job.otherOutcomes.includes(e.outcome))) return false;
       if (job.status === "ended" && e.status === "running") return false;
-      if (job.status === e.status && job.outcome === e.outcome) return false;
-      Object.assign(job, { state: "submitted", jobId: e.jobId, status: e.status, outcome: e.outcome });
+      if (job.outcome !== null && e.outcome !== null) job.otherOutcomes = [...job.otherOutcomes, e.outcome]; // The sealed handback shares the old list.
+      else Object.assign(job, { state: "submitted", jobId: e.jobId, status: e.status, outcome: e.outcome });
       tell(s, job, effects);
       return true;
     }
 
     case "laptop.connected": {
-      // An equal number is a repeat. A late one must not bring back a connection that ended.
+      // A late number must not bring back a connection that ended.
       check(positive(e.connection) && e.connection >= s.connection, "stale-connection");
       const same = sameMain(e.main, s.main);
-      if (e.connection === s.connection) {
-        check(s.connected ? same : s.otherMain && !same, "stale-connection");
+      // An equal number is a repeat, or the laptop got another Main during this connection.
+      if (e.connection === s.connection && (same || s.otherMain)) {
+        check(!same || s.connected, "stale-connection");
         return false;
       }
       s.connection = e.connection;
       s.connected = same;
       s.otherMain = !same;
+      s.unclear = false;
       if (same && s.holder === "sealed") effects.push(offerOf(s));
       if (same) for (const u of s.updates) effects.push({ type: "main.update", connection: s.connection, ...u });
       return true;
@@ -365,8 +383,8 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
 
     case "laptop.disconnected":
       // The end of an earlier connection says nothing about the present one.
-      if (e.connection !== s.connection || !s.connected) return false;
-      s.connected = false;
+      if (e.connection !== s.connection || !(s.connected || s.unclear)) return false;
+      s.connected = s.unclear = false;
       return true;
 
     case "main.accepted":
@@ -387,6 +405,7 @@ function apply(s: PhoneTask, e: TaskEvent, effects: Effect[]): boolean {
     case "restarted":
       if (s.run?.state === "starting") s.run.state = "unknown";
       for (const j of s.jobs) if (j.state === "sent") j.state = "unknown";
+      s.unclear ||= s.connected;
       s.connected = false;
       if (isSealed(s) && mayRun(s.run)) effects.push({ type: "assistant.stop", run: s.run!.n });
       return true;
@@ -420,6 +439,7 @@ const offerOf = (s: PhoneTask): Effect => ({ type: "main.offer", connection: s.c
 
 /** What follows from the state while the task is not sealed. */
 function proceed(s: PhoneTask, effects: Effect[]) {
+  if (onHold(s)) return;
   const waiting = s.messages.filter((m) => m.state === "waiting"), run = s.run;
   if (s.connected) {
     // The safe point: no turn runs, and every submission has an outcome, if only "unknown". An assistant that may
@@ -448,7 +468,7 @@ function handbackOf(s: PhoneTask): Handback {
     task: s.task,
     project: s.project,
     messages: s.messages.flatMap(({ id, state }) => (state === "answered" ? [] : [{ id, state }])),
-    decisions: s.decisions.map((d) => ({ ...d, used: used(s, d.id) })),
+    decisions: s.decisions.map((d) => ({ ...d, used: used(s, d.resource) })),
     jobs: s.jobs.map((j) => ({ ...j })),
     notes: s.notes.map((n) => ({ ...n })),
     assistantUnknown: s.run?.state === "starting" || s.run?.state === "unknown",
