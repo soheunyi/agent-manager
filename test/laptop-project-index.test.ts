@@ -605,9 +605,9 @@ describe("laptop-local trusted project binding index", () => {
       ["proj-skill-hist", false],
     ]);
     expect(resolved.skipped).toEqual([
-      { projectId: "proj-missing", reason: "missing-root" },
-      { projectId: "proj-symlink", reason: "replaced-root" },
-      { projectId: "proj-home", reason: "invalid-root" },
+      { projectId: "proj-missing", reason: "missing-root", root: path.join(fx.home, "does-not-exist") },
+      { projectId: "proj-symlink", reason: "replaced-root", root: symlinkedRoot },
+      { projectId: "proj-home", reason: "invalid-root", root: fx.home },
       { projectId: "proj-relative", reason: "invalid-root" },
       { projectId: "proj-good", reason: "duplicate-id" },
     ]);
@@ -1153,7 +1153,7 @@ finally:
       expectedRevision: cap1.index.revision,
       sourceGeneration: 2,
     });
-    expect(cap2.skipped).toEqual([{ projectId: wsA, reason: "missing-root" }]);
+    expect(cap2.skipped).toEqual([{ projectId: wsA, reason: "missing-root", root: fx.projectA }]);
     const reload2 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 });
     expect(reload2.get(wsA!)?.rootIdentity).toEqual(idA);
     expect(reload2.get(wsH!)?.rootIdentity).toEqual(idH);
@@ -1174,7 +1174,7 @@ finally:
       expectedRevision: cap2.index.revision,
       sourceGeneration: 3,
     });
-    expect(cap3.skipped).toEqual([{ projectId: wsA, reason: "missing-root" }]);
+    expect(cap3.skipped).toEqual([{ projectId: wsA, reason: "missing-root", root: fx.projectA }]);
     const reload3 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 3 });
     expect(reload3.get(wsA!)?.rootIdentity).toEqual(idA);
     const bytesAfterAbsence = fs.readFileSync(cap3.filePath);
@@ -1257,5 +1257,202 @@ finally:
     const mapStatAfter = fs.lstatSync(mapFileA, { bigint: true });
     expect(mapStatAfter.ino).toBe(mapStatBefore.ino);
     expect(mapStatAfter.mtimeNs).toBe(mapStatBefore.mtimeNs);
+  });
+
+  it("drops old A when selection changes A->B with B unavailable across reloads and repeated skipped captures, while allowing B on return and preserving B's replacement checks", async () => {
+    const fx = makeFixture();
+    const regFile = path.join(fx.baseDir, "registry.db");
+    const healthyRoot = path.join(fx.home, "projects", "healthy-changed");
+    fs.mkdirSync(path.join(healthyRoot, "project-history"), { recursive: true });
+    fs.writeFileSync(path.join(healthyRoot, "project-history", "2026-04-04_ok.md"), "# Healthy\n");
+
+    const [wsP, wsH] = seedRegistry(
+      regFile,
+      [
+        { name: "Study", root: fx.projectA },
+        { name: "Healthy", root: healthyRoot },
+      ],
+      "delete",
+    );
+    const idA = dirId(fx.projectA);
+    const idB = dirId(fx.projectB);
+    const idH = dirId(healthyRoot);
+    const mapFileA = mapPath(fx.projectA, fx.home);
+    const mapBytesBeforeA = fs.readFileSync(mapFileA);
+
+    // 1. Capture 1: P -> A and H -> Healthy are both ready.
+    const cap1 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+    expect(cap1.index.get(wsP!)?.root).toBe(fx.projectA);
+    expect(cap1.index.get(wsP!)?.rootIdentity).toEqual(idA);
+    expect(cap1.index.get(wsH!)?.rootIdentity).toEqual(idH);
+
+    // 2. Change selection P from A -> B in registry, leave A intact on disk, and move B away (unavailable).
+    const movedB = path.join(fx.scratch, "glaciers-away");
+    fs.renameSync(fx.projectB, movedB);
+    const db = new DatabaseSync(regFile);
+    try {
+      db.prepare("UPDATE atlas_projects SET root = ? WHERE workstream_id = ?").run(fx.projectB, wsP!);
+    } finally {
+      db.close();
+    }
+
+    // Capture 2: B is skipped; old A MUST NOT be carried into gen 2 or exposed as ready!
+    const cap2 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 1,
+      expectedRevision: cap1.index.revision,
+      sourceGeneration: 2,
+    });
+    expect(cap2.skipped).toEqual([{ projectId: wsP, reason: "missing-root", root: fx.projectB }]);
+    const reload2 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 });
+    expect(reload2.get(wsP!)).toBeNull();
+    expect(reload2.list().map((p) => p.projectId)).toEqual([wsH]);
+    await expect(reload2.inspectRoot(wsP!)).rejects.toMatchObject({ code: "not_found" });
+    const ver2 = await reload2.verifyAll();
+    expect(ver2.ready.map((p) => [p.projectId, p.root])).toEqual([[wsH, healthyRoot]]);
+    expect(ver2.unavailable).toEqual([]);
+
+    // 3. Repeated skipped capture (Capture 3) while B is still unavailable: A stays inaccessible, H stays ready.
+    const cap3 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 2,
+      expectedRevision: cap2.index.revision,
+      sourceGeneration: 3,
+    });
+    expect(cap3.skipped).toEqual([{ projectId: wsP, reason: "missing-root", root: fx.projectB }]);
+    const reload3 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 3 });
+    expect(reload3.get(wsP!)).toBeNull();
+    expect((await reload3.verifyAll()).ready.map((p) => p.projectId)).toEqual([wsH]);
+
+    // 4. B returns on disk BEFORE recapture: offline reload STILL does not expose A (and waits for recapture to verify B).
+    fs.renameSync(movedB, fx.projectB);
+    const reloadBeforeRecapture = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 3 });
+    expect(reloadBeforeRecapture.get(wsP!)).toBeNull();
+    expect((await reloadBeforeRecapture.verifyAll()).ready.map((p) => [p.projectId, p.root])).toEqual([[wsH, healthyRoot]]);
+
+    // 5. Recapture AFTER B returns (Capture 4): P is now cleanly bound to B (idB), never A!
+    const cap4 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 3,
+      expectedRevision: cap3.index.revision,
+      sourceGeneration: 4,
+    });
+    expect(cap4.skipped).toEqual([]);
+    const reload4 = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 4 });
+    expect(reload4.get(wsP!)).toEqual({
+      projectId: wsP,
+      name: "Study",
+      root: fx.projectB,
+      rootIdentity: idB,
+      notePath: mapPath(fx.projectB, fx.home),
+      historyPath: path.join(fx.projectB, "project-history"),
+    });
+    expect(await reload4.inspectRoot(wsP!)).toMatchObject({ status: "ready", projectId: wsP, root: fx.projectB });
+    expect((await reload4.verifyAll()).ready.map((p) => [p.projectId, p.root])).toEqual([
+      [wsP, fx.projectB],
+      [wsH, healthyRoot],
+    ].sort(([a], [b]) => (a! < b! ? -1 : 1)));
+
+    // 6. Once B is bound, same-selection absence -> unrelated replacement at B's path is still rejected, while original B returning succeeds!
+    fs.renameSync(fx.projectB, movedB);
+    const cap5 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 4,
+      expectedRevision: cap4.index.revision,
+      sourceGeneration: 5,
+    });
+    expect(cap5.skipped).toEqual([{ projectId: wsP, reason: "missing-root", root: fx.projectB }]);
+    expect(loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 5 }).get(wsP!)?.rootIdentity).toEqual(idB);
+
+    const unrelatedAtB = path.join(fx.home, "unrelated-folder");
+    fs.mkdirSync(path.join(unrelatedAtB, "project-history"), { recursive: true });
+    fs.renameSync(unrelatedAtB, fx.projectB);
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "registry" },
+        expectedGeneration: 5,
+        expectedRevision: cap5.index.revision,
+        sourceGeneration: 6,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    expect(await loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 5 }).inspectRoot(wsP!)).toMatchObject({
+      status: "replaced",
+      root: fx.projectB,
+    });
+
+    // Original B returning succeeds without rebindProjectIds.
+    fs.rmSync(fx.projectB, { recursive: true, force: true });
+    fs.renameSync(movedB, fx.projectB);
+    const cap6 = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 5,
+      expectedRevision: cap5.index.revision,
+      sourceGeneration: 6,
+    });
+    expect(cap6.index.get(wsP!)?.rootIdentity).toEqual(idB);
+    expect(await cap6.index.inspectRoot(wsP!)).toMatchObject({ status: "ready", root: fx.projectB });
+
+    // 7. Symlinked changed root pointing back to A, duplicate-id carrying old B, and direct save omitting skipped.root all fail closed!
+    const linkToA = path.join(fx.home, "changed-symlink-to-a");
+    fs.symlinkSync(fx.projectA, linkToA);
+    const capSym = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: {
+        kind: "bindings",
+        bindings: [
+          { projectId: wsP!, name: "Study", root: linkToA },
+          { projectId: wsP!, name: "Study", root: fx.projectB }, // duplicate-id must not restore old B!
+          { projectId: wsH!, name: "Healthy", root: healthyRoot },
+        ],
+      },
+      expectedGeneration: 6,
+      expectedRevision: cap6.index.revision,
+      sourceGeneration: 7,
+    });
+    expect(capSym.index.get(wsP!)).toBeNull();
+    expect(capSym.index.get(wsH!)?.root).toBe(healthyRoot);
+
+    // Direct saveLaptopProjectIndex with skipped item omitting root must NOT restore prior binding (fail closed).
+    const reAdded = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "bindings", bindings: [{ projectId: wsP!, name: "Study", root: fx.projectA }] },
+      expectedGeneration: 7,
+      expectedRevision: capSym.index.revision,
+      sourceGeneration: 8,
+    });
+    expect(reAdded.index.get(wsP!)?.root).toBe(fx.projectA);
+    const savedNoRoot = await saveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      entries: [],
+      skipped: [{ projectId: wsP!, reason: "missing-root" }],
+      expectedGeneration: 8,
+      expectedRevision: reAdded.index.revision,
+      sourceGeneration: 9,
+    });
+    expect(savedNoRoot.index.get(wsP!)).toBeNull();
+
+    // A's map.md stayed completely untouched throughout.
+    expect(fs.readFileSync(mapFileA).equals(mapBytesBeforeA)).toBe(true);
   });
 });

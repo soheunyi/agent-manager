@@ -60,7 +60,12 @@ export interface TrustedProjectBindingInput { readonly projectId: string; readon
 export type SkippedBindingReason =
   | "invalid-id" | "invalid-name" | "invalid-root" | "missing-root"
   | "replaced-root" | "unsafe-note-location" | "replaced-history" | "duplicate-id";
-export interface SkippedProjectBinding { readonly projectId: string; readonly reason: SkippedBindingReason }
+export interface SkippedProjectBinding {
+  readonly projectId: string;
+  readonly reason: SkippedBindingReason;
+  /** Absolute selected root from the trusted source when available; used to verify an unchanged selection. */
+  readonly root?: string;
+}
 export interface LaptopProjectRootStatus {
   readonly status: "ready" | "missing" | "replaced" | "invalid"; readonly projectId: string; readonly root: string;
   readonly reason?: string; readonly notePath?: string; readonly historyPath?: string | null; readonly historyUnavailableReason?: string;
@@ -80,7 +85,7 @@ export interface CaptureFromRegistryOptions {
 }
 export interface SaveLaptopProjectIndexOptions {
   readonly home: string; readonly scope: LaptopProjectIndexScope; readonly entries: readonly LaptopProjectBinding[];
-  /** Still-selected bindings skipped due to inaccessible folders; their last persisted identity is preserved. */
+  /** Still-selected bindings skipped due to inaccessible folders; prior identity is preserved only when skipped.root matches prev.root. */
   readonly skipped?: readonly SkippedProjectBinding[];
   readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
   readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
@@ -453,37 +458,37 @@ export async function resolveTrustedProjectBindings(
 
     let lst;
     try { lst = await fs.lstat(item.root, { bigint: true }); } catch (err) {
-      skipped.push({ projectId: item.projectId, reason: isMissing(err) ? "missing-root" : "invalid-root" });
+      skipped.push({ projectId: item.projectId, reason: isMissing(err) ? "missing-root" : "invalid-root", root: item.root });
       continue;
     }
-    if (lst.isSymbolicLink()) { skipped.push({ projectId: item.projectId, reason: "replaced-root" }); continue; }
-    if (!lst.isDirectory()) { skipped.push({ projectId: item.projectId, reason: "invalid-root" }); continue; }
+    if (lst.isSymbolicLink()) { skipped.push({ projectId: item.projectId, reason: "replaced-root", root: item.root }); continue; }
+    if (!lst.isDirectory()) { skipped.push({ projectId: item.projectId, reason: "invalid-root", root: item.root }); continue; }
 
     let canonical: string;
     try { canonical = await projectRoot(item.root, realHome); } catch (err) {
       const status = (err as { status?: number })?.status;
-      skipped.push({ projectId: item.projectId, reason: status === 404 ? "missing-root" : "invalid-root" });
+      skipped.push({ projectId: item.projectId, reason: status === 404 ? "missing-root" : "invalid-root", root: item.root });
       continue;
     }
-    if (canonical !== item.root) { skipped.push({ projectId: item.projectId, reason: "replaced-root" }); continue; }
+    if (canonical !== item.root) { skipped.push({ projectId: item.projectId, reason: "replaced-root", root: item.root }); continue; }
 
     let after;
     try { after = await fs.lstat(canonical, { bigint: true }); } catch {
-      skipped.push({ projectId: item.projectId, reason: "missing-root" });
+      skipped.push({ projectId: item.projectId, reason: "missing-root", root: item.root });
       continue;
     }
     if (after.isSymbolicLink() || !after.isDirectory() || after.dev !== lst.dev || after.ino !== lst.ino) {
-      skipped.push({ projectId: item.projectId, reason: "replaced-root" });
+      skipped.push({ projectId: item.projectId, reason: "replaced-root", root: item.root });
       continue;
     }
     const rootIdentity: DirectoryIdentity = Object.freeze({ dev: after.dev.toString(), ino: after.ino.toString() });
 
     const displayName = (item.name ?? path.basename(canonical)).trim();
-    if (!validDisplayName(displayName)) { skipped.push({ projectId: item.projectId, reason: "invalid-name" }); continue; }
+    if (!validDisplayName(displayName)) { skipped.push({ projectId: item.projectId, reason: "invalid-name", root: item.root }); continue; }
 
     const notePath = mapPath(canonical, realHome);
     if (!(await verifyNoteParentNotRedirected(notePath, canonical, realHome))) {
-      skipped.push({ projectId: item.projectId, reason: "unsafe-note-location" });
+      skipped.push({ projectId: item.projectId, reason: "unsafe-note-location", root: item.root });
       continue;
     }
 
@@ -795,6 +800,10 @@ async function withIndexLock<T>(lockFile: string, uid: number, waitMs: number, r
   }
 }
 
+const PRESERVABLE_SKIP_REASONS = new Set<SkippedBindingReason>([
+  "missing-root", "replaced-root", "invalid-root", "unsafe-note-location", "replaced-history",
+]);
+
 /**
  * Atomically persists the laptop project index under private permissions (0o700 dir, 0o600 file)
  * with exclusive locking and compare-and-swap stale-write protection.
@@ -824,10 +833,20 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
       rebindAllowed.add(id);
     }
   }
-  const skippedIds = new Set<string>();
+  const skippedRootById = new Map<string, string | null>();
   if (options.skipped !== undefined) {
     for (const item of options.skipped) {
-      if (isRecord(item) && validId(item.projectId)) skippedIds.add(item.projectId);
+      if (!isRecord(item) || !validId(item.projectId)) continue;
+      if (item.reason === "duplicate-id") continue;
+      const root =
+        typeof item.reason === "string" &&
+        PRESERVABLE_SKIP_REASONS.has(item.reason as SkippedBindingReason) &&
+        validAbsPath(item.root)
+          ? item.root
+          : null;
+      const existing = skippedRootById.get(item.projectId);
+      if (existing === undefined) skippedRootById.set(item.projectId, root);
+      else if (existing !== root) skippedRootById.set(item.projectId, null);
     }
   }
 
@@ -893,13 +912,14 @@ export async function saveLaptopProjectIndex(options: SaveLaptopProjectIndexOpti
           );
         }
       }
-      // Preserve last known directory identity for still-selected bindings that were temporarily
-      // skipped (missing/inaccessible/symlinked), so repeated scans never drop replacement protection
-      // and never treat an inaccessible folder as an explicit removal.
-      for (const skippedId of skippedIds) {
-        if (seen.has(skippedId)) continue;
+      // Preserve last known directory identity ONLY for a demonstrably unchanged selection
+      // (skipped.root strictly equals prev.root under an unavailability skip reason). If the
+      // selected root changed (e.g. A->B) and B is unavailable, drop old A so A is never exposed
+      // as ready under the new selection.
+      for (const [skippedId, skippedRoot] of skippedRootById) {
+        if (seen.has(skippedId) || skippedRoot === null) continue;
         const prev = prevById.get(skippedId);
-        if (prev) mergedEntries.push(validateStoredBinding(prev, realHome));
+        if (prev && prev.root === skippedRoot) mergedEntries.push(validateStoredBinding(prev, realHome));
       }
       mergedEntries.sort((a, b) => (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
       if (mergedEntries.length > MAX_PROJECTS) {
