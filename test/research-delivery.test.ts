@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { provisionResearchQueue } from "../server/researchQueue.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,6 +20,7 @@ const original = reader.readResearchSource;
 describe("a queued observation at the laptop publisher boundary", () => {
   let home: string;
   let directory: string;
+  let storePin: string;
   let root: string;
   let other: string;
   let registry: Registry;
@@ -41,6 +43,7 @@ describe("a queued observation at the laptop publisher boundary", () => {
     root = path.join(home, "one");
     other = path.join(home, "two");
     fs.mkdirSync(directory, { mode: 0o700 });
+    storePin = provisionResearchQueue({ home, directory });
     fs.mkdirSync(root);
     fs.mkdirSync(path.join(other, "project-history"), { recursive: true });
     save("prior text");
@@ -57,7 +60,7 @@ describe("a queued observation at the laptop publisher boundary", () => {
   });
 
   async function behindRevoke() {
-    host = (await startLaptopResearchSync({ enabled: true, registry, home, directory, deliver }))!;
+    host = (await startLaptopResearchSync({ enabled: true, registry, home, directory, storePin, deliver }))!;
     await wait(kinds).toEqual(["change"]);
     const delayed = deferred<number>();
     deliver.mockImplementationOnce(() => delayed.promise);

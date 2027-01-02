@@ -18,6 +18,7 @@ interface Options {
   /** Canonical local paths, as for readResearchSource. */
   root: string;
   home: string;
+  rootCurrent?(capture?: object): boolean;
   /**
    * Accept the signal locally. Resolve once queued, reject for retry. Check signal before
    * committing work. The revision identifies the local observation, never an export digest.
@@ -76,7 +77,7 @@ function listen(root: string, home: string, changed: () => void) {
  * on disk, but its result cannot be delivered. The connector owns durable queueing.
  */
 export function watchResearch(
-  { root, home, onChange, onProblem, onRevoke }: Options,
+  { root, home, onChange, onProblem, onRevoke, rootCurrent }: Options,
   sources: Sources = { read: readResearchSource, listen },
 ) {
   const life = new AbortController();
@@ -129,9 +130,11 @@ export function watchResearch(
     queued = null;
     try {
       detach?.();
+      if (rootCurrent && !rootCurrent()) return await failed("incomplete");
       detach = sources.listen(root, home, () => request("soon"));
       const result = await sources.read(root, home);
       if (signal.aborted) return;
+      if (rootCurrent && !rootCurrent(result.state === "incomplete" ? undefined : result)) return await failed("incomplete");
       if (result.state !== "complete") {
         await failed(result.state);
         return;

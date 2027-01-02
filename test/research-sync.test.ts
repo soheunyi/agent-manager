@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { provisionResearchQueue } from "../server/researchQueue.ts";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
@@ -20,6 +21,7 @@ const poll = <T>(fn: () => T) => expect.poll(fn, { timeout: 4_000, interval: 20 
 describe("local laptop sync with no browser or network", () => {
   let home: string;
   let directory: string;
+  let storePin: string;
   let first: string;
   let second: string;
   let file: string;
@@ -28,7 +30,7 @@ describe("local laptop sync with no browser or network", () => {
   const complete = (sourceGeneration: number, ...roots: string[]): ResearchInventory => ({
     state: "complete", sourceGeneration, projects: roots.map((root, i) => ({ projectId: i ? "B" : "A", root })),
   });
-  const open = () => openResearchSync({ directory, home, bindings: () => supply() });
+  const open = () => openResearchSync({ directory, storePin, home, bindings: () => supply() });
   const restart = () => { sync.close(); sync = open(); };
   const kinds = () => sync.pending().map(item => item.kind);
   const head = () => sync.pending()[0]!;
@@ -49,6 +51,7 @@ describe("local laptop sync with no browser or network", () => {
     file = path.join(first, "project-history", "CURRENT.md");
     directory = path.join(home, "private");
     fs.mkdirSync(directory, { mode: 0o700 });
+    storePin = provisionResearchQueue({ home, directory });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.mkdirSync(second);
     save("personal-prose");

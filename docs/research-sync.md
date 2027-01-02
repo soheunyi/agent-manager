@@ -4,27 +4,31 @@ This is an opt-in library. Nothing in Atlas opens the store, runs the watches or
 
 ## Composition before cutover
 
-The integration point is `startLaptopResearchSync` in `server/laptopResearchSync.ts`. Call it only after the laptop service has reserved its local profile and constructed its existing `Registry`. Pass that same object, a canonical home, a private queue directory and a local delivery callback. No startup call or transport is installed here.
+The integration point is `startLaptopResearchSync` in `server/laptopResearchSync.ts`. Call it only after the laptop service has reserved its local profile and constructed its existing `Registry`. Pass that same object, a canonical home, a private queue directory, its independently retained pin and a local delivery callback. No startup call or transport is installed here.
+
+On first opt-in only, call `provisionResearchQueue({ home, directory })` from `server/researchQueue.ts`. It requires a new database and returns `storePin`. Save that pin with the trusted profile outside the queue. On every later start, supply the original pin. Never provision in response to an open failure. The host is responsible for storing the pin and handling explicit recovery.
 
 ```ts
 const host = await startLaptopResearchSync(enabled
-  ? { enabled: true, registry, home, directory, deliver }
+  ? { enabled: true, registry, home, directory, storePin, deliver }
   : { enabled: false });
 ```
 
-The host borrows `registry.getDatabase()`. It reads the complete committed selection from `atlas_projects` and checks membership in `workstreams`. The offline index can omit unavailable folders and cannot establish disconnection. An absent table, orphaned binding or uncommitted transaction pauses sync. Retry `host.refresh()` after recovery. A missing folder remains connected and reports an incomplete read.
+The host borrows `registry.getDatabase()`. It reads the complete committed selection from `atlas_projects` and checks membership in `workstreams`. The offline index can omit unavailable folders and cannot establish disconnection. An absent selection table or an orphaned binding pauses content. Committed revocations still drain. Sleep, closure, uncommitted transactions and lost local authority prevent all delivery. Retry `host.refresh()` after recovery. A missing folder remains connected and reports an incomplete read.
 
 The first complete inventory on each start and each changed selection advance the private queue's persisted counter. The choice timestamp helps detect a later choice of the same folder during downtime. It does not order updates. The in-process notifications from `registry.atlas.choose`, `registry.atlas.forget` and a committed `registry.deleteWorkstream` capture consecutive changes synchronously. An explicit refresh always reads current bindings again. An unobserved detach and reattachment with identical stored values while the host is stopped cannot be distinguished.
+
+A committed choice pins the selected directory by device, inode and birth time. The watch, fresh capture and revalidation must agree with it. A replacement at the same path reports `incomplete` until the original returns or the user makes a new committed choice. If the initial choice cannot be pinned, reselect explicitly. Restarting or toggling sync retains the pin.
 
 Forward laptop sleep, wake and connector recovery to `host.sleep()`, `await host.wake()` and `await host.reconnect()`. These hooks cancel stale attempts. New observations and acknowledged revocations schedule delivery locally. A lost reply can be retried on reconnect. Close the host before cutover. Closing the borrowed registry also closes the host. Closing the host alone never closes the registry. The host does not open a suspended profile or start in fallback mode.
 
 ## Laptop responsibilities
 
 - Use one stable private directory per laptop profile, outside the registry and the watched folders. Supply canonical paths for this directory, the home folder and each project root. The directory must already exist, belong to the current account and deny all group and other access. Only one service may open its `research-sync.db` at a time.
-- Supply `bindings()` from a trusted laptop inventory. A complete result contains `{ state: "complete", sourceGeneration, projects }`. Each project supplies only `projectId` and `root`. The source generation is a positive, persistent counter that increases when this set changes. A later local index can provide its counter and its full list. If capture skipped bindings, return `{ state: "partial" }`. If no authoritative inventory is available, return `{ state: "unavailable" }`.
+- Supply `bindings()` from a trusted laptop inventory. A complete result contains `{ state: "complete", sourceGeneration, projects }`. Supply the same `storePin` to `openResearchSync`. Each project supplies `projectId`, `root` and, when available, its original `chosenAt`. The source generation is a positive, persistent counter that increases when this set changes. A browsing list that omits unavailable folders cannot establish removals. If capture skipped bindings, return `{ state: "partial" }`. If no authoritative inventory is available, return `{ state: "unavailable" }`.
 - Call `await sync.refresh()` at startup and after binding changes. It starts a watch for each connected project unless the user opted out. Only a complete set can remove a binding. Failed, malformed, stale or partial input pauses content delivery until a successful refresh. A missing folder in an otherwise complete set is a read problem. Keep its binding.
 - Call `sync.setEnabled(projectId, false)` to disable sync, including offline. The preference and queued revocation commit together. A thrown error means the caller must report failure. Re-enabling, disconnecting or changing the root invalidates earlier work. Preferences survive disconnection. An earlier revocation stays first even after re-enabling.
-- Call `await sync.wake()` after sleep and `await sync.reconnect()` when the connector returns. Reconnection cancels outstanding attempts and reads again even if nothing changed. `sync.close()` releases resources without revoking. Preserve the database across restarts. Losing or restoring it can lose opt-outs and revocations.
+- Call `await sync.wake()` after sleep and `await sync.reconnect()` when the connector returns. Reconnection cancels outstanding attempts and reads again even if nothing changed. `sync.close()` releases resources without revoking. Preserve the database across restarts. A missing or replaced store, a different home or a changed file identity prevents reopening. Renumbering a volume may require recovery. The pin identifies the original file and instance. It cannot detect an in-place rollback of the same instance. The host must fence restores independently to preserve later opt-outs and revocations.
 
 ## Local delivery
 

@@ -1,6 +1,6 @@
 // Local capture for one laptop project. No registry lookup, watcher or transport.
 import { createHash } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
+import { constants, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -23,6 +23,25 @@ const maxFiles = 5_000;
 const hash = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 /** Local change detection only. Watch and delivery must compare the same fields. */
 export const researchRevision = (metadata: unknown) => hash(JSON.stringify(metadata));
+// Keep the identity observed inside the read off serialized metadata. This
+// also catches a replacement read bracketed by two checks of the original.
+const captured = new WeakMap<object, string>();
+function directoryId(st: BigIntStats) {
+  if (!st.isDirectory() || st.ino <= 0n || st.birthtimeNs <= 0n) throw new Incomplete("unsafe");
+  return hash([st.dev, st.ino, st.birthtimeNs].join(":"));
+}
+
+export function rootIdentity(root: string) {
+  try {
+    const st = lstatSync(root, { bigint: true });
+    return realpathSync.native(root) === root ? directoryId(st) : null;
+  } catch { return null; }
+}
+
+export function matchesRoot(root: string, pin: string | null, capture?: object) {
+  return !!pin && rootIdentity(root) === pin && (!capture || captured.get(capture) === pin);
+}
+
 type Omission = "link" | "too-large" | "not-text";
 
 async function optionalStat(file: string) {
@@ -86,7 +105,7 @@ async function inventory(root: string, home: string) {
   const map = await mapSource(root, home);
   if (map && !map.omit) total += Number(map.stamp.size);
   if ((map && files.length >= maxFiles) || total > maxTotal) throw new Incomplete("too-large");
-  return { project: [project.dev, project.ino], history: dir && stamp(dir), files, map };
+  return { project: directoryId(project), history: dir && stamp(dir), files, map };
 }
 
 // Pin the opened file to the inventory entry. A short read, replacement or concurrent write
@@ -257,6 +276,7 @@ export async function readResearchSource(root: string, home: string) {
     const before = await inventory(root, base);
     const result = await collect(before);
     if (!isDeepStrictEqual(before, await inventory(root, base))) throw new Incomplete("changed");
+    captured.set(result, before.project);
     return result;
   } catch (error) {
     // Filesystem errors and parsing diagnostics can include paths and fragments of private data.

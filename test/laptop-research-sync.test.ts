@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { provisionResearchQueue } from "../server/researchQueue.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ const wait = <T>(fn: () => T) => expect.poll(fn, { timeout: 4_000, interval: 20 
 describe("opt-in sync on the running laptop registry", () => {
   let home: string;
   let directory: string;
+  let storePin: string | undefined;
   let first: string;
   let second: string;
   let registry: Registry;
@@ -24,7 +26,8 @@ describe("opt-in sync on the running laptop registry", () => {
   const current = () => path.join(first, "project-history", "CURRENT.md");
   const open = () => new Registry(path.join(home, "registry.db"), { cacheFile: ":memory:" });
   async function start() {
-    host = (await startLaptopResearchSync({ enabled: true, registry, home, directory, deliver }))!;
+    storePin ??= provisionResearchQueue({ home, directory });
+    host = (await startLaptopResearchSync({ enabled: true, registry, home, directory, storePin, deliver }))!;
   }
   async function restart() {
     registry.close();
@@ -37,6 +40,7 @@ describe("opt-in sync on the running laptop registry", () => {
     home = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "host-synthetic-")));
     directory = path.join(home, "private");
     fs.mkdirSync(directory, { mode: 0o700 });
+    storePin = undefined;
     first = path.join(home, "first-root");
     second = path.join(home, "second-root");
     fs.mkdirSync(path.dirname(current()), { recursive: true });

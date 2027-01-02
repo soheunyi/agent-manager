@@ -11,6 +11,7 @@ export type LaptopSyncOptions = { enabled: false } | {
   registry: Registry;
   home: string;
   directory: string;
+  storePin: string;
   /** Local consumer only. No delivery is installed by the normal server. */
   deliver: DeliverResearch;
 };
@@ -66,7 +67,7 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
   }
 
   const sync = openResearchSync({
-    home, directory, bindings, onPending: schedule,
+    home, directory, storePin: options.storePin, bindings, onPending: schedule,
     bindingCurrent({ projectId, root, chosenAt }) {
       if (!usable()) return false;
       try {
@@ -80,8 +81,10 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
   });
   source = sync.sourceGeneration;
 
-  function usable() {
-    if (closed || sleeping || status !== "ready") return false;
+  // An incomplete selection cannot authorize content, but can never undo a
+  // committed revocation. Local authority is required for both paths.
+  function usable(revoke = false) {
+    if (closed || sleeping || (!revoke && status !== "ready")) return false;
     try {
       checkLaptop(db);
       return true;
@@ -98,11 +101,12 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (!usable()) return;
+      if (!usable(true)) return;
       void sync.drain(async (work, signal, checked) => {
-        if (!usable() || signal.aborted) return null;
+        const revoke = work.kind === "revoke";
+        if (!usable(revoke) || signal.aborted) return null;
         const reply = await deliver(work, signal, checked);
-        return !signal.aborted && usable() ? reply : null;
+        return !signal.aborted && usable(revoke) ? reply : null;
       }).catch(() => { if (!closed) suspend(); });
     });
   }
@@ -123,7 +127,7 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
     const ready = await result.catch(() => false);
     if (closed || sleeping || mine !== request) return false;
     status = ready ? "ready" : "paused";
-    if (ready) schedule();
+    schedule();
     return ready;
   }
 
