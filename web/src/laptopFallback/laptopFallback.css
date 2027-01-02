@@ -1,0 +1,14 @@
+/* Notes and History without the Hub. Everything inside the map and the reader comes from research.css. */
+.lf { flex-direction: column; height: 100dvh; background: var(--ov-ground); }
+.lf-line { flex: none; padding: 10px 24px; border-bottom: 1px solid var(--ov-line); color: var(--ov-ink-2); font-size: 13px; line-height: 18px; }
+.lf-line strong { color: var(--ov-ink); font-weight: 600; }
+.lf-stop { margin: 10px 16px 3px 24px; }
+.lf .ov-map-pane { flex: 1; border: 0; }
+.lf .ov-map-title { flex: 1; min-width: 0; }
+.lf .ov-map-title h1 { overflow: hidden; font-size: 15px; line-height: 20px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.lf-start { display: grid; gap: 12px; align-content: center; box-sizing: border-box; flex: 1; width: 100%; max-width: 460px; margin: 0 auto; padding: 24px; }
+.lf-start h1 { font-size: 20px; line-height: 26px; font-weight: 600; }
+.lf-key { display: flex; flex-wrap: wrap; gap: 8px; }
+.lf-key input { box-sizing: border-box; flex: 1 1 200px; min-width: 0; height: 32px; margin: 0; padding: 0 12px; border: 0; border-radius: 10px; background: var(--ov-card); box-shadow: var(--ov-ring); color: var(--ov-ink); font: inherit; }
+.lf-key .ov-btn { height: 32px; }
+.lf-bad { color: var(--ov-bad); }

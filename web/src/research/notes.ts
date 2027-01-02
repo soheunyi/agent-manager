@@ -81,6 +81,14 @@ export function recordAt(records: readonly AtlasRecord[], path: string): AtlasRe
   return records.find((r) => r.name === name) ?? records.find((r) => plain(r.name) === plain(name));
 }
 
+/** One sentence for a history that cannot be read as a whole. A reason that is not known here stays in the words of the server. */
+export function historyAwayText(reason: string): string {
+  const why = /symbolic link/i.test(reason) ? `${HISTORY} is a link or not a folder`
+    : /reserved/i.test(reason) ? `the folder ${HISTORY} holds a skill, not records`
+    : reason.trim().replace(/\.$/, "");
+  return `The History of this project cannot be read here: ${why}. Notes are not affected.`;
+}
+
 /** The records a record names and those that name it, each once. */
 export function relatedTo(records: readonly AtlasRecord[], record: AtlasRecord): AtlasRecord[] {
   const named = record.related.flatMap((r) => recordAt(records, r) ?? []);

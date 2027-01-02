@@ -1,11 +1,11 @@
 // A record or a source, read in the column of the map, so the conversation beside it stays as it was.
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AtlasRecord, AtlasSource } from "../../../shared/projectAtlas.ts";
 import { openAtlasSource, openFile, readAtlasSource } from "../api.ts";
 import { ToolButton, ToolGroup } from "../overview/controls.tsx";
 import { clock } from "../overview/model.ts";
-import { FileReader, Prose } from "../overview/Prose.tsx";
+import { FileReader, OpensFiles, Prose } from "../overview/Prose.tsx";
 import { canRead, dayOf, HISTORY, insideProject, noteName, recordAt, relatedTo, tableOf, type Level } from "./notes.ts";
 import { RecordList, RecordTable, Significance } from "./Records.tsx";
 import type { Ref, Research, ResearchStore } from "./store.ts";
@@ -18,6 +18,11 @@ const ROWS_SHOWN = 200;
 /** The title stands above the text already. */
 const bodyOf = (r: AtlasRecord): string => r.body.replace(/^\s*#\s+.+\n?/, "");
 const nameOf = (path: string): string => path.split("/").at(-1)!;
+/** Only a history that was read can say that a record is gone. */
+const missing = (research: Research, name: string): string =>
+  research.historyAway !== null ? "This record cannot be read here."
+    : research.skipped.includes(name) ? "This record could not be read."
+    : "This record is not in the project history any more.";
 
 /** Where a file link leads when the page can show it. `folder` is where the text with the link stands. */
 export function refFor(research: Research, folder: string, written: string): Ref | null {
@@ -60,6 +65,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
   const [query, setQuery] = useState("");
   const [level, setLevel] = useState<Level | null>(null);
   const { source, failed } = useSource(ws, store, research.root, at);
+  const opens = useContext(OpensFiles);
   const loaded = at.kind !== "source" || source !== null || failed !== null;
   useLayoutEffect(() => {
     if (body.current && loaded) body.current.scrollTop = kept.current.get(keyOf(at)) ?? 0;
@@ -92,10 +98,12 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const has = (...texts: string[]) => words.every((w) => texts.some((t) => t.toLowerCase().includes(w)));
   const own = of
-    ? { records: [...new Set(of.history.flatMap((h) => recordAt(research.records, h) ?? []))], sources: [...new Set(of.files)] }
-    : { records: research.records, sources: [...new Set(notes.flatMap((n) => n.files))].sort() };
+    ? { records: [...new Set(of.history.flatMap((h) => recordAt(research.records, h) ?? []))], sources: [...new Set(of.files)], skipped: research.skipped.filter((name) => of.history.some((h) => nameOf(h) === name)) }
+    : { records: research.records, sources: [...new Set(notes.flatMap((n) => n.files))].sort(), skipped: research.skipped };
   const records = own.records.filter((r) => has(r.title, r.name, r.body));
   const sources = own.sources.filter((p) => has(p));
+  const empty = research.historyAway === null ? "This folder has no records yet, and no note names a file."
+    : of ? "The records behind this note cannot be read here." : "No note names a file.";
 
   return (
     <div className="rs-reader" role="region" aria-label="Records and sources"
@@ -105,7 +113,7 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
       <div className="ov-map-head">
         <ToolGroup><ToolButton icon="back" onClick={back}>{research.reading.length > 1 ? "Back" : leaveLabel}</ToolButton></ToolGroup>
         <span className="rs-kind">{at.kind === "record" ? "Record" : at.kind === "source" ? "Source" : of ? "Behind this note" : "Records and sources"}</span>
-        {at.kind === "source" && <OpenInApp key={keyOf(at)} ws={ws} root={research.root ?? ""} at={at} />}
+        {at.kind === "source" && (opens === "any" || (opens === "project" && source !== null)) && <OpenInApp key={keyOf(at)} ws={ws} root={research.root ?? ""} at={at} anyFile={opens === "any"} />}
       </div>
       <div className="rs-reader-body" ref={body} tabIndex={0} onScroll={(e) => loaded && kept.current.set(keyOf(at), e.currentTarget.scrollTop)}>
         <article key={keyOf(at)}>
@@ -118,12 +126,12 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
                 <Prose source={bodyOf(record)} />
               </>
             )}
-            {at.kind === "record" && !record && <p className="ov-quiet">This record is not in the project history any more.</p>}
+            {at.kind === "record" && !record && <p className="ov-quiet">{missing(research, nameOf(at.name))}</p>}
             {at.kind === "source" && (
               <>
                 <h2>{source?.title ?? nameOf(at.path)}</h2>
                 <p className="rs-meta">{[path, source?.modifiedAt && clock(source.modifiedAt, now)].filter(Boolean).join(", ")}</p>
-                {failed !== null ? <p className="ov-quiet">Not opened: {failed}.</p> : source ? <SourceBody source={source} /> : <p className="ov-quiet">Loading…</p>}
+                {failed !== null ? <p className="ov-quiet">{research.historyAway !== null && at.path.startsWith(`${HISTORY}/`) ? missing(research, "") : `Not opened: ${failed}.`}</p> : source ? <SourceBody source={source} /> : <p className="ov-quiet">Loading…</p>}
               </>
             )}
           </FileReader.Provider>
@@ -142,8 +150,8 @@ export function Reader({ ws, store, research, now, placeName, onLeave, leaveLabe
               )}
               {own.records.length > 0 && <RecordList all={own.records} found={records} level={level} onLevel={setLevel} now={now} onOpen={openRecord} />}
               {sources.length > 0 && <section><h3>Sources on the map</h3><ul>{sources.map(sourceRow)}</ul></section>}
-              {own.records.length + sources.length === 0 && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : "This folder has no records yet, and no note names a file."}</p>}
-              {!of && research.skipped.length > 0 && <p className="ov-quiet">Could not be read: {research.skipped.join(", ")}.</p>}
+              {own.records.length + sources.length === 0 && (words.length > 0 || own.skipped.length === 0) && <p className="ov-quiet">{words.length > 0 ? "Nothing matches." : empty}</p>}
+              {own.skipped.length > 0 && <p className="ov-quiet">Could not be read: {own.skipped.join(", ")}.</p>}
             </>
           )}
         </article>
@@ -174,12 +182,12 @@ function useSource(ws: string, store: ResearchStore, root: string | null, at: Re
   return state.key === key ? state : { source: null, failed: null };
 }
 
-function OpenInApp({ ws, root, at }: { ws: string; root: string; at: Extract<Ref, { kind: "source" }> }) {
+function OpenInApp({ ws, root, at, anyFile }: { ws: string; root: string; at: Extract<Ref, { kind: "source" }>; anyFile: boolean }) {
   const [note, setNote] = useState<string | null>(null);
   // The project's own routes take only the kinds of file they know. The page can still open the others as it does for a chat.
   const place = insideProject(root, at.from === "record" ? HISTORY : "", at.path);
   const open = () => openAtlasSource(ws, { root, path: at.path, from: at.from }).catch((err: unknown) => {
-    if ((err as { status?: number }).status === 415 && place !== null) return openFile(`${root}/${place}`, null);
+    if ((err as { status?: number }).status === 415 && place !== null && anyFile) return openFile(`${root}/${place}`, null);
     throw err;
   }).then(
     ({ result }) => setNote(result === "missing" ? "No file here now" : result === "revealed" ? "Shown in Finder" : null),

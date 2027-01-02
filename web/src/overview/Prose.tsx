@@ -9,6 +9,9 @@ import { parseBlocks, parseInline, type Block, type Inline } from "./prose.ts";
 /** Lets a page show a file itself. It gives null for a file that opens in its own app. */
 export const FileReader = createContext<(path: string, by: string | null) => (() => void) | null>(() => null);
 
+/** Which files the page may open in their own apps: any on this computer, only those of its project, or none. */
+export const OpensFiles = createContext<"any" | "project" | "none">("any");
+
 /** Room for the bubble above a link. With less, it goes below. */
 const BUBBLE_ROOM = 84;
 const SHOW_AFTER_MS = 250;
@@ -20,6 +23,7 @@ export function FileLink({ path, line, by, children }: { path: string; line: str
   const [note, setNote] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const read = useContext(FileReader)(path, by);
+  const opens = useContext(OpensFiles);
   const root = useRef<HTMLSpanElement | null>(null);
   const timer = useRef(0);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -62,6 +66,7 @@ export function FileLink({ path, line, by, children }: { path: string; line: str
       window.prompt("Copy the path:", path); // no clipboard outside a secure page
     }
   };
+  if (!read && opens !== "any") return <span title={path}>{children}</span>;
   return (
     <span
       ref={root}

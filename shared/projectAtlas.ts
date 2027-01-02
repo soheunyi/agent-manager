@@ -80,6 +80,8 @@ export type AtlasView =
       /** Records that could not be read. */
       skipped: string[];
       links: AtlasLink[];
+      /** Why the whole history cannot be read while the notes can. Only the server of a laptop without its Hub says so. */
+      historyUnavailableReason?: string;
     };
 
 /** Folders that the chats of the workstream use. Only the user picks one. */

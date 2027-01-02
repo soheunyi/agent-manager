@@ -183,19 +183,20 @@ const nodesOf = (notes: readonly AtlasNote[]): Node[] => notes.map((n) => ({ id:
 export function ResearchMap({ store, research, places, lead, expanded, onExpanded, onCarry, onMention, onProject, hidden, flash }: {
   store: ResearchStore;
   research: Research;
-  places: LinkPlace[];
+  /** Where a note can be linked to. Absent on a page without agents, which then has no Agents map either. */
+  places?: LinkPlace[];
   /** Goes before the switch between the maps. */
   lead: ReactNode;
   /** The map has the page to itself, because there is no room for the conversation beside it. */
   expanded: boolean;
   /** Goes to the conversation, with false. */
-  onExpanded: (next: boolean) => void;
+  onExpanded?: (next: boolean) => void;
   /** Puts a note in the message being written. */
-  onCarry: (note: AtlasNote) => void;
+  onCarry?: (note: AtlasNote) => void;
   /** Lets a note go along with the message being written. */
   onMention?: (note: AtlasNote) => void;
   /** Shows which project this is, to change it. */
-  onProject: () => void;
+  onProject?: () => void;
   hidden: boolean;
   flash: (text: string, bad?: boolean) => void;
 }) {
@@ -321,7 +322,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
   useEffect(() => {
     if (!dragging) latest.current.look();
   }, [nodes, dragging]);
-  const toTalk = expanded && <IconButton icon="chat" label="Show the conversation" onClick={() => onExpanded(false)} />;
+  const toTalk = expanded && onExpanded && <IconButton icon="chat" label="Show the conversation" onClick={() => onExpanded(false)} />;
   /** The note whose menu is open, and where. */
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const held = useMemo(() => ({ store, research, onMenu: onMention && ((id: string, at: { x: number; y: number }) => setMenu({ id, ...at })) }), [store, research, !onMention]);
@@ -348,7 +349,7 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
         }}>
         <div className="ov-map-head">
           {lead}
-          <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>
+          {places && <div className="ov-map-title"><MapSwitch mode={research.mode} onMode={(mode) => store.setMode(mode)} /></div>}
           {ready && (
             <>
               {research.canUndo && <ToolGroup><IconButton icon="undo" label="Undo the last map change (⌘Z)" onClick={() => store.undo()} /></ToolGroup>}
@@ -437,10 +438,10 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
               <div className="rs-blank" role="status">
                 <h2>The notes cannot be read</h2>
                 <p>{sentence(research.reason ?? "The reason is unknown")}</p>
-                <p>Nothing was changed. The Agents map works as before.</p>
+                <p>Nothing was changed.{places && " The Agents map works as before."}</p>
                 <ToolGroup>
                   <ToolButton onClick={() => void store.load()}>Try again</ToolButton>
-                  <ToolButton onClick={onProject}>Choose the folder…</ToolButton>
+                  {onProject && <ToolButton onClick={onProject}>Choose the folder…</ToolButton>}
                 </ToolGroup>
               </div>
             )}
@@ -464,10 +465,10 @@ export function ResearchMap({ store, research, places, lead, expanded, onExpande
             {ready && carried && editing !== carried.id && (
               <div className="rs-tools">
                 <ToolGroup>
-                  <ToolButton icon="chat" onClick={() => onCarry(carried)}>Add to message</ToolButton>
-                  <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={linkGroups(places, linked).map((group) => group.map((p) => ({
+                  {onCarry && <ToolButton icon="chat" onClick={() => onCarry(carried)}>Add to message</ToolButton>}
+                  {places && <MenuButton icon="swap" label="Link this note to" text={linked.length > 0 ? `Linked to ${linked.length}` : "Link"} groups={linkGroups(places, linked).map((group) => group.map((p) => ({
                     key: p.id, label: p.label, onSelect: () => toggle(p.id), lead: p.linked ? <Icon name="check" /> : null,
-                  })))} />
+                  })))} />}
                   <MenuButton icon="more" label="More for this note" groups={[
                     [
                       { label: "Edit", onSelect: () => store.set({ editing: carried.id }) },

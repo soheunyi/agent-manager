@@ -25,6 +25,8 @@ export interface Research {
   map: AtlasMap;
   records: AtlasRecord[];
   skipped: string[];
+  /** Why no record can be read, in the words of the server. Null when the history was read or there is none. */
+  historyAway: string | null;
   links: AtlasLink[];
   /**
    * `changed` means that another window saved this map, and `moved` that it chose another project. Nothing more is
@@ -100,7 +102,7 @@ export class ResearchStore {
     this.api = api;
     this.kept = readKept(ws);
     this.value = {
-      state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved",
+      state: "loading", reason: null, root: null, project: null, map: EMPTY, records: [], skipped: [], historyAway: null, links: [], saving: "saved",
       mode: this.kept.mode, selected: null, more: [], line: null, editing: null, fresh: null, reading: [], canUndo: false,
     };
   }
@@ -196,14 +198,17 @@ export class ResearchStore {
         this.revision = null;
         this.past = [];
         this.keep({ view: null });
-        this.set({ project: null, map: EMPTY, records: [], skipped: [], links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
+        this.set({ project: null, map: EMPTY, records: [], skipped: [], historyAway: null, links: [], saving: "saved", selected: null, line: null, editing: null, fresh: null, reading: [], canUndo: false });
       }
       this.set(view.state === "off" ? { state: "off", reason: null, root: null } : { state: "unavailable", reason: view.reason, root: view.root });
       return true;
     }
     // Another map starts at its own notes.
     this.keep({ known: true, ...(other ? { view: null } : {}) });
-    const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped: view.skipped, links: view.links };
+    const historyAway = view.historyUnavailableReason ?? null;
+    // The server lists the same reason as a file that could not be read.
+    const skipped = view.skipped.filter((name) => name !== historyAway);
+    const base = { state: "ready" as const, reason: null, root: view.root, project: view.project, records: view.records, skipped, historyAway, links: view.links };
     if (!other && view.revision === this.revision) {
       // What the user had to choose about is gone: the file and the project are the ones the edits were made on.
       this.set({ ...base, ...(this.held ? { saving: this.unsaved ? "failed" : "saved" } : {}) });
@@ -417,14 +422,30 @@ const stores = new Map<string, ResearchStore>();
 // The browser asks before it closes a page with a note that is not in the file, also one of a workstream out of sight.
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (e) => {
-    if ([...stores.values()].some((s) => s.atRisk)) e.preventDefault();
+    if (unsavedIn().length > 0) e.preventDefault();
   });
 }
 const live: ResearchApi = { load: loadAtlas, save: saveAtlasMap, link: linkAtlasNote };
 
-export function useResearch(ws: string): { store: ResearchStore; research: Research } {
+/** Where closing the page now would lose something, also out of sight. */
+export const unsavedIn = (): string[] => [...stores.values()].filter((s) => s.atRisk).map((s) => s.ws);
+const watchers = new Set<() => void>();
+const watch = (run: () => void) => {
+  watchers.add(run);
+  return () => void watchers.delete(run);
+};
+const unsavedNow = () => JSON.stringify(unsavedIn());
+/** The same, kept up to date on the page. */
+export const useUnsaved = (): string[] => JSON.parse(useSyncExternalStore(watch, unsavedNow, unsavedNow)) as string[];
+
+/** `known`: the page has it from the server that there is a project, so a map that cannot be read says so. */
+export function useResearch(ws: string, known = false): { store: ResearchStore; research: Research } {
   let store = stores.get(ws);
-  if (!store) stores.set(ws, (store = new ResearchStore(ws, live)));
+  if (!store) {
+    stores.set(ws, (store = new ResearchStore(ws, live)));
+    if (known) store.kept.known = true;
+    store.subscribe(() => watchers.forEach((run) => run()));
+  }
   const at = store;
   const research = useSyncExternalStore(at.subscribe, at.get, at.get);
   useEffect(() => {
