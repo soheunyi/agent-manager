@@ -591,6 +591,7 @@ describe("laptop-local trusted project binding index", () => {
     );
 
     expect(resolved.entries.map((e) => [e.projectId, e.historyPath !== null])).toEqual([
+      ["proj-bad-hist", false],
       ["proj-good", true],
       ["proj-skill-hist", false],
     ]);
@@ -599,7 +600,6 @@ describe("laptop-local trusted project binding index", () => {
       { projectId: "proj-symlink", reason: "replaced-root" },
       { projectId: "proj-home", reason: "invalid-root" },
       { projectId: "proj-relative", reason: "invalid-root" },
-      { projectId: "proj-bad-hist", reason: "replaced-history" },
       { projectId: "proj-good", reason: "duplicate-id" },
     ]);
 
@@ -639,8 +639,32 @@ describe("laptop-local trusted project binding index", () => {
     expect(verified.ready.map((p) => p.projectId)).toEqual(["proj-a"]);
     expect(verified.unavailable.map((u) => [u.projectId, u.status])).toEqual([["proj-b", "missing"]]);
 
-    // Symlinked project-history on disk -> replaced.
+    // Symlinked or reserved project-history on disk keeps safe Notes ready while disabling untrusted History.
     fs.symlinkSync(path.join(renamedB, "project-history"), path.join(fx.projectA, "project-history"));
-    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({ status: "replaced" });
+    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({
+      status: "ready",
+      historyPath: null,
+      historyUnavailableReason: expect.stringMatching(/symbolic link/i),
+    });
+    const verifiedAfterLink = await reloaded.verifyAll();
+    expect(verifiedAfterLink.ready).toEqual([
+      {
+        projectId: "proj-a",
+        name: "Drains",
+        root: fx.projectA,
+        notePath: mapPath(fx.projectA, fx.home),
+        historyPath: null,
+      },
+    ]);
+
+    // Reserved SKILL.md history folder also keeps safe Notes ready with historyPath: null.
+    fs.unlinkSync(path.join(fx.projectA, "project-history"));
+    fs.mkdirSync(path.join(fx.projectA, "project-history"));
+    fs.writeFileSync(path.join(fx.projectA, "project-history", "SKILL.md"), "# skill\n");
+    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({
+      status: "ready",
+      historyPath: null,
+      historyUnavailableReason: expect.stringMatching(/reserved/i),
+    });
   });
 });

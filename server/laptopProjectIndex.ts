@@ -83,6 +83,7 @@ export interface LaptopProjectRootStatus {
   readonly reason?: string;
   readonly notePath?: string;
   readonly historyPath?: string | null;
+  readonly historyUnavailableReason?: string;
 }
 
 export interface LaptopProjectIndex {
@@ -391,19 +392,33 @@ async function inspectBindingOnDisk(entry: LaptopProjectBinding, realHome: strin
     return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project Research Map path or parent folder was redirected" };
   }
   let effectiveHistoryPath: string | null = entry.historyPath;
-  if (entry.historyPath !== null) {
-    try {
-      const hst = await fs.lstat(entry.historyPath);
-      if (!hst.isDirectory()) return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project history folder was replaced by a symbolic link or non-directory" };
-      if (historyFolder(entry.root) !== entry.historyPath) {
-        return { status: "replaced", projectId: entry.projectId, root: entry.root, reason: "project history folder is reserved or unavailable" };
-      }
-    } catch (err) {
-      if (isMissing(err)) effectiveHistoryPath = null;
-      else return { status: "invalid", projectId: entry.projectId, root: entry.root, reason: "project history folder cannot be read" };
+  let historyUnavailableReason: string | undefined;
+  const candidateHistory = path.join(entry.root, "project-history");
+  try {
+    const hst = await fs.lstat(candidateHistory);
+    if (!hst.isDirectory()) {
+      effectiveHistoryPath = null;
+      historyUnavailableReason = "project history folder is a symbolic link or not a directory; Notes remain available";
+    } else if (historyFolder(entry.root) !== candidateHistory) {
+      effectiveHistoryPath = null;
+      historyUnavailableReason = "project history folder is reserved; Notes remain available";
+    }
+  } catch (err) {
+    if (isMissing(err)) {
+      effectiveHistoryPath = null;
+    } else {
+      effectiveHistoryPath = null;
+      historyUnavailableReason = "project history folder cannot be read; Notes remain available";
     }
   }
-  return { status: "ready", projectId: entry.projectId, root: entry.root, notePath: entry.notePath, historyPath: effectiveHistoryPath };
+  return {
+    status: "ready",
+    projectId: entry.projectId,
+    root: entry.root,
+    notePath: entry.notePath,
+    historyPath: effectiveHistoryPath,
+    ...(historyUnavailableReason ? { historyUnavailableReason } : {}),
+  };
 }
 
 function buildIndexObject(file: PersistedFile, realHome: string): LaptopProjectIndex {
@@ -427,8 +442,17 @@ function buildIndexObject(file: PersistedFile, realHome: string): LaptopProjectI
       const ready: LaptopProjectBinding[] = [];
       const unavailable: LaptopProjectRootStatus[] = [];
       for (let i = 0; i < statuses.length; i++) {
-        if (statuses[i]!.status === "ready") ready.push(file.projects[i]!);
-        else unavailable.push(statuses[i]!);
+        const st = statuses[i]!;
+        if (st.status === "ready") {
+          const base = file.projects[i]!;
+          ready.push(
+            st.historyPath === base.historyPath
+              ? base
+              : Object.freeze({ ...base, historyPath: st.historyPath ?? null }),
+          );
+        } else {
+          unavailable.push(st);
+        }
       }
       return { ready: Object.freeze(ready), unavailable: Object.freeze(unavailable) };
     },
@@ -484,10 +508,11 @@ export async function resolveTrustedProjectBindings(
     let historyPath: string | null = null;
     try {
       const hst = await fs.lstat(candidateHistory);
-      if (!hst.isDirectory()) { skipped.push({ projectId: item.projectId, reason: "replaced-history" }); continue; }
-      historyPath = historyFolder(canonical) === candidateHistory ? candidateHistory : null;
-    } catch (err) {
-      if (!isMissing(err)) { skipped.push({ projectId: item.projectId, reason: "replaced-history" }); continue; }
+      if (hst.isDirectory() && historyFolder(canonical) === candidateHistory) {
+        historyPath = candidateHistory;
+      }
+    } catch {
+      // Missing, linked, reserved, or unreadable history keeps safe Notes available with historyPath: null.
       historyPath = null;
     }
 
