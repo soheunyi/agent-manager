@@ -160,12 +160,12 @@ async function locked<T>(file: string, waitMs: number, run: () => Promise<T>): P
 
 const changedElsewhere = () => new RegistryError(409, "the map changed elsewhere. Nothing was saved");
 
-export async function saveMap(
-  file: string,
-  revision: unknown,
-  map: unknown,
-  waitMs = 3000,
-  beforeReplace?: () => void | Promise<void>,
+export async function saveMap(file: string, revision: unknown, map: unknown, waitMs = 3000): Promise<{ revision: string }> {
+  return saveMapGuarded(file, revision, map, waitMs);
+}
+
+export async function saveMapGuarded(
+  file: string, revision: unknown, map: unknown, waitMs = 3000, beforeReplace?: () => void | Promise<void>,
 ): Promise<{ revision: string }> {
   if (process.platform !== "darwin") throw new RegistryError(501, "a map can be saved only when the Agent Manager runs on a Mac");
   if (typeof revision !== "string") throw new RegistryError(400, "revision must be a string");

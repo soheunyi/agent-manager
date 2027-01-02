@@ -36,7 +36,7 @@ import {
   MAX_MAP_BYTES,
   projectRoot,
   readSource,
-  saveMap,
+  saveMapGuarded,
   sourcePath,
 } from "./researchMap.ts";
 
@@ -640,7 +640,7 @@ export function createLaptopFallbackHandler(
           const entry = await resolveProject(projectId, body.root);
           const noteFile = await verifyNoteLocation(entry.notePath, entry.root, realHome);
           assertIdenticalSeal(sealed);
-          const saved = await saveMap(noteFile, body.revision, body.map, lockWaitMs, () => {
+          const saved = await saveMapGuarded(noteFile, body.revision, body.map, lockWaitMs, () => {
             assertIdenticalSeal(sealed);
           });
           return sendJson(res, 200, saved);
