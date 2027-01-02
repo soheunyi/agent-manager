@@ -43,18 +43,26 @@ export type DeliverResearch = (work: LocalWork, signal: AbortSignal, checked?: C
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
+export function validResearchProject({ projectId, root, chosenAt }: Project) {
+  return typeof projectId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId) &&
+    typeof root === "string" && path.isAbsolute(root) && !root.includes("\0") && path.resolve(root) === root &&
+    (chosenAt === undefined || Number.isSafeInteger(chosenAt));
+}
+
+function fingerprint(home: string, { root, chosenAt }: Project) {
+  return digest(JSON.stringify(chosenAt === undefined ? [home, root] : [home, root, chosenAt]));
+}
+
 function inventory(input: ResearchInventory, home: string) {
   if (input.state !== "complete" || !Array.isArray(input.projects) ||
       !Number.isSafeInteger(input.sourceGeneration) || input.sourceGeneration < 1) return null;
   const roots = new Map<string, Project>();
   const fingerprints = new Map<string, string>();
   for (const { projectId, root, chosenAt } of input.projects) {
-    if (typeof projectId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(projectId) ||
-        roots.has(projectId) || typeof root !== "string" || !path.isAbsolute(root) ||
-        root.includes("\0") || path.resolve(root) !== root ||
-        (chosenAt !== undefined && !Number.isSafeInteger(chosenAt))) return null;
-    roots.set(projectId, { projectId, root, chosenAt });
-    fingerprints.set(projectId, digest(JSON.stringify(chosenAt === undefined ? [home, root] : [home, root, chosenAt])));
+    const project = { projectId, root, chosenAt };
+    if (roots.has(projectId) || !validResearchProject(project)) return null;
+    roots.set(projectId, project);
+    fingerprints.set(projectId, fingerprint(home, project));
   }
   const hash = digest(JSON.stringify([...fingerprints].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)));
   return { source: input.sourceGeneration, hash, roots, fingerprints };
@@ -74,6 +82,7 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
   const sending = new Map<string, { controller: AbortController; generation: string; revoke: boolean }>();
   let roots = new Map<string, Project>();
   let request = 0;
+  let awaitingInventory = false;
   let closed = false;
 
   function checkOpen() {
@@ -149,11 +158,19 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
       // Apply a synchronous snapshot before the next mutation can reattach the same
       // folder. Only asynchronous providers need to yield and guard against late results.
       const input = bindings();
-      next = inventory("then" in input ? await input : input, home);
+      if ("then" in input) {
+        // Until the snapshot arrives, the last selection cannot authorize a
+        // checked read or a late reply. Committed revocations can still drain.
+        awaitingInventory = true;
+        for (const id of [...sending.keys()]) cancel(id);
+        next = inventory(await input, home);
+      } else next = inventory(input, home);
     } catch {
       next = null;
     }
     if (closed || mine !== request) return false;
+    const resume = awaitingInventory;
+    awaitingInventory = false;
     try {
       if (!next || !queue.reconcile(next.source, next.hash, next.fingerprints, id => rootIdentity(next.roots.get(id)!.root))) {
         pause();
@@ -161,6 +178,7 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
       }
       roots = next.roots;
       applyBindings();
+      if (resume && !closed && onPending && queue.pending().some(w => w.kind !== "revoke")) onPending();
       return true;
     } catch (error) {
       pause();
@@ -233,7 +251,7 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
       const generation = generations.get(id);
       if (!generation || until?.aborted || sending.has(id)) return false;
       const entry = active.get(id);
-      if (work.kind !== "revoke" && (!entry?.ready || work.generation !== entry.generation)) return false;
+      if (work.kind !== "revoke" && (awaitingInventory || !entry?.ready || work.generation !== entry.generation)) return false;
       const controller = new AbortController();
       const signal = until ? AbortSignal.any([until, controller.signal]) : controller.signal;
       sending.set(id, { controller, generation, revoke: work.kind === "revoke" });
@@ -270,16 +288,18 @@ export function openResearchSync({ directory, storePin, home, bindings, onPendin
   }
 
   return {
+    // A partial snapshot can establish a first pin, never replace the pin
+    // (including a missing one) of an unchanged selection.
+    remember(choice: Required<Project>) {
+      checkOpen();
+      if (!validResearchProject(choice)) throw new Error("Invalid committed selection");
+      return queue.selection(choice.projectId, fingerprint(home, choice), rootIdentity(choice.root), true);
+    },
     committed(projectId: string, choice: Required<Project> | null, deferred: boolean) {
       checkOpen();
-      if (choice) {
-        const item = inventory({ state: "complete", sourceGeneration: 1, projects: [choice] }, home);
-        const fingerprint = item?.fingerprints.get(projectId);
-        if (!fingerprint) throw new Error("Invalid committed selection");
-        return queue.selection(projectId, fingerprint, deferred ? null : rootIdentity(choice.root), deferred);
-      } else {
-        return queue.selection(projectId, null, null, deferred);
-      }
+      if (!choice) return queue.selection(projectId, null, null, deferred);
+      if (choice.projectId !== projectId || !validResearchProject(choice)) throw new Error("Invalid committed selection");
+      return queue.selection(projectId, fingerprint(home, choice), deferred ? null : rootIdentity(choice.root), deferred);
     },
     refresh,
     get sourceGeneration() { return queue.sourceGeneration; },

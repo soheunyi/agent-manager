@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { requireLocalRegistry } from "./machineRegistry.ts";
 import type { Registry } from "./registry.ts";
 import { checkLocalStartup } from "./registryWriter.ts";
-import { openResearchSync, type DeliverResearch, type ResearchInventory } from "./researchSync.ts";
+import { openResearchSync, validResearchProject, type DeliverResearch, type ResearchInventory } from "./researchSync.ts";
 
 export type LaptopSyncOptions = { enabled: false } | {
   enabled: true;
@@ -27,19 +27,26 @@ function readSelection(db: DatabaseSync) {
   checkLaptop(db);
   // Atlas creates both tables lazily. Absence, schema damage and orphans are not
   // authoritative evidence of an empty selection. Never filter by filesystem access.
-  const tables = db.prepare(`SELECT count(*) AS n FROM main.sqlite_schema WHERE type='table'
-    AND name IN ('workstreams','atlas_projects','atlas_note_links')`).get();
-  if (tables?.n !== 3) return null;
-  const rows = db.prepare(`SELECT w.id AS projectId, p.root, p.chosen_at AS chosenAt
+  const tables = db.prepare(`SELECT name FROM main.sqlite_schema WHERE type='table'
+    AND name IN ('workstreams','atlas_projects','atlas_note_links')`).all().map(row => row.name);
+  if (!tables.includes("workstreams") || !tables.includes("atlas_projects")) return null;
+  let partial = !tables.includes("atlas_note_links");
+  const selection = db.prepare(`SELECT w.id AS projectId, p.root, p.chosen_at AS stamp
     FROM main.atlas_projects p LEFT JOIN main.workstreams w ON w.id=p.workstream_id
-    ORDER BY p.workstream_id`).all();
+    ORDER BY p.workstream_id`);
+  // A single out-of-range stamp must not prevent reading the other rows.
+  selection.setReadBigInts(true);
   const projects = [];
-  for (const { projectId, root, chosenAt } of rows) {
+  for (const { projectId, root, stamp } of selection.all()) {
+    const chosenAt = typeof stamp === "bigint" ? Number(stamp) : stamp;
     if (typeof projectId !== "string" || typeof root !== "string" ||
-        typeof chosenAt !== "number" || !Number.isSafeInteger(chosenAt)) return null;
+        typeof chosenAt !== "number" || !validResearchProject({ projectId, root, chosenAt })) {
+      partial = true;
+      continue;
+    }
     projects.push({ projectId, root, chosenAt });
   }
-  return projects;
+  return { projects, partial };
 }
 
 export async function startLaptopResearchSync(options: LaptopSyncOptions) {
@@ -59,20 +66,26 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
     if (!changes.size) return;
     checkLaptop(db);
     for (const [projectId, event] of changes) {
-      let changed = false;
-      const exists = db.prepare("SELECT 1 FROM main.workstreams WHERE id=?").get(projectId);
-      if (event.kind === "delete") {
-        if (!exists) changed = sync.committed(projectId, null, event.deferred);
-      } else if (exists) {
-        const row = db.prepare("SELECT root,chosen_at FROM main.atlas_projects WHERE workstream_id=?").get(projectId);
-        if (event.kind === "forget" && !row) changed = sync.committed(projectId, null, event.deferred);
-        if (event.kind === "choose" && row && typeof row.root === "string" &&
-            typeof row.chosen_at === "number" && Number.isSafeInteger(row.chosen_at)) {
-          changed = sync.committed(projectId, { projectId, root: row.root, chosenAt: row.chosen_at }, event.deferred);
+      try {
+        let changed = false;
+        const exists = db.prepare("SELECT 1 FROM main.workstreams WHERE id=?").get(projectId);
+        if (event.kind === "delete") {
+          if (!exists) changed = sync.committed(projectId, null, event.deferred);
+        } else if (exists) {
+          const row = db.prepare("SELECT root,chosen_at FROM main.atlas_projects WHERE workstream_id=?").get(projectId);
+          if (event.kind === "forget" && !row) changed = sync.committed(projectId, null, event.deferred);
+          if (event.kind === "choose" && row && typeof row.root === "string" &&
+              typeof row.chosen_at === "number" && Number.isSafeInteger(row.chosen_at)) {
+            changed = sync.committed(projectId, { projectId, root: row.root, chosenAt: row.chosen_at }, event.deferred);
+          }
         }
+        changes.delete(projectId);
+        if (changed) lastSelection = undefined;
+      } catch {
+        // Retry only this project. Another committed opt-out must still
+        // reach its own transaction, even if this one keeps failing.
+        event.deferred = true;
       }
-      changes.delete(projectId);
-      if (changed) lastSelection = undefined;
     }
   }
 
@@ -81,8 +94,18 @@ export async function startLaptopResearchSync(options: LaptopSyncOptions) {
       for (const event of changes.values()) event.deferred = true;
       throw error;
     }
-    const projects = readSelection(db);
-    if (!projects) return { state: "partial" };
+    const snapshot = readSelection(db);
+    if (!snapshot) return { state: "partial" };
+    const { projects, partial } = snapshot;
+    if (partial || changes.size) {
+      for (const project of projects) {
+        if (changes.has(project.projectId)) continue;
+        try {
+          if (sync.remember(project)) lastSelection = undefined;
+        } catch { /* Still partial. Retry on the next refresh. */ }
+      }
+      return { state: "partial" };
+    }
     // Never use chosen_at as a high-water mark. Clocks can move back and
     // removing a row can reduce the maximum. Each boot starts above the last commit.
     const selection = JSON.stringify(projects);
