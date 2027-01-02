@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { contextDigest, textDigest } from "../server/hubPilotDigest.ts";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { contextDigest, recordResolver, textDigest } from "../server/hubPilotDigest.ts";
+import { readResearchSource } from "../server/researchSource.ts";
 import {
   acceptContext, admit, advanceTask, confirmContext, CONTEXT_FRESH_MS, contextFreshness, grantFromPolicy, grantFromUser, isProjected, jobName,
-  MAX_HANDBACK_BYTES, MAX_TASK_BYTES, MAX_TASKS, mayDraft, mayPilot, maySend, parseContextCheck, parseContextUpdate, parseHandback, parseHandbackDraft,
-  parsePhoneRequest, parseTaskApproval, parseTaskReceipt, PATH_CUT, projectText, REVOKED, sealSession, sessionBlock,
+  MAX_HANDBACK_BYTES, MAX_TASK_BYTES, MAX_TASKS, mayDraft, NAME_CUT, mayPilot, maySend, parseContextCheck, parseContextUpdate, parseHandback, parseHandbackDraft,
+  parsePhoneRequest, parseTaskApproval, parseTaskReceipt, PATH_CUT, RECORD_REF, REVOKED, sealSession, sessionBlock,
   type AssistantSession, type ContextCheck, type ContextHead, type ContextUpdate, type PilotPrincipal, type TaskReceipt, type TaskRecords,
 } from "../shared/hubPilot.ts";
 import {
-  approval, assistant, draft, first, granted, ids, laptop, notes, owner, prepared, request, revocation, second, session, snapshot, source, sources, step,
+  approval, assistant, draft, first, granted, ids, laptop, notes, owner, prepared, project, request, revocation, second, secrets, session, snapshot, source, sources, step,
   submitting, t0, taskId, uncertain, versionOf,
 } from "./fixtures/hubPilotProject.ts";
 
@@ -30,26 +34,98 @@ describe("the projection", () => {
       ["폴더는/Users/example/가 아니다", `폴더는${PATH_CUT} 아니다`],
       ["/Volumes/My\\ Disk/x end", `${PATH_CUT} end`],
       ["\"/scratch/example/out\"\n/tmp/x", `"${PATH_CUT}"\n${PATH_CUT}`],
+      ["[a](../../other-project/plan.md) ok", `[a](${PATH_CUT}) ok`],
     ] as const) {
-      const projected = projectText(text)!;
+      const projected = project(text)!;
       expect(projected.text).toBe(cut);
-      expect(isProjected(text)).toBe(false);
-      expect(isProjected(projected.text)).toBe(true);
+      expect(isProjected(text, [])).toBe(false);
+      expect(isProjected(projected.text, [])).toBe(true);
     }
-    for (const text of ["https://example.com/data/x and ../home/a, ./data/b", "and/or 1/2 ~ 3\r\n\uFEFF기록", ""]) expect(projectText(text)).toEqual({ text, cuts: 0 });
+    for (const text of ["https://example.com/data/x and ../home/a, ./data/b", "runs/2026-03-01_sweep/metrics.json on 2026-03-01", "and/or 1/2 ~ 3\r\n\uFEFF기록", ""]) expect(project(text)).toEqual({ text, cuts: 0 });
   });
 
   it.each([
     "Bearer private-canary", "amd_" + "a".repeat(64), "token ghp_" + "A1".repeat(18), "-----BEGIN OPENSSH PRIVATE KEY-----", "api_key = \"abcdefgh12\"", "PASSWORD: correct-horse",
+    // What Atlas prints when it starts, and the same sign-in in other forms.
+    `agent-manager on http://127.0.0.1:7777/?token=${"0a1b".repeat(16)}`, `%3Ftoken%3D${"0a1b".repeat(16)}`, `"token": "${"0a1b".repeat(16)}"`, `&amp;token=${"0A1B".repeat(16)}`,
+    ...["amd_", "amp_", "amr_"].map((kind) => kind + "0a1b".repeat(16)),
   ])("sends nothing of a text with a credential: %s", (secret) => {
-    expect(projectText(`Before\n${secret}\nAfter`)).toBeNull();
-    expect(isProjected(secret)).toBe(false);
+    expect(project(`Before\n${secret}\nAfter`)).toBeNull();
+    expect(isProjected(secret, [])).toBe(false);
+  });
+
+  it("finds a bare sign-in by its value, and does not take every hash for one", () => {
+    expect(project(`Copied: ${secrets[0]}`)).toBeNull();
+    expect(isProjected(`Copied: ${secrets[0]}`, secrets)).toBe(false);
+    expect(project(`sha256 ${textDigest("x")}`)!.cuts).toBe(0);
+  });
+
+  const ref = RECORD_REF + first;
+  it.each([
+    ["[a](./2027-01-01_count-tide-pools.md)", `[a](${ref})`],
+    ["[a](project-history/2027-01-01_[superseded]_count-tide-pools.md#the-result) b", `[a](${ref}) b`],
+    ["[a](2027-01-01_%5Bsuperseded%5D_count-tide-pools.md)", `[a](${ref})`],
+    ["[2027-01-01\\_count-tide-pools.md][1]\n\n[1]: ./2027-01-01_count-tide-pools.md", `[${ref}][1]\n\n[1]: ${ref}`],
+    ["`2027-01-01_count-tide-pools.md`에서", `\`${ref}\`에서`],
+    ["[[2027-01-01_count-tide-pools]] replaced 2027-01-01_count-tide-pools.md.", `[[${ref}]] replaced ${ref}.`],
+  ])("turns a reference to a record of the copy into its ID: %s", (text, projected) => {
+    expect(project(text)).toEqual({ text: projected, cuts: 0 });
+    expect(isProjected(projected, [])).toBe(true);
+  });
+
+  it.each([
+    "[a](./2026-01-01_private-canary.md)", "[a](2026-01-01_[superseded]_private-canary.md#private-canary)", "[2026-01-01_private-canary.md](x)", "<2026-01-01_private-canary.md>",
+    "[a](../private-canary/2027-01-01_count-tide-pools.md)", "..%2Fprivate-canary%2F2027-01-01_count-tide-pools.md", "[a](<./2026-01-01_a private-canary.md>)",
+    "see 2026-01-01_the private-canary.md today", "2026-01-01_it's-private-canary.md", "2026-01-01\\_private-canary.md", "2026-01-01%5Fprivate-canary%2Emd", "2026-01-01_(v2)private-canary.MD",
+    "[a](2026-01-01_" + encodeURIComponent("기록".repeat(60)) + "private-canary.md)", "~/x y/2026-01-01_private-canary.md",
+    "2026-01-01_private-canary.md/Users/example/private-canary",
+  ])("leaves out any other dated file name: %s", (text) => {
+    const projected = project(text)!;
+    expect(projected.text).toMatch(/\[(?:History name|local path) left out\]/);
+    expect(projected.text).not.toContain("private-canary");
+    expect(projected.cuts).toBeGreaterThan(0);
+    expect(isProjected(text, [])).toBe(false);
+    expect(isProjected(projected.text, [])).toBe(true);
+  });
+
+  it("does not name a record that the user left out", () => {
+    expect(project("[a](2027-01-01_count-tide-pools.md)", [second])).toEqual({ text: `[a](${NAME_CUT})`, cuts: 1 });
+  });
+
+  it("stays fast on long text", () => {
+    const started = performance.now();
+    for (const text of ["a/".repeat(400_000), "2026-01-01_".repeat(20_000), "token".repeat(100_000), "../".repeat(200_000), "2026-01-01_ x".repeat(20_000)]) project(text);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it("gives the records of the laptop's reader their own IDs, in the text that is sent", async () => {
+    const home = realpathSync(mkdtempSync(path.join(tmpdir(), "atlas-pilot-")));
+    try {
+      const history = path.join(home, "tide", "project-history");
+      mkdirSync(history, { recursive: true });
+      writeFileSync(path.join(history, "2027-01-01_[superseded]_private-canary.md"), "# Old\n\nSee [new](2027-01-02_private-new.md).");
+      writeFileSync(path.join(history, "2027-01-02_private-new.md"), "# New\n\nReplaces [old](./2027-01-01_[superseded]_private-canary.md#old).");
+      writeFileSync(path.join(history, "CURRENT.md"), "Now [this](./2027-01-01_private-canary.md), not [that](2026-05-05_private-gone.md).");
+      const local = await readResearchSource(path.join(home, "tide"), home);
+      if (local.state !== "complete") throw new Error(local.state);
+      const known = local.metadata.history!.map((r) => r.id);
+      const [newer, older] = known;
+      const sent = (id: string) => project(local.localText(id)!, known)!;
+      expect(sent("current")).toEqual({ text: `Now [this](${RECORD_REF}${older}), not [that](${NAME_CUT}).`, cuts: 1 });
+      expect(sent(newer!).text).toContain(`[old](${RECORD_REF}${older})`);
+      expect(sent(older!).text).toContain(`[new](${RECORD_REF}${newer})`);
+      for (const id of [...known, "current"]) expect(sent(id).text).not.toContain("private");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("never carries the source text, its digest or its name", () => {
     const copy = snapshot();
     const changed = copy.items.find((i) => i.id === second)!;
-    expect(changed).toMatchObject({ cuts: 1, sha256: textDigest(projectText(sources[second]!)!.text) });
+    expect(changed).toMatchObject({ cuts: 1, sha256: textDigest(project(sources[second]!)!.text) });
+    expect(project(sources.current!)!.text).toContain(`[14 pools](${RECORD_REF}${second}), not as in ${NAME_CUT}`);
+    expect(Object.values(sources).map((text) => project(text)!.text).join()).not.toMatch(/\d_|\.md/);
     const sent = JSON.stringify(copy);
     for (const local of ["/Users", "Tide photos", textDigest(sources[second]!), "tide-pools-recounted", ".md"]) expect(sent).not.toContain(local);
     for (const extra of [{ root: "/synthetic" }, { mapDigest: copy.digest }, { files: [] }]) expect(() => parseContextUpdate({ ...copy, ...extra })).toThrow(TypeError);
@@ -62,7 +138,7 @@ describe("the copy of a project", () => {
   const one = snapshot();
   const edited = snapshot(versionOf(one), { ...sources, current: "# Tide pools\n\nEdited.\n" });
   const check = (head: ContextHead, more: Partial<ContextCheck> = {}): ContextCheck =>
-    parseContextCheck(wire({ protocol: one.protocol, projectId: ids.project, version: head.version, previous: head.confirmedAt, held: [], ...more }));
+    parseContextCheck(wire({ protocol: one.protocol, projectId: ids.project, version: head.version, after: head.checks, held: [], ...more }));
 
   it("has one identity for the same content, in any order", () => {
     expect(parseContextUpdate(wire(one))).toEqual(one);
@@ -114,11 +190,30 @@ describe("the copy of a project", () => {
     expect(confirmContext(source, laptop, head, check(head, { version: versionOf(edited) }), late)).toBeNull();
   });
 
+  it("does not let an older check clear a newer hold, in any order and at the same time", () => {
+    const head = accepted(null, one);
+    const clean = check(head);
+    const held = check(head, { held: [{ kind: "current", reason: "secret-like", count: 1 }] });
+    for (const at of [t0, t0 + CONTEXT_FRESH_MS + 1]) {
+      const waiting = confirmContext(source, laptop, head, held, at)!;
+      expect(waiting).toMatchObject({ held: held.held, confirmedAt: t0 });
+      expect(confirmContext(source, laptop, waiting, clean, at)).toBeNull();
+      expect(contextFreshness(waiting, at)).toBe("last-known");
+      // The other order: the hold is late, so the laptop has to look and say it again.
+      const confirmed = confirmContext(source, laptop, head, clean, at)!;
+      expect(confirmContext(source, laptop, confirmed, held, at)).toBeNull();
+      expect(confirmContext(source, laptop, confirmed, { ...held, after: confirmed.checks }, at)!.held).toEqual(held.held);
+    }
+    // A new version does not start the count again.
+    expect(accepted(head, edited).checks).toBe(head.checks + 1);
+    expect(() => parseContextCheck({ ...clean, after: 0 })).toThrow(TypeError);
+  });
+
   it("keeps the last complete version and says why a newer one is missing", () => {
     const head = accepted(null, one);
     const held = [{ kind: "history" as const, reason: "secret-like" as const, count: 1 }];
     const waiting = confirmContext(source, laptop, head, check(head, { held }), t0 + 5)!;
-    expect(waiting).toEqual({ ...head, held });
+    expect(waiting).toEqual({ ...head, held, checks: head.checks + 1 });
     expect(contextFreshness(waiting, t0 + 5)).toBe("last-known");
     expect(accepted(waiting, edited).held).toEqual([]);
     expect(confirmContext(source, laptop, waiting, check(waiting), t0 + 6)!.held).toEqual([]);
@@ -227,6 +322,24 @@ describe("what allows a job", () => {
     const grant = grantFromPolicy(prepared, rule, t0)!;
     expect(go(grant)).toBe("new");
     expect(parseTaskReceipt(wire(step(prepared, "submitting", { grant })))).toMatchObject({ grant });
+  });
+
+  it("does not change with the task that it was made for", () => {
+    const rule = { policyId: "small-jobs", sha256: textDigest("rule") };
+    for (const make of [(t: TaskReceipt) => grantFromUser(owner, t, approval(prepared), t0)!, (t: TaskReceipt) => grantFromPolicy(t, rule, t0)!]) {
+      const task = structuredClone(prepared);
+      const grant = make(task);
+      const before = structuredClone(grant);
+      task.resources.cpus = 8;
+      task.script.args[1] = "100";
+      task.script.path = "other.sh";
+      expect(grant).toEqual(before);
+      expect(go(grant, task)).toBe("refused");
+    }
+    const task = structuredClone(prepared);
+    const shown = approval(task);
+    task.resources.cpus = 8;
+    expect(shown.scope.resources.cpus).toBe(2);
   });
 
   it("is never a text of the copy", () => {

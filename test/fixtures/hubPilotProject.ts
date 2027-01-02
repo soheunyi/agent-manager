@@ -1,7 +1,7 @@
 // A made-up project for the Hub pilot (shared/hubPilot.ts). Every name, ID, host, path and result here is invented.
 // Use it in the tests of each part, so that they all agree on the same records.
 
-import { contextDigest, textDigest } from "../../server/hubPilotDigest.ts";
+import { contextDigest, recordResolver, textDigest } from "../../server/hubPilotDigest.ts";
 import {
   grantFromUser, HUB_PILOT, projectText, scopeOf, type AssistantSession, type ComputeGrant, type ContextItem, type ContextRevocation, type ContextSnapshot,
   type ContextVersion, type HandbackDraft, type PhoneRequest, type PilotPrincipal, type TaskApproval, type TaskReceipt,
@@ -27,22 +27,26 @@ export const first = recordId("2027-01-01_count-tide-pools.md");
 export const second = recordId("2027-01-02_tide-pools-recounted.md");
 export const notes = [noteId("n1"), noteId("n2")] as const;
 
-/** Item ID to the text on the laptop. This is not what the Hub gets: the second record has a local path. */
+/** Item ID to the text on the laptop. This is not what the Hub gets: it has a local path, file names and links. */
 export const sources: Record<string, string> = {
   [first]: "# Count the tide pools\n\nA first count found 12 pools.\n",
-  [second]: "# Recount at low tide\n\n다시 세어 보니 웅덩이는 14개였다. Photos are in `/Users/example/Tide photos/day 2`.\n\nSmall simulations on test-cluster need no question.\n",
-  current: "# Tide pools · 2027-01-02\n\nThere are 14 pools. Next, simulate how they drain.\n",
+  [second]: "# Recount at low tide\n\n다시 세어 보니 웅덩이는 14개였다. Photos are in `/Users/example/Tide photos/day 2`. This corrects [the first count](./2027-01-01_[superseded]_count-tide-pools.md#result).\n\nSmall simulations on test-cluster need no question.\n",
+  current: "# Tide pools · 2027-01-02\n\nThere are [14 pools](project-history/2027-01-02_tide-pools-recounted.md), not as in 2026-12-30_old-guess.md. Next, simulate how they drain.\n",
   [notes[0]]: "Maybe wind matters more than the tide?",
   [notes[1]]: "Ask about the wind records.",
 };
 
-function item(itemId: string, text: string): ContextItem {
-  const projected = projectText(text);
+/** A made-up sign-in of the laptop. */
+export const secrets = ["5ec2e7".repeat(10) + "abcd"];
+export const project = (text: string, known: Iterable<string> = [first, second]) => projectText(text, { record: recordResolver(known), secrets });
+
+function item(itemId: string, text: string, known: readonly string[]): ContextItem {
+  const projected = project(text, known);
   if (!projected) throw new Error("the made-up project has no credentials");
   const kind = itemId === "current" ? "current" : itemId.startsWith("note-") ? "note" : "history";
   return {
     kind, id: itemId, bytes: Buffer.byteLength(projected.text), sha256: textDigest(projected.text), cuts: projected.cuts,
-    links: itemId === second || itemId === notes[0] ? [first] : [],
+    links: itemId === second || itemId === notes[0] ? [first] : itemId === "current" ? [second] : [],
     record: kind === "history" ? { date: itemId === first ? "2027-01-01" : "2027-01-02", significance: itemId === first ? "standard" : "major", superseded: false } : null,
   };
 }
@@ -50,7 +54,7 @@ function item(itemId: string, text: string): ContextItem {
 /** The first copy, or the one after `base`. Pass other `content` for an edited project. */
 export function snapshot(base: ContextVersion | null = null, content: Record<string, string> = sources): ContextSnapshot {
   const body = {
-    title: "Tide pools (synthetic)", items: Object.entries(content).map(([itemId, text]) => item(itemId, text)),
+    title: "Tide pools (synthetic)", items: Object.entries(content).map(([itemId, text]) => item(itemId, text, Object.keys(content))),
     edges: [{ from: notes[0], to: notes[1] }], leftOut: [],
   };
   return { protocol: HUB_PILOT, kind: "snapshot", projectId: ids.project, base, seq: (base?.seq ?? 0) + 1, digest: contextDigest(body), ...body };

@@ -9,7 +9,7 @@ The laptop registry, Main, Notes and History stay authoritative. This pilot does
 | File | Content |
 |---|---|
 | `shared/hubPilot.ts` | Types, the rules between states, and strict parsers. Safe to import in the page |
-| `server/hubPilotDigest.ts` | `textDigest` and `contextDigest` |
+| `server/hubPilotDigest.ts` | `textDigest`, `contextDigest` and `recordResolver` |
 | `test/fixtures/hubPilotProject.ts` | One made-up project with a request, a session, a job and a handback |
 | `test/hub-pilot-contracts.test.ts` | The rules, with lost replies, late updates and wrong callers |
 
@@ -21,7 +21,7 @@ These four files have one owner. Another part that needs a change asks that owne
 |---|---|---|
 | `projectId` | Laptop registry | The workstream UUID. A folder move, a rename or a new Main does not change it. Never use a path: the Notes file name depends on the local path |
 | `ContextVersion` | Laptop | `seq` and `digest` together. `seq` is the Hub's last one plus 1. The digest covers all projected content |
-| Item ID | Laptop | `record-` or `note-` and a hash, or `current`. It stays the same through edits. File names are not sent |
+| Item ID | Laptop | `record-` or `note-` and a hash, or `current`. It stays the same through edits. The names of History files are not sent, also not inside a text |
 | `requestId` | Phone | One per message, kept for each retry |
 | `conversationId` | Phone | Belongs to one project |
 | `sessionId` | Hub | One run of the assistant. It is also the ID of its handback |
@@ -52,15 +52,20 @@ The server builds a `PilotPrincipal` from a credential and a `PilotTarget` from 
 
 **The original stays on the laptop.** Its bytes, file names, paths, revisions and digests are not sent. The Hub gets a projection with digests of its own, and there is no raw form to fall back to. `map.md` is never sent. Each note becomes one item with its text.
 
-- `projectText()` makes every text that is sent. It replaces each local path with `[local path left out]`, and `cuts` tells the page how many. The original file does not change.
-- A text that looks like it holds a credential is not sent at all. It is not cut, because a cut could leave a part behind.
-- The Hub checks each text with `isProjected()` and refuses one that still has a path or a credential in a known form.
+- `projectText()` makes every text that is sent. The original file does not change.
+- It replaces each local path with `[local path left out]`.
+- A dated file name becomes `atlas-record:` and the item ID if it is a record of this copy, also under its superseded name. The page can turn this into a link. Any other dated `.md` name becomes `[History name left out]`, with the folders before it. `recordResolver()` gets only the items that the copy has.
+- `cuts` tells the page how many paths and names were left out.
+- A text that looks like it holds a credential is not sent at all. It is not cut, because a cut could leave a part behind. This includes the sign-in line that Atlas prints when it starts. The same value alone looks like any hash, so the laptop also passes its own credentials as `secrets` to find them exactly. They are never sent or logged.
+- The Hub checks each text with `isProjected()` and refuses one that still has a path, a dated file name or a credential in a known form. It passes its own credentials as `secrets`.
+- Names and relative links of other project files, such as `../src/model.py`, stay in the text as evidence. The files are not copied. A link that leaves the project (`../../`) is cut.
+- The forms are known ones only. A dated name without `.md` stays if it is not a record of this copy, because it can be a run folder.
 - Linked files, transcripts, code and datasets are never read for the copy.
 - **Only a complete copy replaces the last one.** If a source is a link, too large, not text or looks like it has a credential, the laptop sends no snapshot. It sends a `ContextCheck` with the reasons in `held`. The page shows the last complete copy and why a newer one is missing, without names. The laptop shows which files.
 - The user can then change the file, or decide on the laptop to leave it out. A copy lists that decision in `leftOut`, and the page always shows it. Before the first complete copy, only the laptop can show the reason.
 - If a file changes or fails while it is read, send nothing and try again.
 - `acceptContext()` takes an update only on top of the version that the laptop saw. After `stale`, read the Hub's version **and the user's opt-out** again. A new `base` alone could bring back a copy that the user turned off.
-- Only the Hub clock decides freshness. A repeated update does not make a copy fresh. Only a new `ContextCheck` does, and each check counts once. `last-known` stays readable and shows `confirmedAt`.
+- Only the Hub clock decides freshness. A repeated update does not make a copy fresh. Only a new `ContextCheck` does. Each accepted update or check raises `checks`, and a check counts only if it names the last number. So an older check cannot clear a newer hold, in any order. After a refusal, read the head and the files again, then send a new check. `last-known` stays readable and shows `confirmedAt`.
 - **Opt-out** sends a `revoke`. The Hub deletes the content in every version and seals an open session. It keeps the marker, the job records and a waiting handback, because those can describe running jobs. While the Hub is unreachable, the page says "waiting to delete". Text that a model provider already received cannot be recalled.
 
 ### 2. Request and assistant
@@ -72,7 +77,7 @@ The server builds a `PilotPrincipal` from a credential and a `PilotTarget` from 
 ### 3. Remote jobs
 
 - The assistant records a `prepared` task: script hash, arguments, host and resources. The job waits until the server has a `ComputeGrant` for exactly this scope.
-- **The user allows it** on the phone. The page shows the whole scope and sends it back as a `TaskApproval`. `grantFromUser()` refuses if anything changed in between. The first message alone is not an answer, because it cannot name the script hash.
+- **The user allows it** on the phone. The page shows the whole scope and sends it back as a `TaskApproval`. `grantFromUser()` refuses if anything changed in between, and the grant holds its own copy of the scope. The first message alone is not an answer, because it cannot name the script hash.
 - **Or an existing rule of the user for Main allows it.** `ComputePolicy` reads it from a place that neither the copy nor an assistant can write. No rule is built in. Without one that covers this scope, ask the user.
 - The server keeps the grant. `advanceTask()` needs it for `submitting`, and a grant in the assistant's own request proves nothing.
 - Store `submitting` on disk before SSH starts. Pass the granted resources as options of the submission, and give the job the name from `jobName()`.
@@ -95,7 +100,7 @@ A sealed session never opens again, also if the laptop sleeps before it answers.
 
 | Part | Implements | Uses | Depends on | Done when |
 |---|---|---|---|---|
-| **A. Copy** (laptop and Hub) | `ProjectDirectory`, `ContextReceiver`, `ContextReader` | `projectText`, `isProjected`, `parseContextUpdate`, `parseContextCheck`, `maySend`, `acceptContext`, `confirmContext`, `textDigest`, `contextDigest` | This PR | A change arrives by itself, an interrupted or held update leaves the old version, and an opt-out deletes it |
+| **A. Copy** (laptop and Hub) | `ProjectDirectory`, `ContextReceiver`, `ContextReader` | `projectText`, `recordResolver`, `isProjected`, `parseContextUpdate`, `parseContextCheck`, `maySend`, `acceptContext`, `confirmContext`, `textDigest`, `contextDigest` | This PR | A change arrives by itself, an interrupted or held update leaves the old version, and an opt-out deletes it |
 | **B. Website** | `RequestDesk`, the pages | `contextFreshness`, `mayPilot`, `parsePhoneRequest`, `parseTaskApproval`, `grantFromUser`, `admit` | This PR. The fixture replaces A until it lands | A phone reads the copy with its time, and a repeated send is stored once |
 | **C. Assistant** | The session, `TaskLedger` and `ComputePolicy` | `sessionBlock`, `parseTaskReceipt`, `advanceTask`, `grantFromPolicy`, `parseHandbackDraft`, `mayDraft`, `jobName` | This PR. A and B for the full path | With a fake SSH command, a crash at each step gives no second submission |
 | **D. Handback** (laptop and Hub) | `HandbackReceiver`, sealing | `sealSession`, `parseHandback`, `admit` | C's ledger | With a lost reply at each step, Main gets one message |

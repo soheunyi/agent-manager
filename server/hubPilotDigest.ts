@@ -1,4 +1,4 @@
-// Hashes of the Hub pilot (shared/hubPilot.ts). Separate because the page cannot load node:crypto.
+// Hashes of the Hub pilot (shared/hubPilot.ts), and the record IDs made from them. Separate because the page cannot load node:crypto.
 
 import { createHash } from "node:crypto";
 import { canonical, type ContextSnapshot } from "../shared/hubPilot.ts";
@@ -10,4 +10,17 @@ export const textDigest = (text: string): string => createHash("sha256").update(
 export function contextDigest({ title, items, edges, leftOut }: Pick<ContextSnapshot, "title" | "items" | "edges" | "leftOut">): string {
   const sorted = (list: readonly unknown[]) => list.map(canonical).sort();
   return textDigest(canonical({ title, items: sorted(items), edges: sorted(edges), leftOut: sorted(leftOut) }));
+}
+
+/**
+ * Finds a record of this copy by its file name, for projectText(). `ids` are the History items that the copy has, so
+ * a record that the user left out is not found. A record keeps its ID when it is marked as superseded.
+ */
+export function recordResolver(ids: Iterable<string>): (name: string) => string | null {
+  const known = new Set(ids);
+  return (name) => {
+    // The rule of server/researchSource.ts.
+    const id = `record-${textDigest(name.replace("[superseded]_", "").replace("[superseded]", ""))}`;
+    return known.has(id) ? id : null;
+  };
 }

@@ -62,7 +62,7 @@ export interface ContextItem {
   /** Of the projected text in UTF-8, as projectText() returned it. */
   bytes: number;
   sha256: string;
-  /** How many local paths projectText() replaced. The page shows this. */
+  /** How many local paths and names projectText() replaced. The page shows this. */
   cuts: number;
   /** IDs of History items that this one names. */
   links: string[];
@@ -78,8 +78,11 @@ export interface ContextOmission {
 }
 
 export const PATH_CUT = "[local path left out]";
+export const NAME_CUT = "[History name left out]";
+/** In a projected text, a reference to a History item of the same copy: this and its ID. */
+export const RECORD_REF = "atlas-record:";
 // A path in quotes, backticks or brackets can have spaces. A bare one ends at the first space or bracket.
-const PLACE = "(?:(?:file:\\/\\/)?\\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\\/|~\\/)";
+const PLACE = "(?:(?:file:\\/\\/)?\\/(?:Users|home|private|Volumes|var|tmp|root|opt|mnt|data|scratch)\\/|~\\/|(?:\\.\\.\\/){2,})";
 const LOCAL_PATH = new RegExp(
   `(?<=\`)${PLACE}[^\`\\n]*|(?<=")${PLACE}[^"\\n]*|(?<=')${PLACE}[^'\\n]*|(?<=\\()${PLACE}[^)\\n]*|(?<=<)${PLACE}[^>\\n]*|(?<![\\w.~/-])${PLACE}(?:\\\\ |[^\\s\`"'()<>\\]])*`,
   "gi",
@@ -89,24 +92,83 @@ const SECRET_LIKE = new RegExp(
     "-----BEGIN [A-Z ]*PRIVATE KEY",
     "\\b(?:am[dpr]_[0-9a-f]{64}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\\w{30,}|sk-[\\w-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[\\w-]{10,}|hf_[A-Za-z0-9]{30,}|AIza[\\w-]{35})",
     "\\bBearer\\s+[\\w.~+/-]{8,}",
+    // The desktop sign-in of Atlas is "?token=" and 64 hex characters, with no prefix of its own.
+    "token[\"']?\\s*(?:[:=]|%3D)\\s*[\"']?[\\w.~+/%-]{16,}",
     "\\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token)[\"']?\\s*[:=]\\s*[\"']?[^\\s\"']{8,}",
   ].join("|"),
   "i",
 );
 
+// The name of a dated record, also percent-encoded or with Markdown escapes. First one without spaces, then one with
+// spaces up to the next ".md" of the line, which can cut too much but leaves no part of a name. The last form has no
+// ".md". It can be a run or a folder as well, so it counts only if it is a record of this copy.
+const DAY = String.raw`\d{4}-\d\d-\d\d(?:\\?_|%5F)`;
+const SIGN = String.raw`[^\s/\\]|\\[^0-9a-z\s]`;
+const END = String.raw`(?:\.|%2E)md(?![0-9a-z])`;
+const DATED = new RegExp(
+  `${DAY}(?:(?:${SIGN}){0,2400}?${END}|(?:(?!${DAY})(?:${SIGN}|[^\\S\\n])){0,2400}?${END}|(?<stem>(?:\\[superseded\\]_?|[^\\s/\\\\\`"'<>()[\\],;:#?.])+))`,
+  "gi",
+);
+const ANCHOR = /^[#?][^\s`"'<>)\]]*/;
+const OWN_FOLDER = /^(?:\.\/)?(?:project-history\/)?$/;
+
+/** What only the laptop knows. Nothing in it is sent. */
+export interface ProjectionInput {
+  /** The item ID of a record in this copy, by its file name, or null. See recordResolver(). */
+  record: (name: string) => string | null;
+  /** Exact credentials of this machine. A bare one in a text looks like any hash, so only its value finds it. */
+  secrets: readonly string[];
+}
+
 /**
- * The only way from a source text to the Hub. Each local path becomes PATH_CUT, which the reader sees. Null if the
- * text looks like it holds a credential: then nothing of it is sent, because a cut could leave a part behind.
+ * The only way from a source text to the Hub. A reference to a record of this copy becomes RECORD_REF and its ID.
+ * Any other local path or dated file name becomes PATH_CUT or NAME_CUT, which the reader sees. Null if the text looks
+ * like it holds a credential: then nothing of it is sent, because a cut could leave a part behind.
  * It knows common forms only, so a clean result does not prove that a text is harmless.
  */
-export function projectText(source: string): { text: string; cuts: number } | null {
-  if (SECRET_LIKE.test(source)) return null;
+export function projectText(source: string, { record, secrets }: ProjectionInput): { text: string; cuts: number } | null {
+  if (SECRET_LIKE.test(source) || secrets.some((secret) => secret !== "" && source.includes(secret))) return null;
   let cuts = 0;
-  const text = source.replace(LOCAL_PATH, () => (cuts++, PATH_CUT));
-  return { text, cuts };
+  // A cut can uncover a path that touched it, so go on until nothing changes. Each round shortens what is left to find.
+  for (let text = source; ; ) {
+    const next = projectOnce(text, record);
+    cuts += next.cuts;
+    if (next.text === text) return { text, cuts };
+    text = next.text;
+  }
 }
-/** The Hub's own check. It refuses a text that projectText() would still change. */
-export const isProjected = (text: string): boolean => projectText(text)?.cuts === 0;
+function projectOnce(source: string, record: ProjectionInput["record"]): { text: string; cuts: number } {
+  let cuts = 0;
+  const open = source.replace(LOCAL_PATH, () => (cuts++, PATH_CUT));
+  let text = "";
+  let end = 0;
+  for (const found of open.matchAll(DATED)) {
+    // The folders before the name belong to it: "./" or "project-history/" here, or a private name.
+    let start = found.index;
+    if (/(?:[/\\]|%2F)$/i.test(open.slice(Math.max(end, start - 3), start))) while (start > end && !/[\s`"'<>()[\]]/.test(open[start - 1]!)) start--;
+    const stem = found.groups?.stem !== undefined;
+    const id = OWN_FOLDER.test(open.slice(start, found.index)) ? record(plainName(found[0]) + (stem ? ".md" : "")) : null;
+    if (id === null && stem) continue;
+    if (id === null) cuts++;
+    text += open.slice(end, start) + (id === null ? NAME_CUT : RECORD_REF + id);
+    end = found.index + found[0].length;
+    end += ANCHOR.exec(open.slice(end, end + 2400))?.[0].length ?? 0;
+  }
+  return { text: text + open.slice(end), cuts };
+}
+function plainName(written: string): string {
+  const name = written.replace(/\\(?=[^0-9a-z])/gi, "");
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/** The Hub's own check. It refuses a text that projectText() would still change. `secrets` are those of the Hub. */
+export function isProjected(text: string, secrets: readonly string[]): boolean {
+  return projectText(text, { record: () => null, secrets })?.cuts === 0;
+}
 
 interface ContextChange {
   protocol: typeof HUB_PILOT;
@@ -142,6 +204,8 @@ export interface ContextHead {
   receivedAt: number;
   /** Hub clock. When the laptop last showed that this is its newest version. A repeated update does not change it. */
   confirmedAt: number;
+  /** Counts accepted updates and checks, so that each check is used once and in order. Times can be equal. */
+  checks: number;
   /** Why the laptop's newer version is not here. Empty if nothing holds it back. */
   held: ContextOmission[];
 }
@@ -165,7 +229,7 @@ export function acceptContext(who: PilotPrincipal, allowed: string | null, head:
   // A lost reply, or an old packet that arrives late. It says nothing about the laptop now.
   if (head && sameVersion(head.version, version)) return { outcome: "duplicate", head };
   if (!sameVersion(head?.version ?? null, update.base)) return { outcome: "stale", head };
-  return { outcome: "accepted", head: { projectId: update.projectId, source: who.machine, version, receivedAt: now, confirmedAt: now, held: [] } };
+  return { outcome: "accepted", head: { projectId: update.projectId, source: who.machine, version, receivedAt: now, confirmedAt: now, checks: (head?.checks ?? 0) + 1, held: [] } };
 }
 
 /** Also check this before storing a text. */
@@ -173,22 +237,23 @@ export function maySend(who: PilotPrincipal, allowed: string | null, head: Conte
   return mayPilot(who, "context:write", { projectId, sessionId: null, source: allowed }) && (!head || (head.projectId === projectId && head.source === allowed));
 }
 
-/** The laptop reads the head, checks its own files, then sends the head's `confirmedAt` back. */
+/** The laptop reads the head, then checks its own files, then sends this. */
 export interface ContextCheck {
   protocol: typeof HUB_PILOT;
   projectId: string;
   version: ContextVersion;
-  /** The `confirmedAt` that this check replaces, so that one check counts once. */
-  previous: number;
+  /** The head's `checks` that the laptop read before it looked at its files. */
+  after: number;
   /** Empty: nothing changed. Otherwise a newer version exists, and this is why it cannot be sent. */
   held: ContextOmission[];
 }
 
-/** Null when the Hub holds another version or a later check, so the laptop must look again. */
+/** Null when the Hub holds another version or took another check first. Then the laptop reads the head and its files again. */
 export function confirmContext(who: PilotPrincipal, allowed: string | null, head: ContextHead | null, check: ContextCheck, now: number): ContextHead | null {
   if (!head || !maySend(who, allowed, head, check.projectId)) return null;
-  if (!sameVersion(head.version, check.version) || head.confirmedAt !== check.previous) return null;
-  return check.held.length ? { ...head, held: check.held } : { ...head, confirmedAt: now, held: [] };
+  if (!sameVersion(head.version, check.version) || head.checks !== check.after) return null;
+  const checks = head.checks + 1;
+  return check.held.length ? { ...head, checks, held: check.held } : { ...head, checks, confirmedAt: now, held: [] };
 }
 
 export const CONTEXT_FRESH_MS = 120_000;
@@ -329,9 +394,9 @@ export interface TaskReceipt extends ComputeScope {
 /** Give the job this name, so that a submission with a lost reply can be found on the host. */
 export const jobName = (taskId: string): string => `atlas-${taskId}`;
 
-export const scopeOf = ({ taskId, sessionId, projectId, requestId, host, script, resources }: ComputeScope): ComputeScope => ({
-  taskId, sessionId, projectId, requestId, host, script, resources,
-});
+/** A copy of its own, so that a later change of the task cannot change a grant or an approval. */
+export const scopeOf = ({ taskId, sessionId, projectId, requestId, host, script, resources }: ComputeScope): ComputeScope =>
+  structuredClone({ taskId, sessionId, projectId, requestId, host, script, resources });
 const same = (a: unknown, b: unknown): boolean => canonical(a) === canonical(b);
 
 /** `task` is the stored one. Null if the user saw another scope, or the job no longer waits. */
@@ -600,7 +665,7 @@ export function parseContextUpdate(value: unknown): ContextUpdate {
   need(isCount(u.seq, 1) && u.seq === (base?.seq ?? 0) + 1, "update order");
   const change = { protocol: HUB_PILOT, projectId: u.projectId, base, seq: u.seq } as const;
   if (!snapshot) return { ...change, kind: "revoke" };
-  need(isText(u.title, 200) && isProjected(u.title) && isSha(u.digest), "snapshot");
+  need(isText(u.title, 200) && isProjected(u.title, []) && isSha(u.digest), "snapshot");
   const items = list(u.items, MAX_ITEMS, "items", contextItem);
   const ids = new Set(items.map((i) => i.id));
   need(ids.size === items.length && items.every((i) => i.links.every((l) => ids.has(l))), "item list");
@@ -613,9 +678,9 @@ export function parseContextUpdate(value: unknown): ContextUpdate {
 }
 
 export function parseContextCheck(value: unknown): ContextCheck {
-  const c = fields(value, "protocol projectId version previous held", "check");
-  need(c.protocol === HUB_PILOT && isId(c.projectId) && isCount(c.previous, 0), "check");
-  return { protocol: HUB_PILOT, projectId: c.projectId, version: version(c.version), previous: c.previous, held: omissions(c.held) };
+  const c = fields(value, "protocol projectId version after held", "check");
+  need(c.protocol === HUB_PILOT && isId(c.projectId) && isCount(c.after, 1), "check");
+  return { protocol: HUB_PILOT, projectId: c.projectId, version: version(c.version), after: c.after, held: omissions(c.held) };
 }
 
 export function parsePhoneRequest(value: unknown): PhoneRequest {
