@@ -1,0 +1,646 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  captureAndSaveLaptopProjectIndex,
+  captureBindingsFromLocalRegistry,
+  laptopProjectIndexPath,
+  loadLaptopProjectIndex,
+  resolveTrustedProjectBindings,
+  saveLaptopProjectIndex,
+  type LaptopProjectBinding,
+  type LaptopProjectIndexScope,
+} from "../server/laptopProjectIndex.ts";
+import { Registry } from "../server/registry.ts";
+import { encodeMap, mapPath } from "../server/researchMap.ts";
+
+// Synthetic disposable profiles only. No real user projects, credentials, Hub or live services.
+const temps: string[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const dir of temps.splice(0)) {
+    for (const rel of [
+      "home/.config/agent-manager/registry.db",
+      "home/.config/agent-manager/fallback/project-index.json",
+      "home/.config/agent-manager/fallback/project-index.json.lock",
+      "home/.config/agent-manager/fallback",
+      "home/.config/agent-manager",
+    ]) {
+      try {
+        const target = path.join(dir, rel);
+        const st = fs.lstatSync(target);
+        if (!st.isSymbolicLink()) fs.chmodSync(target, st.isDirectory() ? 0o700 : 0o600);
+      } catch {
+        // Ignore absent paths.
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface FileFingerprint {
+  sha256: string;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  entries: string[];
+}
+
+function fingerprint(file: string): FileFingerprint {
+  const st = fs.statSync(file, { bigint: true });
+  const base = path.basename(file);
+  return {
+    sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    entries: fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(base)).sort(),
+  };
+}
+
+function makeFixture() {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "atlas-proj-index-")));
+  temps.push(scratch);
+  const home = path.join(scratch, "home");
+  const configDir = path.join(home, ".config");
+  const baseDir = path.join(configDir, "agent-manager");
+  fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(configDir, 0o700);
+  fs.chmodSync(baseDir, 0o700);
+
+  const projectA = path.join(home, "drains");
+  const projectB = path.join(home, "glaciers");
+  const notesOnly = path.join(home, "notes-only");
+  fs.mkdirSync(path.join(projectA, "project-history"), { recursive: true });
+  fs.mkdirSync(path.join(projectB, "project-history"), { recursive: true });
+  fs.mkdirSync(notesOnly, { recursive: true });
+
+  // Plant a synthetic note-text canary on disk; capture/reload must NEVER open or copy it.
+  const mapFileA = mapPath(projectA, home);
+  fs.mkdirSync(path.dirname(mapFileA), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(
+    mapFileA,
+    encodeMap({
+      notes: [{ id: "n1", text: "PRIVATE-NOTE-CANARY-DO-NOT-INDEX", x: 1, y: 2, color: "", group: null, files: [], history: [] }],
+      edges: [],
+      view: { x: 0, y: 0, zoom: 1 },
+    }),
+  );
+
+  const scope: LaptopProjectIndexScope = {
+    machineId: "laptop-synthetic-01",
+    profileDir: baseDir,
+    profileGeneration: "epoch:0",
+  };
+
+  return { scratch, home, configDir, baseDir, projectA, projectB, notesOnly, mapFileA, scope };
+}
+
+function seedRegistry(
+  registryFile: string,
+  projects: Array<{ name: string; root: string }>,
+  mode: "delete" | "wal" = "delete",
+) {
+  const reg = new Registry(registryFile, { cacheFile: ":memory:" });
+  const ids: string[] = [];
+  try {
+    const db = reg.getDatabase();
+    db.exec(`INSERT INTO agents(id,source,kind,product,agent_session,pane_id,external_id,created_at,last_seen_at) VALUES
+      ('a1','codex-app','codex','codex-app',NULL,NULL,'ext-secret-session',1,2);
+      INSERT INTO messages(from_agent_id,to_agent_id,text,sent_at,via,outcome) VALUES
+      ('a1','a1','SECRET-MESSAGE-CANARY',3,'am','queued');`);
+    for (const item of projects) {
+      const ws = reg.createWorkstream(item.name, "a1", 4);
+      reg.atlas.choose(ws.id, item.root, 5);
+      ids.push(ws.id);
+    }
+    if (mode === "delete") db.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    reg.close();
+  }
+  fs.chmodSync(registryFile, 0o600);
+  return ids;
+}
+
+describe("laptop-local trusted project binding index", () => {
+  it("captures read-only from pre-suspension registry without note text or home scan, and reloads offline without Hub or registry", async () => {
+    const fx = makeFixture();
+    const registryFile = path.join(fx.baseDir, "registry.db");
+    const [wsA, wsNotesOnly] = seedRegistry(
+      registryFile,
+      [
+        { name: "Drains Study", root: fx.projectA },
+        { name: "Notes Only", root: fx.notesOnly },
+      ],
+      "delete",
+    );
+
+    // Enforce OS-level read-only on registry.db to prove zero writes.
+    fs.chmodSync(registryFile, 0o400);
+    const registryBefore = fingerprint(registryFile);
+
+    // Spy on fs.open/readdir to prove map.md is never opened and home is never scanned.
+    const readdirSpy = vi.spyOn(fsp, "readdir");
+    const readdirSyncSpy = vi.spyOn(fs, "readdirSync");
+    const openSpy = vi.spyOn(fsp, "open");
+
+    const { index: saved, skipped, filePath } = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "registry" },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+      capturedAt: 1_700_000_000_000,
+    });
+
+    expect(skipped).toEqual([]);
+    expect(filePath).toBe(laptopProjectIndexPath(fx.home));
+    expect(saved.generation).toBe(1);
+    expect(saved.sourceGeneration).toBe(1);
+    expect(fingerprint(registryFile)).toEqual(registryBefore);
+
+    // Closed WAL-mode registry also reads cleanly without creating -wal/-shm sidecars.
+    const walRegFile = path.join(fx.scratch, "closed-wal.db");
+    seedRegistry(walRegFile, [{ name: "Glaciers", root: fx.projectB }], "wal");
+    fs.chmodSync(walRegFile, 0o400);
+    const walBefore = fingerprint(walRegFile);
+    const walCaptured = await captureBindingsFromLocalRegistry({ home: fx.home, registryPath: walRegFile });
+    expect(walCaptured.entries).toHaveLength(1);
+    expect(fingerprint(walRegFile)).toEqual(walBefore);
+
+    // Persisted file is private (0o600), directory is private (0o700), and contains no note text or secrets.
+    expect(fs.lstatSync(path.dirname(filePath)).mode & 0o777).toBe(0o700);
+    expect(fs.lstatSync(filePath).mode & 0o777).toBe(0o600);
+    const rawOnDisk = fs.readFileSync(filePath, "utf8");
+    expect(rawOnDisk).not.toContain("PRIVATE-NOTE-CANARY-DO-NOT-INDEX");
+    expect(rawOnDisk).not.toContain("SECRET-MESSAGE-CANARY");
+    expect(rawOnDisk).not.toContain("ext-secret-session");
+
+    // Simulate offline restart: remove registry.db completely and provide no Hub.
+    fs.chmodSync(registryFile, 0o600);
+    fs.rmSync(registryFile);
+    expect(fs.existsSync(registryFile)).toBe(false);
+
+    const reloaded = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 1 });
+    expect(reloaded.generation).toBe(1);
+    expect(reloaded.revision).toBe(saved.revision);
+
+    // Structural compatibility check for Phase 5 fallback consumer ({ list(), get(id) }).
+    const fallbackConsumer: {
+      list(): readonly { projectId: string; name?: string; root: string; notePath: string; historyPath: string | null }[];
+      get(id: string): { projectId: string; name?: string; root: string; notePath: string; historyPath: string | null } | null;
+    } = reloaded;
+
+    expect(fallbackConsumer.list()).toHaveLength(2);
+    expect(fallbackConsumer.get(wsA!)).toEqual({
+      projectId: wsA,
+      name: "Drains Study",
+      root: fx.projectA,
+      notePath: mapPath(fx.projectA, fx.home),
+      historyPath: path.join(fx.projectA, "project-history"),
+    });
+    expect(fallbackConsumer.get(wsNotesOnly!)).toEqual({
+      projectId: wsNotesOnly,
+      name: "Notes Only",
+      root: fx.notesOnly,
+      notePath: mapPath(fx.notesOnly, fx.home),
+      historyPath: null,
+    });
+    expect(fallbackConsumer.get("missing-id")).toBeNull();
+
+    // Prove home directory was never scanned and map.md was never opened.
+    expect(readdirSpy.mock.calls.some(([dir]) => String(dir) === fx.home)).toBe(false);
+    expect(readdirSyncSpy.mock.calls.some(([dir]) => String(dir) === fx.home)).toBe(false);
+    expect(openSpy.mock.calls.some(([p]) => String(p).endsWith("map.md"))).toBe(false);
+  });
+
+  it("refuses pre-suspension capture from suspended or machine-scoped registries", async () => {
+    const fx = makeFixture();
+    const suspendedFile = path.join(fx.scratch, "suspended.db");
+    seedRegistry(suspendedFile, [{ name: "Drains", root: fx.projectA }], "delete");
+    const db = new DatabaseSync(suspendedFile);
+    try {
+      db.exec("CREATE TABLE hub_cutover_hold(id TEXT NOT NULL) STRICT; INSERT INTO hub_cutover_hold VALUES('hold-1')");
+    } finally {
+      db.close();
+    }
+    await expect(
+      captureBindingsFromLocalRegistry({ home: fx.home, registryPath: suspendedFile }),
+    ).rejects.toMatchObject({ code: "suspended_registry" });
+
+    const machineScoped = path.join(fx.scratch, "machine.db");
+    const mdb = new DatabaseSync(machineScoped);
+    try {
+      mdb.exec("PRAGMA journal_mode=DELETE; CREATE TABLE agents(machine TEXT)");
+    } finally {
+      mdb.close();
+    }
+    fs.chmodSync(machineScoped, 0o600);
+    await expect(
+      captureBindingsFromLocalRegistry({ home: fx.home, registryPath: machineScoped }),
+    ).rejects.toMatchObject({ code: "suspended_registry" });
+  });
+
+  it("protects against stale captures, concurrent races, and supports clean rebinding and removal", async () => {
+    const fx = makeFixture();
+
+    const first = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: {
+        kind: "bindings",
+        bindings: [
+          { projectId: "proj-a", name: "Drains", root: fx.projectA },
+          { projectId: "proj-b", name: "Glaciers", root: fx.projectB },
+        ],
+      },
+      expectedGeneration: 0,
+      sourceGeneration: 10,
+    });
+    expect(first.index.generation).toBe(1);
+
+    // Creating again with expectedGeneration 0 fails as stale_write.
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "bindings", bindings: [] },
+        expectedGeneration: 0,
+        sourceGeneration: 11,
+      }),
+    ).rejects.toMatchObject({ code: "stale_write" });
+
+    // Wrong expectedRevision fails as stale_write.
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: first.index.list(),
+        expectedGeneration: 1,
+        expectedRevision: "0".repeat(64),
+        sourceGeneration: 11,
+      }),
+    ).rejects.toMatchObject({ code: "stale_write" });
+
+    // Regressing sourceGeneration fails as stale_write.
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: first.index.list(),
+        expectedGeneration: 1,
+        expectedRevision: first.index.revision,
+        sourceGeneration: 9,
+      }),
+    ).rejects.toMatchObject({ code: "stale_write" });
+
+    // Rebind proj-a -> projectB and remove proj-b in generation 2 (advancing profileGeneration too).
+    const nextScope: LaptopProjectIndexScope = { ...fx.scope, profileGeneration: "cutover:hold-abc" };
+    const second = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: nextScope,
+      source: {
+        kind: "bindings",
+        bindings: [{ projectId: "proj-a", name: "Drains Rebound", root: fx.projectB }],
+      },
+      expectedGeneration: 1,
+      expectedRevision: first.index.revision,
+      sourceGeneration: 11,
+    });
+    expect(second.index.generation).toBe(2);
+    expect(second.index.revision).not.toBe(first.index.revision);
+
+    const reloaded = loadLaptopProjectIndex({ home: fx.home, expectedScope: nextScope, minGeneration: 2 });
+    expect(reloaded.list()).toEqual([
+      {
+        projectId: "proj-a",
+        name: "Drains Rebound",
+        root: fx.projectB,
+        notePath: mapPath(fx.projectB, fx.home),
+        historyPath: path.join(fx.projectB, "project-history"),
+      },
+    ]);
+    expect(reloaded.get("proj-b")).toBeNull();
+
+    // Concurrent updates from generation 2: exactly one wins, others fail stale_write.
+    const results = await Promise.allSettled(
+      ["One", "Two", "Three"].map((label, idx) =>
+        captureAndSaveLaptopProjectIndex({
+          home: fx.home,
+          scope: nextScope,
+          source: { kind: "bindings", bindings: [{ projectId: "proj-a", name: label, root: fx.projectB }] },
+          expectedGeneration: 2,
+          expectedRevision: second.index.revision,
+          sourceGeneration: 12 + idx,
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(2);
+    for (const rej of rejected) expect(rej.reason).toMatchObject({ code: "stale_write" });
+    expect(loadLaptopProjectIndex({ home: fx.home, expectedScope: nextScope }).generation).toBe(3);
+  });
+
+  it("keeps the committed index intact across interrupted writes and SIGKILL crashes leaving orphan temp files", async () => {
+    const fx = makeFixture();
+    const initial = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "bindings", bindings: [{ projectId: "proj-a", name: "Drains", root: fx.projectA }] },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+    const fallbackDir = path.dirname(initial.filePath);
+
+    // 1. In-process failure right before atomic rename cleans up temp file and preserves gen 1.
+    await expect(
+      captureAndSaveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        source: { kind: "bindings", bindings: [{ projectId: "proj-b", name: "Glaciers", root: fx.projectB }] },
+        expectedGeneration: 1,
+        expectedRevision: initial.index.revision,
+        sourceGeneration: 2,
+        beforeRename: () => {
+          throw new Error("simulated crash before rename");
+        },
+      }),
+    ).rejects.toThrow(/simulated crash/);
+
+    expect(fs.readdirSync(fallbackDir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    const afterAbort = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope });
+    expect(afterAbort.generation).toBe(1);
+    expect(afterAbort.get("proj-a")?.root).toBe(fx.projectA);
+    expect(afterAbort.get("proj-b")).toBeNull();
+
+    // 2. Real abrupt SIGKILL before rename leaves an orphan .tmp file; reload still succeeds cleanly.
+    const killRun = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { captureAndSaveLaptopProjectIndex } from "./server/laptopProjectIndex.ts";
+         await captureAndSaveLaptopProjectIndex({
+           home: process.argv[1],
+           scope: JSON.parse(process.argv[2]),
+           source: { kind: "bindings", bindings: [{ projectId: "proj-b", name: "Glaciers", root: process.argv[3] }] },
+           expectedGeneration: 1,
+           sourceGeneration: 2,
+           beforeRename: () => process.kill(process.pid, "SIGKILL"),
+         });`,
+        fx.home,
+        JSON.stringify(fx.scope),
+        fx.projectB,
+      ],
+      { cwd: process.cwd(), encoding: "utf8", timeout: 8000 },
+    );
+    expect(killRun.signal).toBe("SIGKILL");
+    expect(fs.readdirSync(fallbackDir).some((f) => f.endsWith(".tmp"))).toBe(true);
+
+    // Committed generation 1 reloads cleanly despite orphaned .tmp file, and gen 2 succeeds.
+    const afterKill = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope });
+    expect(afterKill.generation).toBe(1);
+    expect(afterKill.revision).toBe(initial.index.revision);
+
+    const recovered = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "bindings", bindings: [{ projectId: "proj-b", name: "Glaciers", root: fx.projectB }] },
+      expectedGeneration: 1,
+      expectedRevision: afterKill.revision,
+      sourceGeneration: 2,
+    });
+    expect(recovered.index.generation).toBe(2);
+    expect(loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope }).get("proj-b")?.root).toBe(fx.projectB);
+  });
+
+  it("refuses wrong owner, loose permissions, symlinks, hard links, scope mismatches, and tampered or extra fields", async () => {
+    const fx = makeFixture();
+    const saved = await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: { kind: "bindings", bindings: [{ projectId: "proj-a", name: "Drains", root: fx.projectA }] },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+    const fallbackDir = path.dirname(saved.filePath);
+    const wrongUid = (process.getuid?.() ?? 0) + 1;
+
+    // Wrong owner on load & save.
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, expectedUid: wrongUid })).toThrow(/owner/);
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: saved.index.list(),
+        expectedGeneration: 1,
+        sourceGeneration: 2,
+        expectedUid: wrongUid,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+
+    // Loose permissions on index file, fallback dir, agent-manager dir, and lock file.
+    fs.chmodSync(saved.filePath, 0o644);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/permissions/);
+    fs.chmodSync(saved.filePath, 0o600);
+
+    fs.chmodSync(fallbackDir, 0o755);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/permissions/);
+    fs.chmodSync(fallbackDir, 0o700);
+
+    const lockFile = `${saved.filePath}.lock`;
+    fs.writeFileSync(lockFile, "", { mode: 0o600 });
+    fs.chmodSync(lockFile, 0o644);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/permissions/);
+    fs.rmSync(lockFile);
+
+    // Hard link on index file fails closed.
+    const hardLink = path.join(fx.scratch, "index-hardlink.json");
+    fs.linkSync(saved.filePath, hardLink);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/link/);
+    fs.rmSync(hardLink);
+
+    // Symlinked index file fails closed on both load and save.
+    const realTarget = path.join(fx.scratch, "elsewhere.json");
+    fs.renameSync(saved.filePath, realTarget);
+    fs.symlinkSync(realTarget, saved.filePath);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/link/);
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: saved.index.list(),
+        expectedGeneration: 1,
+        sourceGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    fs.unlinkSync(saved.filePath);
+    fs.renameSync(realTarget, saved.filePath);
+
+    // Symlinked lock file fails closed.
+    fs.rmSync(lockFile, { force: true });
+    const lockTarget = path.join(fx.scratch, "lock-target");
+    fs.writeFileSync(lockTarget, "", { mode: 0o600 });
+    fs.symlinkSync(lockTarget, lockFile);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/link/);
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: saved.index.list(),
+        expectedGeneration: 1,
+        sourceGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ code: "unsafe_path" });
+    fs.unlinkSync(lockFile);
+
+    // Loose permissions or symlinked registry.db fails closed on capture.
+    const looseReg = path.join(fx.scratch, "loose-reg.db");
+    seedRegistry(looseReg, [{ name: "Drains", root: fx.projectA }], "delete");
+    fs.chmodSync(looseReg, 0o644);
+    await expect(captureBindingsFromLocalRegistry({ home: fx.home, registryPath: looseReg })).rejects.toMatchObject({
+      code: "unsafe_path",
+    });
+    fs.chmodSync(looseReg, 0o600);
+    const symReg = path.join(fx.scratch, "sym-reg.db");
+    fs.symlinkSync(looseReg, symReg);
+    await expect(captureBindingsFromLocalRegistry({ home: fx.home, registryPath: symReg })).rejects.toMatchObject({
+      code: "unsafe_path",
+    });
+
+    // Symlinked fallback directory fails closed.
+    const movedFallback = path.join(fx.scratch, "moved-fallback");
+    fs.renameSync(fallbackDir, movedFallback);
+    fs.symlinkSync(movedFallback, fallbackDir);
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/symbolic link/);
+    fs.unlinkSync(fallbackDir);
+    fs.renameSync(movedFallback, fallbackDir);
+
+    // Scope checks: wrong machineId, wrong profileGeneration, rollback minGeneration, and copied to another home.
+    expect(() =>
+      loadLaptopProjectIndex({ home: fx.home, expectedScope: { ...fx.scope, machineId: "other-laptop" } }),
+    ).toThrow(/scope/);
+    expect(() =>
+      loadLaptopProjectIndex({ home: fx.home, expectedScope: { ...fx.scope, profileGeneration: "epoch:99" } }),
+    ).toThrow(/scope/);
+    expect(() =>
+      loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope, minGeneration: 2 }),
+    ).toThrow(/older than required/);
+
+    const otherFx = makeFixture();
+    const otherFallback = path.join(otherFx.baseDir, "fallback");
+    fs.mkdirSync(otherFallback, { mode: 0o700 });
+    fs.copyFileSync(saved.filePath, path.join(otherFallback, "project-index.json"));
+    fs.chmodSync(path.join(otherFallback, "project-index.json"), 0o600);
+    expect(() => loadLaptopProjectIndex({ home: otherFx.home, expectedScope: otherFx.scope })).toThrow(/scope/);
+
+    // Extra secret/authority field or tampered revision digest fails closed.
+    const parsed = JSON.parse(fs.readFileSync(saved.filePath, "utf8"));
+    fs.writeFileSync(saved.filePath, JSON.stringify({ ...parsed, token: "leak" }), { mode: 0o600 });
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/Unexpected or missing fields/);
+
+    const extraProjectField = {
+      ...parsed,
+      projects: [{ ...parsed.projects[0], noteText: "secret" }],
+    };
+    fs.writeFileSync(saved.filePath, JSON.stringify(extraProjectField), { mode: 0o600 });
+    expect(() => loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope })).toThrow(/Unexpected or missing fields/);
+
+    // Passing extra field into saveLaptopProjectIndex is also rejected before writing.
+    await expect(
+      saveLaptopProjectIndex({
+        home: fx.home,
+        scope: fx.scope,
+        entries: [{ ...saved.index.list()[0]!, secret: "no" } as unknown as LaptopProjectBinding],
+        expectedGeneration: 1,
+        sourceGeneration: 2,
+      }),
+    ).rejects.toMatchObject({ code: "corrupt_index" });
+  });
+
+  it("handles renamed, missing, and symlink-replaced roots safely on both capture and offline reload", async () => {
+    const fx = makeFixture();
+    const symlinkedRoot = path.join(fx.home, "alias-root");
+    fs.symlinkSync(fx.projectB, symlinkedRoot);
+    const badHistoryRoot = path.join(fx.home, "bad-hist");
+    fs.mkdirSync(badHistoryRoot);
+    fs.symlinkSync(path.join(fx.projectB, "project-history"), path.join(badHistoryRoot, "project-history"));
+    const skillHistoryRoot = path.join(fx.home, "skill-hist");
+    fs.mkdirSync(path.join(skillHistoryRoot, "project-history"), { recursive: true });
+    fs.writeFileSync(path.join(skillHistoryRoot, "project-history", "SKILL.md"), "# skill\n");
+
+    const resolved = await resolveTrustedProjectBindings(
+      [
+        { projectId: "proj-good", name: "Drains", root: fx.projectA },
+        { projectId: "proj-skill-hist", name: "SkillFolder", root: skillHistoryRoot },
+        { projectId: "proj-missing", root: path.join(fx.home, "does-not-exist") },
+        { projectId: "proj-symlink", root: symlinkedRoot },
+        { projectId: "proj-home", root: fx.home },
+        { projectId: "proj-relative", root: "relative/path" },
+        { projectId: "proj-bad-hist", root: badHistoryRoot },
+        { projectId: "proj-good", root: fx.projectB }, // duplicate ID
+      ],
+      fx.home,
+    );
+
+    expect(resolved.entries.map((e) => [e.projectId, e.historyPath !== null])).toEqual([
+      ["proj-good", true],
+      ["proj-skill-hist", false],
+    ]);
+    expect(resolved.skipped).toEqual([
+      { projectId: "proj-missing", reason: "missing-root" },
+      { projectId: "proj-symlink", reason: "replaced-root" },
+      { projectId: "proj-home", reason: "invalid-root" },
+      { projectId: "proj-relative", reason: "invalid-root" },
+      { projectId: "proj-bad-hist", reason: "replaced-history" },
+      { projectId: "proj-good", reason: "duplicate-id" },
+    ]);
+
+    // Persist two valid projects, then mutate their folders on disk before offline reload inspection.
+    await captureAndSaveLaptopProjectIndex({
+      home: fx.home,
+      scope: fx.scope,
+      source: {
+        kind: "bindings",
+        bindings: [
+          { projectId: "proj-a", name: "Drains", root: fx.projectA },
+          { projectId: "proj-b", name: "Glaciers", root: fx.projectB },
+        ],
+      },
+      expectedGeneration: 0,
+      sourceGeneration: 1,
+    });
+
+    // Rename projectB away (missing) and replace projectA with a symlink (replaced).
+    const renamedB = path.join(fx.home, "glaciers-renamed");
+    fs.renameSync(fx.projectB, renamedB);
+    const movedA = path.join(fx.home, "drains-moved");
+    fs.renameSync(fx.projectA, movedA);
+    fs.symlinkSync(movedA, fx.projectA);
+
+    const reloaded = loadLaptopProjectIndex({ home: fx.home, expectedScope: fx.scope });
+    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({ status: "replaced", projectId: "proj-a" });
+    expect(await reloaded.inspectRoot("proj-b")).toMatchObject({ status: "missing", projectId: "proj-b" });
+
+    // Restore projectA, delete projectA's project-history -> stays ready with historyPath: null.
+    fs.unlinkSync(fx.projectA);
+    fs.renameSync(movedA, fx.projectA);
+    fs.rmSync(path.join(fx.projectA, "project-history"), { recursive: true });
+    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({ status: "ready", historyPath: null });
+
+    const verified = await reloaded.verifyAll();
+    expect(verified.ready.map((p) => p.projectId)).toEqual(["proj-a"]);
+    expect(verified.unavailable.map((u) => [u.projectId, u.status])).toEqual([["proj-b", "missing"]]);
+
+    // Symlinked project-history on disk -> replaced.
+    fs.symlinkSync(path.join(renamedB, "project-history"), path.join(fx.projectA, "project-history"));
+    expect(await reloaded.inspectRoot("proj-a")).toMatchObject({ status: "replaced" });
+  });
+});
