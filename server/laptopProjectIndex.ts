@@ -8,17 +8,18 @@
 // Exposed list()/get() results are structurally compatible with the Phase 5 fallback
 // backend's injected project index without coupling to that branch.
 
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-  readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync,
+  readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
-import { checkLocalStartup } from "./registryWriter.ts";
+import { promisify } from "node:util";
 import { historyFolder, mapPath, projectRoot } from "./researchMap.ts";
+
+const execFileAsync = promisify(execFile);
 
 const SCHEMA_VERSION = 1 as const;
 const MAX_INDEX_BYTES = 1024 * 1024;
@@ -47,114 +48,44 @@ export class LaptopProjectIndexError extends Error {
   }
 }
 
-export interface LaptopProjectIndexScope {
-  readonly machineId: string;
-  readonly profileDir: string;
-  readonly profileGeneration: string;
-}
-
-export interface LaptopProjectBinding {
-  readonly projectId: string;
-  readonly name: string;
-  readonly root: string;
-  readonly notePath: string;
-  readonly historyPath: string | null;
-}
-
-export interface TrustedProjectBindingInput {
-  readonly projectId: string;
-  readonly name?: string;
-  readonly root: string;
-}
-
+export interface LaptopProjectIndexScope { readonly machineId: string; readonly profileDir: string; readonly profileGeneration: string }
+export interface LaptopProjectBinding { readonly projectId: string; readonly name: string; readonly root: string; readonly notePath: string; readonly historyPath: string | null }
+export interface TrustedProjectBindingInput { readonly projectId: string; readonly name?: string; readonly root: string }
 export type SkippedBindingReason =
   | "invalid-id" | "invalid-name" | "invalid-root" | "missing-root"
   | "replaced-root" | "unsafe-note-location" | "replaced-history" | "duplicate-id";
-
-export interface SkippedProjectBinding {
-  readonly projectId: string;
-  readonly reason: SkippedBindingReason;
-}
-
+export interface SkippedProjectBinding { readonly projectId: string; readonly reason: SkippedBindingReason }
 export interface LaptopProjectRootStatus {
-  readonly status: "ready" | "missing" | "replaced" | "invalid";
-  readonly projectId: string;
-  readonly root: string;
-  readonly reason?: string;
-  readonly notePath?: string;
-  readonly historyPath?: string | null;
-  readonly historyUnavailableReason?: string;
+  readonly status: "ready" | "missing" | "replaced" | "invalid"; readonly projectId: string; readonly root: string;
+  readonly reason?: string; readonly notePath?: string; readonly historyPath?: string | null; readonly historyUnavailableReason?: string;
 }
-
 export interface LaptopProjectIndex {
-  readonly scope: LaptopProjectIndexScope;
-  readonly generation: number;
-  readonly sourceGeneration: number;
-  readonly revision: string;
-  readonly capturedAt: number;
+  readonly scope: LaptopProjectIndexScope; readonly generation: number; readonly sourceGeneration: number;
+  readonly revision: string; readonly capturedAt: number;
   list(): readonly LaptopProjectBinding[];
   get(projectId: string): LaptopProjectBinding | null;
   inspectRoot(projectId: string): Promise<LaptopProjectRootStatus>;
   verifyAll(): Promise<{ readonly ready: readonly LaptopProjectBinding[]; readonly unavailable: readonly LaptopProjectRootStatus[] }>;
 }
-
-export interface CaptureFromRegistryOptions {
-  readonly home: string;
-  readonly registryPath?: string;
-  /** Test seam for deterministic wrong-owner checks; defaults to process.getuid(). */
-  readonly expectedUid?: number;
-}
-
+export interface CaptureFromRegistryOptions { readonly home: string; readonly registryPath?: string; readonly expectedUid?: number }
 export interface SaveLaptopProjectIndexOptions {
-  readonly home: string;
-  readonly scope: LaptopProjectIndexScope;
-  readonly entries: readonly LaptopProjectBinding[];
-  /** Expected currently persisted generation (0 when creating the first index). */
-  readonly expectedGeneration: number;
-  /** Optional compare-and-swap revision check against the persisted file. */
-  readonly expectedRevision?: string;
-  /** Monotonic source capture sequence (>= 1); must not regress relative to persisted state. */
-  readonly sourceGeneration: number;
-  readonly capturedAt?: number;
-  readonly lockWaitMs?: number;
-  readonly expectedUid?: number;
-  /** Test seam invoked after temp file fsync and before atomic rename (simulates interrupted write). */
+  readonly home: string; readonly scope: LaptopProjectIndexScope; readonly entries: readonly LaptopProjectBinding[];
+  readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
+  readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
-
-export interface SaveLaptopProjectIndexResult {
-  readonly index: LaptopProjectIndex;
-  readonly filePath: string;
-}
-
+export interface SaveLaptopProjectIndexResult { readonly index: LaptopProjectIndex; readonly filePath: string }
 export interface CaptureAndSaveOptions {
-  readonly home: string;
-  readonly scope: LaptopProjectIndexScope;
+  readonly home: string; readonly scope: LaptopProjectIndexScope;
   readonly source:
     | { readonly kind: "registry"; readonly registryPath?: string }
     | { readonly kind: "bindings"; readonly bindings: readonly TrustedProjectBindingInput[] };
-  readonly expectedGeneration: number;
-  readonly expectedRevision?: string;
-  readonly sourceGeneration: number;
-  readonly capturedAt?: number;
-  readonly lockWaitMs?: number;
-  readonly expectedUid?: number;
+  readonly expectedGeneration: number; readonly expectedRevision?: string; readonly sourceGeneration: number;
+  readonly capturedAt?: number; readonly lockWaitMs?: number; readonly expectedUid?: number;
   readonly beforeRename?: (tempFile: string) => void | Promise<void>;
 }
-
-export interface CaptureAndSaveResult {
-  readonly index: LaptopProjectIndex;
-  readonly skipped: readonly SkippedProjectBinding[];
-  readonly filePath: string;
-}
-
-export interface LoadLaptopProjectIndexOptions {
-  readonly home: string;
-  readonly expectedScope: LaptopProjectIndexScope;
-  /** Optional rollback floor: rejects persisted index files older than this generation. */
-  readonly minGeneration?: number;
-  readonly expectedUid?: number;
-}
+export interface CaptureAndSaveResult { readonly index: LaptopProjectIndex; readonly skipped: readonly SkippedProjectBinding[]; readonly filePath: string }
+export interface LoadLaptopProjectIndexOptions { readonly home: string; readonly expectedScope: LaptopProjectIndexScope; readonly minGeneration?: number; readonly expectedUid?: number }
 
 interface PersistedPayload {
   readonly schemaVersion: typeof SCHEMA_VERSION;
@@ -523,37 +454,96 @@ export async function resolveTrustedProjectBindings(
   return { entries: Object.freeze(entries), skipped: Object.freeze(skipped) };
 }
 
-function openRegistryReadOnlyNoSidecars(file: string, uid: number): DatabaseSync {
-  checkPrivateFile(file, uid, "registry");
-  const hasSidecar = (suffix: string): boolean => {
-    try { checkPrivateFile(file + suffix, uid, `registry${suffix}`); return true; } catch (err) {
-      if (err instanceof LaptopProjectIndexError && err.code === "not_found") return false;
-      throw err;
-    }
-  };
-  if (hasSidecar("-journal")) throw new LaptopProjectIndexError("unsafe_path", "Unrecovered rollback journal present on registry.db");
-  const hasWal = hasSidecar("-wal");
-  const hasShm = hasSidecar("-shm");
-  if (hasWal !== hasShm) throw new LaptopProjectIndexError("unsafe_path", "Incomplete WAL sidecar set on registry.db");
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+// Run read-only registry validation + capture in a separate child process so this process never
+// opens/closes registry.db (POSIX close(fd) on any descriptor drops all fcntl locks held by other
+// SQLite handles in the same process). Preserves O_NOFOLLOW, mode/uid, sidecar, header, and
+// suspended/machine-scoped checks identically without creating -wal/-shm sidecars.
+const REGISTRY_CAPTURE_SCRIPT = `
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+const [file, uidStr] = process.argv.slice(1);
+const uid = Number(uidStr);
+const check = (p, label) => {
+  let st;
+  try { st = lstatSync(p); } catch (e) { throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Missing or unreadable " + label); }
+  if (st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || st.uid !== uid || (st.mode & 0o077)) throw new Fail("unsafe_path", "Unsafe " + label + " file");
+  return st;
+};
+const sidecar = (s) => {
+  try { check(file + s, "registry" + s); return true; } catch (e) { if (e instanceof Fail && e.code === "not_found") return false; throw e; }
+};
+try {
+  const st = check(file, "registry");
+  if (sidecar("-journal")) throw new Fail("unsafe_path", "Unrecovered rollback journal present on registry.db");
+  const hasWal = sidecar("-wal"), hasShm = sidecar("-shm");
+  if (hasWal !== hasShm) throw new Fail("unsafe_path", "Incomplete WAL sidecar set on registry.db");
+  let fd;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (e) {
+    throw new Fail(e?.code === "ENOENT" ? "not_found" : "unsafe_path", "Cannot safely open registry.db");
+  }
   try {
-    const header = Buffer.alloc(20);
-    if (readSync(fd, header, 0, header.length, 0) !== header.length || header.subarray(0, 16).toString("utf8") !== "SQLite format 3\0") {
-      throw new LaptopProjectIndexError("corrupt_index", "Expected SQLite registry database");
-    }
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.nlink !== 1 || fst.uid !== uid || (fst.mode & 0o077) || fst.dev !== st.dev || fst.ino !== st.ino)
+      throw new Fail("unsafe_path", "registry.db changed during validation");
+    const hdr = Buffer.alloc(20);
+    if (readSync(fd, hdr, 0, 20, 0) !== 20 || hdr.subarray(0, 16).toString("utf8") !== "SQLite format 3\\0")
+      throw new Fail("corrupt_index", "Expected SQLite registry database");
   } finally { closeSync(fd); }
-  // Without active WAL sidecars, open immutable=1 so SQLite never creates -wal/-shm files on a closed WAL DB.
-  const target = hasWal ? file : `${pathToFileURL(file).href}?mode=ro&immutable=1`;
-  const db = new DatabaseSync(target, { readOnly: true });
-  try { db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON"); return db; } catch (err) { db.close(); throw err; }
+  const db = new DatabaseSync(hasWal ? file : pathToFileURL(file).href + "?mode=ro&immutable=1", { readOnly: true });
+  try {
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE lower(name) GLOB 'hub_*'").get() ||
+        db.prepare("SELECT 1 FROM pragma_table_info('agents') WHERE lower(name)='machine'").get())
+      throw new Fail("suspended_registry", "Refusing pre-suspension capture from a suspended or machine-scoped registry");
+    const hasAtlas = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='atlas_projects'").get();
+    const hasWs = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workstreams'").get();
+    const rows = hasAtlas && hasWs
+      ? db.prepare("SELECT w.id AS project_id, w.name AS name, p.root AS root FROM atlas_projects p JOIN workstreams w ON w.id = p.workstream_id ORDER BY w.id").all()
+      : [];
+    process.stdout.write(JSON.stringify({ ok: true, rows }));
+  } finally { db.close(); }
+} catch (e) {
+  const code = e instanceof Fail ? e.code : "corrupt_index";
+  process.stdout.write(JSON.stringify({ ok: false, code, message: e instanceof Error ? e.message : "Failed to read registry" }));
+}`;
+
+const VALID_CHILD_CODES = new Set<LaptopProjectIndexErrorCode>([
+  "not_found", "unsafe_path", "corrupt_index", "suspended_registry", "invalid_input",
+]);
+
+async function captureRegistryRowsIsolated(
+  file: string,
+  uid: number,
+): Promise<{ project_id: unknown; name: unknown; root: unknown }[]> {
+  let stdout: string;
+  try {
+    const out = await execFileAsync(process.execPath, ["--input-type=module", "-e", REGISTRY_CAPTURE_SCRIPT, file, String(uid)], {
+      env: {}, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
+    });
+    stdout = out.stdout;
+  } catch (err) {
+    throw new LaptopProjectIndexError("corrupt_index", err instanceof Error ? err.message : "Isolated registry capture failed");
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(stdout); } catch {
+    throw new LaptopProjectIndexError("corrupt_index", "Malformed isolated registry capture response");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new LaptopProjectIndexError("corrupt_index", "Invalid isolated registry capture response");
+  }
+  const res = parsed as { ok?: unknown; rows?: unknown; code?: unknown; message?: unknown };
+  if (res.ok === true && Array.isArray(res.rows)) {
+    return res.rows as { project_id: unknown; name: unknown; root: unknown }[];
+  }
+  const code = typeof res.code === "string" && VALID_CHILD_CODES.has(res.code as LaptopProjectIndexErrorCode)
+    ? (res.code as LaptopProjectIndexErrorCode)
+    : "corrupt_index";
+  throw new LaptopProjectIndexError(code, typeof res.message === "string" ? res.message : "Isolated registry capture failed");
 }
 
-/**
- * Captures trusted local project bindings strictly read-only from the laptop's pre-suspension
- * registry.db (only workstreams.id, workstreams.name, and atlas_projects.root). Never writes
- * to registry.db, never reads note text or agent/message/credential tables, and refuses
- * suspended or machine-scoped registries.
- */
+/** Captures trusted local project bindings read-only in a child process (never opens registry.db here). */
 export async function captureBindingsFromLocalRegistry(
   options: CaptureFromRegistryOptions,
 ): Promise<{ readonly entries: readonly LaptopProjectBinding[]; readonly skipped: readonly SkippedProjectBinding[] }> {
@@ -569,21 +559,7 @@ export async function captureBindingsFromLocalRegistry(
     registryFile = path.join(realHome, ".config", "agent-manager", "registry.db");
   }
 
-  let rows: { project_id: unknown; name: unknown; root: unknown }[] = [];
-  const db = openRegistryReadOnlyNoSidecars(registryFile, uid);
-  try {
-    try { checkLocalStartup(db); } catch {
-      throw new LaptopProjectIndexError("suspended_registry", "Refusing pre-suspension capture from a suspended or machine-scoped registry");
-    }
-    const hasAtlas = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='atlas_projects'").get();
-    const hasWorkstreams = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workstreams'").get();
-    if (hasAtlas && hasWorkstreams) {
-      rows = db
-        .prepare("SELECT w.id AS project_id, w.name AS name, p.root AS root FROM atlas_projects p JOIN workstreams w ON w.id = p.workstream_id ORDER BY w.id")
-        .all() as { project_id: unknown; name: unknown; root: unknown }[];
-    }
-  } finally { db.close(); }
-
+  const rows = await captureRegistryRowsIsolated(registryFile, uid);
   const inputs: TrustedProjectBindingInput[] = rows.map((row) => ({
     projectId: String(row.project_id ?? ""),
     name: typeof row.name === "string" ? row.name : undefined,

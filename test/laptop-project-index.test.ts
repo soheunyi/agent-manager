@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -666,5 +667,119 @@ describe("laptop-local trusted project binding index", () => {
       historyPath: null,
       historyUnavailableReason: expect.stringMatching(/reserved/i),
     });
+  });
+
+  it("preserves same-process SQLite POSIX locks across DELETE BEGIN IMMEDIATE and WAL mode in two-process contention", async () => {
+    const fx = makeFixture();
+    const cfgDir = path.join(fx.home, ".config", "agent-manager");
+    fs.mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
+
+    const tryChildWrite = (dbFile: string): string =>
+      execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+          import { DatabaseSync } from "node:sqlite";
+          const d = new DatabaseSync(process.argv[1]);
+          d.exec("PRAGMA busy_timeout=0");
+          try { d.exec("BEGIN IMMEDIATE; INSERT INTO scratch VALUES(2); COMMIT;"); process.stdout.write("COMMIT"); }
+          catch (e) { process.stdout.write("BUSY:" + (e instanceof Error ? e.message : String(e))); }
+          finally { d.close(); }
+          `,
+          dbFile,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    const probeMainSharedLock = (dbFile: string): string =>
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+try:
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+        print("LOST")
+    except BlockingIOError:
+        print("HELD")
+finally:
+    os.close(fd)
+`,
+          dbFile,
+        ],
+        { encoding: "utf8", timeout: 5000 },
+      ).trim();
+
+    const seed = (dbFile: string, mode: "DELETE" | "WAL") => {
+      const db = new DatabaseSync(dbFile);
+      try {
+        db.exec(`PRAGMA journal_mode=${mode};
+          CREATE TABLE scratch(v INTEGER);
+          CREATE TABLE agents(id TEXT PRIMARY KEY);
+          CREATE TABLE workstreams(id TEXT PRIMARY KEY, name TEXT);
+          CREATE TABLE atlas_projects(workstream_id TEXT PRIMARY KEY, root TEXT);`);
+        db.prepare("INSERT INTO workstreams(id, name) VALUES(?, ?)").run("ws-lock", "Locked Project");
+        db.prepare("INSERT INTO atlas_projects(workstream_id, root) VALUES(?, ?)").run("ws-lock", fx.projectA);
+      } finally {
+        db.close();
+      }
+      fs.chmodSync(dbFile, 0o600);
+      for (const s of ["-wal", "-shm"]) {
+        if (fs.existsSync(dbFile + s)) fs.chmodSync(dbFile + s, 0o600);
+      }
+    };
+
+    // 1. DELETE mode + BEGIN IMMEDIATE before first write: parent RESERVED lock must NOT drop to child COMMIT.
+    const delDb = path.join(cfgDir, "delete-lock.db");
+    seed(delDb, "DELETE");
+    const delParent = new DatabaseSync(delDb);
+    try {
+      delParent.exec("BEGIN IMMEDIATE");
+      expect(tryChildWrite(delDb)).toMatch(/^BUSY:/);
+      expect(probeMainSharedLock(delDb)).toBe("HELD");
+
+      const captured = await captureBindingsFromLocalRegistry({ home: fx.home, registryPath: delDb });
+      expect(captured.entries.map((e) => e.projectId)).toEqual(["ws-lock"]);
+
+      expect(tryChildWrite(delDb)).toMatch(/^BUSY:/);
+      expect(probeMainSharedLock(delDb)).toBe("HELD");
+
+      delParent.exec("INSERT INTO scratch VALUES(1); COMMIT;");
+      expect(delParent.prepare("SELECT v FROM scratch ORDER BY v").all()).toEqual([{ v: 1 }]);
+    } finally {
+      if (delParent.isTransaction) delParent.exec("ROLLBACK");
+      delParent.close();
+    }
+
+    // 2. WAL mode: parent holds BOTH WAL writer lock and main DB shared lock across capture.
+    const walDb = path.join(cfgDir, "wal-lock.db");
+    seed(walDb, "WAL");
+    const walParent = new DatabaseSync(walDb);
+    try {
+      walParent.exec("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE");
+      if (fs.existsSync(walDb + "-wal")) fs.chmodSync(walDb + "-wal", 0o600);
+      if (fs.existsSync(walDb + "-shm")) fs.chmodSync(walDb + "-shm", 0o600);
+
+      expect(tryChildWrite(walDb)).toMatch(/^BUSY:/);
+      expect(probeMainSharedLock(walDb)).toBe("HELD");
+
+      const captured = await captureBindingsFromLocalRegistry({ home: fx.home, registryPath: walDb });
+      expect(captured.entries.map((e) => e.projectId)).toEqual(["ws-lock"]);
+
+      // Both WAL writer lock and main DB shared lock stayed intact!
+      expect(tryChildWrite(walDb)).toMatch(/^BUSY:/);
+      expect(probeMainSharedLock(walDb)).toBe("HELD");
+
+      walParent.exec("INSERT INTO scratch VALUES(10); COMMIT;");
+      expect(walParent.prepare("SELECT v FROM scratch ORDER BY v").all()).toEqual([{ v: 10 }]);
+    } finally {
+      if (walParent.isTransaction) walParent.exec("ROLLBACK");
+      walParent.close();
+    }
   });
 });
