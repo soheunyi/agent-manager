@@ -1,0 +1,956 @@
+import { spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AtlasMap, AtlasNote } from "../shared/projectAtlas.ts";
+import {
+  createLaptopFallbackHandler,
+  createLaptopFallbackProjectIndex,
+  inspectSealedLegacyProfile,
+  loadLaptopFallbackConfig,
+  readLocalAuthToken,
+  startLaptopFallbackServer,
+  type LaptopFallbackProjectEntry,
+  type LaptopFallbackProjectIndex,
+  type LaptopFallbackServer,
+} from "../server/laptopFallback.ts";
+import { Registry } from "../server/registry.ts";
+import { logicalStateDigest } from "../server/registryBackup.ts";
+import { sourceMarker } from "../server/registryTransfer.ts";
+import { reserveServiceProfile } from "../server/registryWriter.ts";
+import { decodeMap, loadMap, mapPath } from "../server/researchMap.ts";
+
+// Synthetic temporary profiles only. No real user projects, credentials or Hub processes.
+const onMac = process.platform === "darwin";
+
+const note = (id: string, text = id, more: Partial<AtlasNote> = {}): AtlasNote => ({
+  id,
+  text,
+  x: 10,
+  y: 20,
+  color: "",
+  group: null,
+  files: [],
+  history: [],
+  ...more,
+});
+
+interface FileFingerprint {
+  sha256: string;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  entries: string[];
+}
+
+function fingerprint(file: string): FileFingerprint {
+  const st = fs.statSync(file, { bigint: true });
+  return {
+    sha256: createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    entries: fs.readdirSync(path.dirname(file)).sort(),
+  };
+}
+
+function rawRequest(
+  port: number,
+  options: {
+    method?: string;
+    path: string;
+    hostHeader?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  },
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; json: any; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        method: options.method ?? "GET",
+        path: options.path,
+        headers: {
+          ...(options.hostHeader !== undefined ? { host: options.hostHeader } : {}),
+          ...(options.headers ?? {}),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json: unknown = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // Non-JSON body.
+          }
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, json, text });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (options.body !== undefined) req.write(options.body);
+    req.end();
+  });
+}
+
+function installCutoverGuards(registryFile: string, marker: string): void {
+  const db = new DatabaseSync(registryFile);
+  try {
+    db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+    const tables = db
+      .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name != 'hub_cutover_hold' ORDER BY name")
+      .all() as { name: string }[];
+    db.exec("CREATE TABLE hub_cutover_hold(id TEXT NOT NULL) STRICT");
+    db.prepare("INSERT INTO hub_cutover_hold VALUES(?)").run(marker);
+    for (const { name } of tables) {
+      for (const op of ["INSERT", "UPDATE", "DELETE"]) {
+        const trigger = `hub_cutover_${op.toLowerCase()}_${name}`;
+        db.exec(`CREATE TRIGGER ${trigger} BEFORE ${op} ON "${name}" BEGIN SELECT RAISE(ABORT,'Registry suspended'); END`);
+      }
+    }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+const temps: string[] = [];
+const activeServers: LaptopFallbackServer[] = [];
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const srv of activeServers.splice(0).reverse()) {
+    await srv.close();
+  }
+  for (const dir of temps.splice(0)) {
+    for (const walk of [
+      path.join(dir, "home/.config/agent-manager/registry.db"),
+      path.join(dir, "home/.config/agent-manager/writer/authority.db"),
+      path.join(dir, "home/.config/agent-manager/token"),
+    ]) {
+      try {
+        fs.chmodSync(walk, 0o600);
+      } catch {
+        // Ignore missing files.
+      }
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createSyntheticProfile(stage: "active" | "held" | "offered" | "sealed") {
+  const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "atlas-phase5-")));
+  temps.push(scratch);
+  const home = path.join(scratch, "home");
+  fs.mkdirSync(home, { mode: 0o700 });
+  const configDir = path.join(home, ".config", "agent-manager");
+  const registryFile = path.join(configDir, "registry.db");
+  const authorityFile = path.join(configDir, "writer", "authority.db");
+  const tokenFile = path.join(configDir, "token");
+  const token = randomBytes(32).toString("hex");
+
+  const projectRootA = path.join(home, "drains");
+  const projectRootB = path.join(home, "glaciers");
+  const noHistoryRoot = path.join(home, "no-history");
+  fs.mkdirSync(path.join(projectRootA, "project-history"), { recursive: true });
+  fs.mkdirSync(path.join(projectRootB, "project-history"), { recursive: true });
+  fs.mkdirSync(path.join(noHistoryRoot, "project-history"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(projectRootA, "project-history", "2026-02-01_baseline.md"),
+    "---\ndate: 2026-02-01\nsignificance: major\n---\n# Baseline decision\n\nKeep the legacy registry sealed.\n",
+  );
+  fs.writeFileSync(
+    path.join(projectRootA, "project-history", "2026-01-10_[superseded]_draft.md"),
+    "---\ndate: 2026-01-10\nsignificance: minor\n---\n# Older draft\n\nSuperseded.\n",
+  );
+  fs.writeFileSync(
+    path.join(projectRootA, "project-history", "CURRENT.md"),
+    "# Current\n\nFallback serves Notes and History offline.\n",
+  );
+  fs.writeFileSync(path.join(projectRootA, "notes.md"), "# Field notes\n\nDrainage observations.\n");
+  fs.writeFileSync(path.join(projectRootA, "plot.png"), Buffer.from([137, 80, 78, 71]));
+  fs.writeFileSync(path.join(projectRootA, "paper.pdf"), "%PDF-1.4\n");
+  fs.writeFileSync(path.join(projectRootA, "analyze.py"), "print('synthetic')\n");
+  fs.writeFileSync(path.join(projectRootA, "table.parquet"), "PAR1");
+  fs.writeFileSync(path.join(projectRootA, ".env"), "SECRET=synthetic\n");
+  fs.writeFileSync(path.join(projectRootA, "run.command"), "#!/bin/sh\necho no\n");
+  fs.writeFileSync(path.join(projectRootA, "helper.sh"), "#!/bin/sh\necho no\n");
+  fs.writeFileSync(path.join(home, "outside.md"), "# Outside project\n");
+  fs.symlinkSync(path.join(home, "outside.md"), path.join(projectRootA, "escape.md"));
+  fs.symlinkSync(path.join(projectRootA, "run.command"), path.join(projectRootA, "disguised.pdf"));
+
+  fs.writeFileSync(
+    path.join(projectRootB, "project-history", "2026-03-01_glacier.md"),
+    "# Glacier note\n\nOther project.\n",
+  );
+  fs.writeFileSync(
+    path.join(noHistoryRoot, "project-history", "2026-03-05_hidden.md"),
+    "# Hidden\n\nUnbound history folder.\n",
+  );
+
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("AM_REGISTRY", undefined);
+  reserveServiceProfile().close();
+  fs.writeFileSync(tokenFile, `${token}\n`, { mode: 0o600 });
+
+  let wsId = "";
+  let stateDigest = "";
+  const reg = new Registry(registryFile, { cacheFile: ":memory:" });
+  try {
+    const db = reg.getDatabase();
+    db.exec(`INSERT INTO agents(id,source,kind,product,agent_session,pane_id,external_id,created_at,last_seen_at) VALUES
+      ('thread','codex-app','codex','codex-app',NULL,NULL,'synthetic-1',1,2);`);
+    wsId = reg.createWorkstream("Drains", "thread", 3).id;
+    reg.atlas.choose(wsId, projectRootA, 4);
+    stateDigest = logicalStateDigest(db);
+    db.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    reg.close();
+  }
+  fs.chmodSync(registryFile, 0o600);
+  const backupSha256 = createHash("sha256").update(fs.readFileSync(registryFile)).digest("hex");
+
+  const entries: LaptopFallbackProjectEntry[] = [
+    {
+      projectId: "proj-drains-01",
+      name: "Drains",
+      root: projectRootA,
+      notePath: mapPath(projectRootA, home),
+      historyPath: path.join(projectRootA, "project-history"),
+    },
+    {
+      projectId: "proj-no-history",
+      root: noHistoryRoot,
+      notePath: mapPath(noHistoryRoot, home),
+      historyPath: null,
+    },
+  ];
+
+  if (stage === "active") {
+    return { scratch, home, configDir, registryFile, authorityFile, tokenFile, token, wsId, projectRootA, projectRootB, noHistoryRoot, entries, backupSha256, holdId: null };
+  }
+
+  // Build exact cutover authority + registry guard state matching registryCutover.ts / registryTransfer.ts.
+  const holdId = randomUUID();
+  const seedSha256 = randomBytes(32).toString("hex");
+  const challenge = stage === "sealed" ? randomBytes(32).toString("hex") : null;
+  const signer = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" });
+
+  let marker: string = holdId;
+  const authDb = new DatabaseSync(authorityFile);
+  try {
+    authDb.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
+    authDb.prepare("UPDATE writer SET hold=?, backup=?, state=? WHERE id=1").run(holdId, backupSha256, stateDigest);
+    if (stage === "offered" || stage === "sealed") {
+      authDb.exec("CREATE TABLE outgoing(hold TEXT NOT NULL, seed TEXT NOT NULL, signer BLOB NOT NULL, challenge TEXT) STRICT");
+      authDb.prepare("INSERT INTO outgoing VALUES(?,?,?,?)").run(holdId, seedSha256, signer, challenge);
+      marker = sourceMarker(authDb, holdId);
+    }
+    authDb.exec("COMMIT");
+  } finally {
+    authDb.close();
+  }
+  installCutoverGuards(registryFile, marker);
+
+  return {
+    scratch,
+    home,
+    configDir,
+    registryFile,
+    authorityFile,
+    tokenFile,
+    token,
+    wsId,
+    projectRootA,
+    projectRootB,
+    noHistoryRoot,
+    entries,
+    backupSha256,
+    holdId,
+  };
+}
+
+describe("Phase 5 laptop fallback configuration and startup gates", () => {
+  it("stays disabled by default and rejects non-loopback or invalid ports", () => {
+    expect(loadLaptopFallbackConfig({})).toEqual({
+      enabled: false,
+      ready: false,
+      host: null,
+      port: null,
+      configError: null,
+    });
+    expect(loadLaptopFallbackConfig({ AM_LAPTOP_FALLBACK_ENABLED: "1" })).toEqual({
+      enabled: true,
+      ready: true,
+      host: "127.0.0.1",
+      port: 7777,
+      configError: null,
+    });
+    expect(loadLaptopFallbackConfig({ AM_LAPTOP_FALLBACK_ENABLED: "1", AM_LAPTOP_FALLBACK_HOST: "0.0.0.0" }).ready).toBe(false);
+    expect(loadLaptopFallbackConfig({ AM_LAPTOP_FALLBACK_ENABLED: "1", AM_LAPTOP_FALLBACK_PORT: "70000" }).ready).toBe(false);
+    expect(loadLaptopFallbackConfig({ AM_LAPTOP_FALLBACK_ENABLED: "1", AM_LAPTOP_FALLBACK_PORT: "abc" }).ready).toBe(false);
+  });
+
+  it("refuses startup unless explicitly enabled, loopback-bound, and strictly sealed", async () => {
+    const active = createSyntheticProfile("active");
+    expect(() => inspectSealedLegacyProfile(active.home)).toThrow(/not sealed/);
+    await expect(startLaptopFallbackServer({ enabled: true, home: active.home, projectIndex: active.entries })).rejects.toThrow(/not sealed/);
+
+    const held = createSyntheticProfile("held");
+    expect(() => inspectSealedLegacyProfile(held.home)).toThrow(/not sealed/);
+
+    const offered = createSyntheticProfile("offered");
+    expect(() => inspectSealedLegacyProfile(offered.home)).toThrow(/not sealed/);
+
+    const sealed = createSyntheticProfile("sealed");
+    // Sealed profile blocks both normal writer reservation and Registry startup.
+    expect(() => reserveServiceProfile()).toThrow(/suspended/);
+    expect(() => new Registry(sealed.registryFile)).toThrow(/suspended/);
+
+    await expect(startLaptopFallbackServer({ enabled: false, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/disabled/);
+    await expect(startLaptopFallbackServer({ enabled: true, host: "0.0.0.0", home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/loopback/);
+    await expect(startLaptopFallbackServer({ enabled: true, port: 70000, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow(/port/);
+
+    // Missing token fails closed without creating a token file.
+    fs.rmSync(sealed.tokenFile);
+    expect(() => readLocalAuthToken(sealed.home)).toThrow();
+    await expect(startLaptopFallbackServer({ enabled: true, home: sealed.home, projectIndex: sealed.entries })).rejects.toThrow();
+    expect(fs.existsSync(sealed.tokenFile)).toBe(false);
+
+    // Group-readable token fails closed.
+    fs.writeFileSync(sealed.tokenFile, `${sealed.token}\n`, { mode: 0o644 });
+    expect(() => readLocalAuthToken(sealed.home)).toThrow(/Unsafe token/);
+    fs.chmodSync(sealed.tokenFile, 0o600);
+
+    // Tampered write-guard trigger on registry.db fails closed.
+    const raw = new DatabaseSync(sealed.registryFile);
+    try {
+      raw.exec("DROP TRIGGER hub_cutover_delete_agents");
+    } finally {
+      raw.close();
+    }
+    expect(() => inspectSealedLegacyProfile(sealed.home)).toThrow(/write-guard/);
+
+    // Rejects WAL-mode registry, symlinked authority, mounted Hub binding, local_dispatch_mode, and core-table-less dummy DB.
+    const walCase = createSyntheticProfile("sealed");
+    const walDb = new DatabaseSync(walCase.registryFile);
+    try { walDb.exec("PRAGMA journal_mode=WAL"); } finally { walDb.close(); }
+    expect(() => inspectSealedLegacyProfile(walCase.home)).toThrow(/sidecar|rollback-journal/);
+
+    const symCase = createSyntheticProfile("sealed");
+    const movedAuth = path.join(symCase.scratch, "moved-authority.db");
+    fs.renameSync(symCase.authorityFile, movedAuth);
+    fs.symlinkSync(movedAuth, symCase.authorityFile);
+    expect(() => inspectSealedLegacyProfile(symCase.home)).toThrow(/Unsafe authority/);
+
+    const mountedCase = createSyntheticProfile("active");
+    const mountedAuth = new DatabaseSync(mountedCase.authorityFile);
+    try {
+      mountedAuth.exec("CREATE TABLE workstream_binding(pair TEXT NOT NULL) STRICT; INSERT INTO workstream_binding VALUES('x')");
+    } finally { mountedAuth.close(); }
+    expect(() => inspectSealedLegacyProfile(mountedCase.home)).toThrow(/not sealed/);
+
+    const localDispatchCase = createSyntheticProfile("active");
+    const localAuth = new DatabaseSync(localDispatchCase.authorityFile);
+    try { localAuth.exec("PRAGMA main.user_version=1"); } finally { localAuth.close(); }
+    expect(() => inspectSealedLegacyProfile(localDispatchCase.home)).toThrow(/sealed cutover epoch/);
+
+    const dummyCase = createSyntheticProfile("sealed");
+    const dummySeal = inspectSealedLegacyProfile(dummyCase.home);
+    fs.rmSync(dummyCase.registryFile);
+    const dummyDb = new DatabaseSync(dummyCase.registryFile);
+    try {
+      dummyDb.exec("PRAGMA journal_mode=DELETE; CREATE TABLE hub_cutover_hold(id TEXT NOT NULL) STRICT");
+      dummyDb.prepare("INSERT INTO hub_cutover_hold VALUES(?)").run(dummySeal.sourceMarker);
+    } finally { dummyDb.close(); }
+    fs.chmodSync(dummyCase.registryFile, 0o600);
+    expect(() => inspectSealedLegacyProfile(dummyCase.home)).toThrow(/missing core tables/);
+  });
+
+  it("rejects non-loopback remoteAddress on direct handler calls", async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "atlas-phase5-handler-")));
+    temps.push(dir);
+    const handler = createLaptopFallbackHandler({
+      home: dir,
+      token: "a".repeat(40),
+      projectIndex: createLaptopFallbackProjectIndex([]),
+      allowedHosts: new Set(["127.0.0.1:7777"]),
+      inspectSeal: () => ({
+        kind: "sealed",
+        holdId: "00000000-0000-0000-0000-000000000001",
+        backupSha256: "b".repeat(64),
+        stateDigest: "c".repeat(64),
+        seedSha256: "d".repeat(64),
+        challenge: "e".repeat(64),
+        sourceMarker: "f".repeat(64),
+      }),
+    });
+
+    const invoke = async (remoteAddress?: string) => {
+      let status = 0;
+      let body = "";
+      const res = {
+        writeHead(code: number) {
+          status = code;
+          return this;
+        },
+        end(chunk?: string) {
+          body = chunk ?? "";
+        },
+      } as unknown as http.ServerResponse;
+      const req = {
+        method: "GET",
+        url: "/api/fallback/health",
+        headers: { host: "127.0.0.1:7777", authorization: `Bearer ${"a".repeat(40)}` },
+        socket: { remoteAddress },
+      } as unknown as http.IncomingMessage;
+      await handler(req, res);
+      return { status, json: JSON.parse(body) };
+    };
+
+    expect((await invoke("192.168.1.25")).status).toBe(403);
+    expect((await invoke(undefined)).status).toBe(403);
+    expect((await invoke("127.0.0.1")).status).toBe(200);
+  });
+});
+
+describe.runIf(onMac)("Phase 5 sealed-registry laptop fallback end-to-end", () => {
+  it("serves editable Notes, History, sources and health without Hub while keeping 0o400 legacy registry untouched", async () => {
+    const env = createSyntheticProfile("sealed");
+    // Enforce OS-level read-only permissions on both legacy SQLite files to prove zero write opens.
+    fs.chmodSync(env.registryFile, 0o400);
+    fs.chmodSync(env.authorityFile, 0o400);
+    const registryBefore = fingerprint(env.registryFile);
+    const authorityBefore = fingerprint(env.authorityFile);
+
+    const opened: string[][] = [];
+    const srv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: env.entries,
+      open: async (args) => {
+        opened.push(args);
+      },
+    });
+    activeServers.push(srv);
+
+    // Normal service reservation remains suspended (no second writer promoted).
+    expect(() => reserveServiceProfile()).toThrow(/suspended/);
+
+    const auth = { authorization: `Bearer ${env.token}` };
+    const get = (p: string, headers: Record<string, string> = {}) =>
+      rawRequest(srv.port, { method: "GET", path: p, headers: { ...auth, ...headers } });
+    const send = (method: "PUT" | "POST", p: string, body: unknown, headers: Record<string, string> = {}) =>
+      rawRequest(srv.port, {
+        method,
+        path: p,
+        headers: { ...auth, "content-type": "application/json", ...headers },
+        body: JSON.stringify(body),
+      });
+
+    // 1. Health reports sealed fallback capabilities and zero write access to legacy registry.
+    const health = await get("/api/fallback/health");
+    expect(health.status).toBe(200);
+    expect(health.headers["cache-control"]).toBe("no-store");
+    expect(health.headers["x-frame-options"]).toBe("DENY");
+    expect(health.json).toEqual({
+      ok: true,
+      mode: "laptop-fallback",
+      authority: "hub-sealed",
+      hubRequired: false,
+      legacyRegistry: {
+        sealed: true,
+        writable: false,
+        openedForWrite: false,
+        holdId: env.holdId,
+        backupSha256: env.backupSha256,
+      },
+      capabilities: {
+        notesRead: true,
+        notesWrite: true,
+        historyRead: true,
+        sourceRead: true,
+        sourceOpen: true,
+        sharedCoordination: false,
+        agentMutations: false,
+        dispatch: false,
+      },
+      projectCount: 2,
+    });
+
+    // 2. Trusted project list exposes stable IDs without opening maps.
+    const projects = await get("/api/fallback/projects");
+    expect(projects.status).toBe(200);
+    expect(projects.json).toEqual({
+      mode: "laptop-fallback",
+      projects: [
+        { projectId: "proj-drains-01", name: "Drains", root: env.projectRootA, historyBound: true },
+        { projectId: "proj-no-history", name: "no-history", root: env.noHistoryRoot, historyBound: false },
+      ],
+    });
+
+    // 3. Project view returns History records and empty new map without creating .local.
+    const initial = await get("/api/atlas/proj-drains-01");
+    expect(initial.status).toBe(200);
+    expect(initial.json).toMatchObject({
+      state: "ready",
+      root: env.projectRootA,
+      project: "Drains",
+      revision: "new",
+      map: { notes: [], edges: [] },
+      links: [],
+    });
+    expect(initial.json.records.map((r: { name: string; superseded: boolean }) => [r.name, r.superseded])).toEqual([
+      ["2026-02-01_baseline.md", false],
+      ["2026-01-10_[superseded]_draft.md", true],
+    ]);
+    expect(fs.existsSync(path.join(env.home, ".local"))).toBe(false);
+
+    // Project with historyPath: null never exposes unbound project-history files.
+    const noHist = await get("/api/atlas/proj-no-history");
+    expect(noHist.status).toBe(200);
+    expect(noHist.json.records).toEqual([]);
+    expect(
+      (await get(`/api/atlas/proj-no-history/source?root=${encodeURIComponent(env.noHistoryRoot)}&path=2026-03-05_hidden.md&from=record`)).status,
+    ).toBe(404);
+
+    // 4. Edit and save Notes via Research Manager lock/revision writer.
+    const mapV1: AtlasMap = {
+      notes: [note("n1", "First offline thought", { files: ["notes.md"], history: ["2026-02-01_baseline.md"] })],
+      edges: [],
+    };
+    const save1 = await send("PUT", "/api/atlas/proj-drains-01/map", {
+      root: env.projectRootA,
+      revision: "new",
+      map: mapV1,
+    });
+    expect(save1.status).toBe(200);
+    expect(typeof save1.json.revision).toBe("string");
+    expect(save1.json.revision).not.toBe("new");
+
+    const loaded = await get("/api/atlas/proj-drains-01");
+    expect(loaded.json.revision).toBe(save1.json.revision);
+    expect(loaded.json.map.notes[0].text).toBe("First offline thought");
+
+    const file = mapPath(env.projectRootA, env.home);
+    expect(decodeMap(fs.readFileSync(file)).view).toEqual({ x: 0, y: 0, zoom: 1 });
+
+    // 5. Read local sources (project-relative and record-relative) and open allowed files safely.
+    const srcText = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`);
+    expect(srcText.status).toBe(200);
+    expect(srcText.json).toMatchObject({ path: "notes.md", title: "Field notes", kind: "text" });
+
+    const srcCurrent = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`);
+    expect(srcCurrent.status).toBe(200);
+    expect(srcCurrent.json.text).toContain("Fallback serves Notes and History offline.");
+
+    const srcFromRecordParent = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=../notes.md&from=record`);
+    expect(srcFromRecordParent.status).toBe(200);
+    expect(srcFromRecordParent.json.path).toBe("notes.md");
+
+    const srcImage = await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=plot.png`);
+    expect(srcImage.status).toBe(200);
+    expect(srcImage.json.kind).toBe("image");
+
+    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).json).toEqual({
+      result: "opened",
+      path: path.join(env.projectRootA, "paper.pdf"),
+    });
+    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "analyze.py" })).json).toEqual({
+      result: "opened",
+      path: path.join(env.projectRootA, "analyze.py"),
+    });
+    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "table.parquet" })).json).toEqual({
+      result: "revealed",
+      path: path.join(env.projectRootA, "table.parquet"),
+    });
+    expect(opened).toEqual([
+      [path.join(env.projectRootA, "paper.pdf")],
+      ["-t", path.join(env.projectRootA, "analyze.py")],
+      ["-R", path.join(env.projectRootA, "table.parquet")],
+    ]);
+
+    // 6. Legacy registry and authority files are byte-identical with zero new sidecars.
+    expect(fingerprint(env.registryFile)).toEqual(registryBefore);
+    expect(fingerprint(env.authorityFile)).toEqual(authorityBefore);
+  });
+
+  it("enforces revision conflicts, lock contention, stale roots, symlink drift and runtime unseal fail-closed", async () => {
+    const env = createSyntheticProfile("sealed");
+    let currentEntry: LaptopFallbackProjectEntry = env.entries[0]!;
+    const mutableIndex: LaptopFallbackProjectIndex = {
+      list: () => [currentEntry],
+      get: (id) => (id === currentEntry.projectId ? currentEntry : null),
+    };
+    const opened: string[][] = [];
+    const srv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: mutableIndex,
+      lockWaitMs: 120,
+      open: async (args) => {
+        opened.push(args);
+      },
+    });
+    activeServers.push(srv);
+
+    const auth = { authorization: `Bearer ${env.token}` };
+    const get = (p: string) => rawRequest(srv.port, { method: "GET", path: p, headers: auth });
+    const send = (method: "PUT" | "POST", p: string, body: unknown) =>
+      rawRequest(srv.port, {
+        method,
+        path: p,
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    // Concurrent first saves: exactly one wins, others fail 409.
+    const race = await Promise.all(
+      ["one", "two", "three"].map((text) =>
+        send("PUT", "/api/atlas/proj-drains-01/map", {
+          root: env.projectRootA,
+          revision: "new",
+          map: { notes: [note("n1", text)], edges: [] },
+        }),
+      ),
+    );
+    const winners = race.filter((r) => r.status === 200);
+    expect(winners).toHaveLength(1);
+    expect(race.filter((r) => r.status === 409)).toHaveLength(2);
+    const rev1 = winners[0]!.json.revision as string;
+
+    // Save v2, then attempt stale revision v1 -> 409 and v2 stays intact.
+    const save2 = await send("PUT", "/api/atlas/proj-drains-01/map", {
+      root: env.projectRootA,
+      revision: rev1,
+      map: { notes: [note("n1", "version-2")], edges: [] },
+    });
+    expect(save2.status).toBe(200);
+    const rev2 = save2.json.revision as string;
+
+    const staleRev = await send("PUT", "/api/atlas/proj-drains-01/map", {
+      root: env.projectRootA,
+      revision: rev1,
+      map: { notes: [note("n1", "clobber")], edges: [] },
+    });
+    expect(staleRev.status).toBe(409);
+    expect((await loadMap(mapPath(env.projectRootA, env.home))).map.notes[0]!.text).toBe("version-2");
+
+    // Lock held by another process -> 503 without corrupting map.md.
+    const lockFile = `${mapPath(env.projectRootA, env.home)}.lock`;
+    const holder = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import fs from "node:fs";
+         const fd = fs.openSync(process.argv[1], fs.constants.O_RDWR | fs.constants.O_CREAT | 0x20, 0o600);
+         process.stdout.write("held\\n");
+         process.stdin.resume();
+         process.stdin.on("end", () => { fs.closeSync(fd); process.exit(0); });`,
+        lockFile,
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    try {
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+      const lockedRes = await send("PUT", "/api/atlas/proj-drains-01/map", {
+        root: env.projectRootA,
+        revision: rev2,
+        map: { notes: [note("n1", "blocked-by-lock")], edges: [] },
+      });
+      expect(lockedRes.status).toBe(503);
+      expect((await loadMap(mapPath(env.projectRootA, env.home))).map.notes[0]!.text).toBe("version-2");
+    } finally {
+      holder.stdin.end();
+      holder.kill();
+    }
+
+    // Stale root when trusted project index rebinds projectId to projectRootB -> 409 across all endpoints.
+    currentEntry = {
+      projectId: "proj-drains-01",
+      name: "Glaciers",
+      root: env.projectRootB,
+      notePath: mapPath(env.projectRootB, env.home),
+      historyPath: path.join(env.projectRootB, "project-history"),
+    };
+    expect(
+      (await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [note("n1", "wrong-project")], edges: [] } })).status,
+    ).toBe(409);
+    expect((await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=notes.md`)).status).toBe(409);
+    expect((await send("POST", "/api/atlas/proj-drains-01/source/open", { root: env.projectRootA, path: "paper.pdf" })).status).toBe(409);
+    expect(fs.existsSync(mapPath(env.projectRootB, env.home))).toBe(false);
+    expect(opened).toEqual([]);
+
+    // Missing root -> 400.
+    expect((await get("/api/atlas/proj-drains-01/source?path=notes.md")).status).toBe(400);
+
+    // Mismatched notePath in trusted index -> unavailable on GET, 409 on PUT /map.
+    currentEntry = { ...currentEntry, notePath: path.join(env.home, "wrong-map.md") };
+    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootB, revision: "new", map: { notes: [], edges: [] } })).status).toBe(409);
+
+    // On-disk root replaced by symlink -> unavailable on GET, 409 on PUT /map.
+    currentEntry = env.entries[0]!;
+    const moved = path.join(env.home, "drains-moved");
+    fs.renameSync(env.projectRootA, moved);
+    fs.symlinkSync(moved, env.projectRootA);
+    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
+
+    // Restore real folder, replace project-history with symlink -> unavailable on GET, 409 on from=record.
+    fs.unlinkSync(env.projectRootA);
+    fs.renameSync(moved, env.projectRootA);
+    const histMoved = path.join(env.home, "hist-moved");
+    fs.renameSync(path.join(env.projectRootA, "project-history"), histMoved);
+    fs.symlinkSync(histMoved, path.join(env.projectRootA, "project-history"));
+    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await get(`/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=CURRENT.md&from=record`)).status).toBe(409);
+
+    // Restore project-history, verify symlinked map.md and home-root index bindings fail closed.
+    fs.unlinkSync(path.join(env.projectRootA, "project-history"));
+    fs.renameSync(histMoved, path.join(env.projectRootA, "project-history"));
+    const mapFile = mapPath(env.projectRootA, env.home);
+    const movedMap = path.join(env.scratch, "moved-map.md");
+    fs.renameSync(mapFile, movedMap);
+    fs.symlinkSync(movedMap, mapFile);
+    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.projectRootA, revision: rev2, map: { notes: [], edges: [] } })).status).toBe(409);
+    fs.unlinkSync(mapFile);
+    fs.renameSync(movedMap, mapFile);
+
+    currentEntry = { projectId: "proj-drains-01", root: env.home, notePath: mapPath(env.home, env.home), historyPath: null };
+    expect((await get("/api/atlas/proj-drains-01")).json).toMatchObject({ state: "unavailable" });
+    expect((await send("PUT", "/api/atlas/proj-drains-01/map", { root: env.home, revision: "new", map: { notes: [], edges: [] } })).status).toBe(400);
+    currentEntry = env.entries[0]!;
+
+    // Unknown projectId -> 404.
+    expect((await get("/api/atlas/proj-does-not-exist")).status).toBe(404);
+
+    // Runtime seal break -> immediate 503 fail-closed on health and routes.
+    const authDb = new DatabaseSync(env.authorityFile);
+    try {
+      authDb.exec("UPDATE outgoing SET challenge = NULL");
+    } finally {
+      authDb.close();
+    }
+    const brokenHealth = await get("/api/fallback/health");
+    expect(brokenHealth.status).toBe(503);
+    expect(brokenHealth.json).toMatchObject({ ok: false, legacyRegistry: { sealed: false } });
+    expect((await get("/api/atlas/proj-drains-01")).status).toBe(503);
+  });
+
+  it("enforces local auth, Host/Origin checks, open-path restrictions, and denies coordination, mutations and dispatch", async () => {
+    const env = createSyntheticProfile("sealed");
+    const registryBefore = fingerprint(env.registryFile);
+    const opened: string[][] = [];
+    const srv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: env.entries,
+      open: async (args) => {
+        opened.push(args);
+      },
+    });
+    activeServers.push(srv);
+
+    const auth = { authorization: `Bearer ${env.token}` };
+    const goodOrigin = `http://127.0.0.1:${srv.port}`;
+
+    // 1. Host header checks (DNS rebinding defense).
+    expect((await rawRequest(srv.port, { path: "/api/fallback/health", hostHeader: "evil.example", headers: auth })).status).toBe(421);
+    expect((await rawRequest(srv.port, { path: "/api/fallback/health", hostHeader: `127.0.0.1:${srv.port + 1}`, headers: auth })).status).toBe(421);
+
+    // 2. Origin & Sec-Fetch-Site checks (CSRF / cross-origin defense).
+    for (const badOrigin of [
+      "https://evil.example",
+      "null",
+      "",
+      `https://127.0.0.1:${srv.port}`,
+      `http://127.0.0.1:${srv.port + 1}`,
+      `http://localhost:${srv.port}`,
+    ]) {
+      const res = await rawRequest(srv.port, {
+        path: "/api/fallback/health",
+        hostHeader: `127.0.0.1:${srv.port}`,
+        headers: { ...auth, origin: badOrigin },
+      });
+      expect(res.status, `origin=${badOrigin}`).toBe(403);
+      expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+    }
+    expect(
+      (await rawRequest(srv.port, {
+        path: "/api/fallback/health",
+        hostHeader: `127.0.0.1:${srv.port}`,
+        headers: { ...auth, origin: goodOrigin, "sec-fetch-site": "same-origin" },
+      })).status,
+    ).toBe(200);
+    expect(
+      (await rawRequest(srv.port, {
+        path: "/api/fallback/health",
+        hostHeader: `localhost:${srv.port}`,
+        headers: { ...auth, origin: `http://localhost:${srv.port}`, "sec-fetch-site": "same-origin" },
+      })).status,
+    ).toBe(200);
+    for (const badSite of ["cross-site", "same-site"]) {
+      expect((await rawRequest(srv.port, { path: "/api/fallback/health", headers: { ...auth, "sec-fetch-site": badSite } })).status).toBe(403);
+    }
+    const preflight = await rawRequest(srv.port, {
+      method: "OPTIONS",
+      path: "/api/atlas/proj-drains-01/map",
+      hostHeader: `127.0.0.1:${srv.port}`,
+      headers: { origin: "https://evil.example" },
+    });
+    expect(preflight.status).toBe(403);
+    expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();
+
+    // 3. Authentication checks (Bearer only; never query-string tokens).
+    expect((await rawRequest(srv.port, { path: "/api/fallback/health" })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: "/api/fallback/health", headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.token}` })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?token=${env.token}`, headers: auth })).status).toBe(401);
+    expect((await rawRequest(srv.port, { path: `/api/fallback/health?access_token=${env.token}`, headers: auth })).status).toBe(401);
+
+    // 4. Open-path restrictions (including record-relative traversal).
+    const rawOpen = await rawRequest(srv.port, {
+      method: "POST",
+      path: "/api/open-file",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ path: path.join(env.projectRootA, "paper.pdf") }),
+    });
+    expect(rawOpen.status).toBe(403);
+    expect(rawOpen.json.code).toBe("fallback_open_restricted");
+
+    // Sibling prefix collision folder (e.g. drains-sibling when root is drains) must be rejected with 403.
+    const siblingDir = path.join(env.home, "drains-sibling");
+    fs.mkdirSync(siblingDir, { recursive: true });
+    fs.writeFileSync(path.join(siblingDir, "secret.md"), "# Sibling secret\n");
+
+    for (const [badPath, expectedStatus, from] of [
+      ["../outside.md", 403, undefined],
+      ["../drains-sibling/secret.md", 403, undefined],
+      ["../../outside.md", 403, "record"],
+      ["escape.md", 403, undefined],
+      [path.join(env.home, "outside.md"), 403, undefined],
+      [path.join(siblingDir, "secret.md"), 403, undefined],
+      ["~/outside.md", 403, undefined],
+      ["file:///etc/passwd", 403, undefined],
+      ["https://example.com/a.pdf", 403, undefined],
+      ["//host/share/a.pdf", 403, undefined],
+      [".env", 415, undefined],
+      ["run.command", 415, undefined],
+      ["helper.sh", 415, undefined],
+      ["disguised.pdf", 415, undefined],
+    ] as const) {
+      const openRes = await rawRequest(srv.port, {
+        method: "POST",
+        path: "/api/atlas/proj-drains-01/source/open",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ root: env.projectRootA, path: badPath, ...(from ? { from } : {}) }),
+      });
+      expect(openRes.status, `open ${badPath}`).toBe(expectedStatus);
+      const readRes = await rawRequest(srv.port, {
+        method: "GET",
+        path: `/api/atlas/proj-drains-01/source?root=${encodeURIComponent(env.projectRootA)}&path=${encodeURIComponent(badPath)}${from ? `&from=${from}` : ""}`,
+        headers: auth,
+      });
+      expect(readRes.status, `read ${badPath}`).toBe(expectedStatus);
+    }
+    expect(opened).toEqual([]);
+
+    // 5. Explicit fail-closed denial of shared coordination, agent mutations, dispatch, and registry-backed atlas mutations.
+    const deniedRoutes: Array<[string, string, unknown?]> = [
+      ["PUT", "/api/atlas/proj-drains-01/project", { root: env.projectRootB }],
+      ["DELETE", "/api/atlas/proj-drains-01/project"],
+      ["PUT", "/api/atlas/proj-drains-01/links", { root: env.projectRootA, noteId: "n1", place: env.wsId, on: true }],
+      ["GET", "/api/atlas/proj-drains-01/choices"],
+      ["POST", "/api/act/send", { from: "a", to: "b", text: "hi" }],
+      ["POST", "/api/act/task", { agent: "a", task: "x" }],
+      ["POST", "/api/act/handoff", { from: "a", to: "b" }],
+      ["POST", "/api/act/idea-worker", { thread: "t", raw: "{}" }],
+      ["POST", "/api/act/hub-coordinator", { op: "list", workstream: env.wsId }],
+      ["GET", "/api/act/inbox?agent=a"],
+      ["GET", "/api/act/whoami?agent=a"],
+      ["POST", "/api/workstreams", { name: "New" }],
+      ["GET", `/api/workstreams/${env.wsId}/hub-map`],
+      ["PUT", `/api/workstreams/${env.wsId}/canvas`, {}],
+      ["POST", "/api/ideas", { parent: env.wsId, name: "New" }],
+      ["PATCH", `/api/ideas/${env.wsId}`, { status: "done" }],
+      ["DELETE", `/api/ideas/${env.wsId}`],
+      ["PATCH", `/api/agents/${env.wsId}`, { role: "worker" }],
+      ["POST", `/api/agents/${env.wsId}/prompt`, { text: "hi" }],
+      ["POST", `/api/agents/${env.wsId}/open`, {}],
+      ["GET", "/api/snapshot"],
+      ["GET", "/api/events"],
+      ["POST", "/api/router/send", {}],
+      ["POST", "/api/peer-mailbox/send", {}],
+      ["GET", "/api/hub-chats"],
+      ["GET", "/api/phone/status"],
+      ["GET", "/api/future-unknown-route"],
+    ];
+    for (const [method, route, body] of deniedRoutes) {
+      const res = await rawRequest(srv.port, {
+        method,
+        path: route,
+        headers: { ...auth, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `${method} ${route}`).toBe(403);
+      expect(res.json.code, `${method} ${route}`).toBe("fallback_disabled");
+    }
+
+    // Wrong methods on allowlisted routes -> 405; non-/api routes -> 404; non-JSON writes -> 415.
+    expect((await rawRequest(srv.port, { method: "POST", path: "/api/fallback/health", headers: auth })).status).toBe(405);
+    expect((await rawRequest(srv.port, { method: "POST", path: "/api/atlas/proj-drains-01/map", headers: auth })).status).toBe(405);
+    expect((await rawRequest(srv.port, { method: "GET", path: "/api/atlas/proj-drains-01/source/open", headers: auth })).status).toBe(405);
+    expect((await rawRequest(srv.port, { method: "GET", path: "/", headers: auth })).status).toBe(404);
+    expect(
+      (await rawRequest(srv.port, {
+        method: "PUT",
+        path: "/api/atlas/proj-drains-01/map",
+        headers: { ...auth, "content-type": "text/plain" },
+        body: "{}",
+      })).status,
+    ).toBe(415);
+
+    // Off-macOS platform disables write & open capabilities cleanly (501).
+    const linuxSrv = await startLaptopFallbackServer({
+      enabled: true,
+      home: env.home,
+      projectIndex: env.entries,
+      platform: "linux",
+    });
+    activeServers.push(linuxSrv);
+    const linuxHealth = await rawRequest(linuxSrv.port, { path: "/api/fallback/health", headers: auth });
+    expect(linuxHealth.status).toBe(200);
+    expect(linuxHealth.json.capabilities).toMatchObject({ notesRead: true, notesWrite: false, sourceOpen: false });
+    expect(
+      (await rawRequest(linuxSrv.port, {
+        method: "PUT",
+        path: "/api/atlas/proj-drains-01/map",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ root: env.projectRootA, revision: "new", map: { notes: [], edges: [] } }),
+      })).status,
+    ).toBe(501);
+    expect(
+      (await rawRequest(linuxSrv.port, {
+        method: "POST",
+        path: "/api/atlas/proj-drains-01/source/open",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ root: env.projectRootA, path: "paper.pdf" }),
+      })).status,
+    ).toBe(501);
+
+    // Legacy registry stayed completely untouched across all probes.
+    expect(fingerprint(env.registryFile)).toEqual(registryBefore);
+  });
+});
