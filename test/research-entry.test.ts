@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
@@ -231,6 +231,124 @@ describe("an item", () => {
     // A version that would break the header is a fault of the source.
     update(copies, 'v"3');
     expect((await get(at(tides), reader.token)).status).toBe(503);
+  });
+});
+
+describe("the access header", () => {
+  const name = "x-atlas-research-access";
+  const pin = (version: string) => ({ "if-match": version });
+  type Entry = Awaited<ReturnType<typeof setup>>;
+  /** Another complete copy of the same project, with the note or without it. */
+  const put = (copies: Entry["copies"], version: string, epoch = "first", items = [note]) => copies.set(tides, { epoch, version, texts: new Map(["", ...items].map((id) => [id, { epoch, version, json: JSON.stringify({ id, version }) }])) });
+  const tagOf = async ({ get, reader }: Entry) => String((await get(at(tides), reader.token)).headers[name]);
+
+  it("is the same on every answer about the project, also when there is nothing to read, and through an edit", async () => {
+    const t = await setup();
+    const { owner, reader, copies, get } = t;
+    const phone = reader.credential.id;
+    const grant = owner.grant(phone, tides, "read");
+    const tag = await tagOf(t);
+    expect(tag).toMatch(/^[a-f0-9]{64}$/);
+
+    const answers = [await get(at(tides), reader.token), await get(at(tides, note), reader.token), await get(at(tides, "note-none"), reader.token), await get(at(tides, note), reader.token, pin('"v9"')), await get(at(tides, note), reader.token, pin("*"))];
+    put(copies, "v2");
+    answers.push(await get(at(tides), reader.token), await get(at(tides, note), reader.token), await get(at(tides, note), reader.token, pin('"v2"')));
+    // The same choice again is the same grant.
+    owner.grant(phone, tides, "read");
+    copies.get(tides)!.texts.clear();
+    answers.push(await get(at(tides), reader.token));
+    expect(answers.map((a) => [a.status, a.headers.etag, a.headers[name]])).toEqual([
+      [200, '"v1"', tag], [200, '"v1"', tag], [404, undefined, tag], [412, undefined, tag], [428, undefined, tag], [200, '"v2"', tag], [412, undefined, tag], [200, '"v2"', tag], [404, undefined, tag],
+    ]);
+    for (const { headers, text } of answers) {
+      expect(headers["cache-control"]).toBe("no-store");
+      // Nothing that it is made from, and no plain hash of it that another place could have.
+      const all = JSON.stringify(headers) + text;
+      for (const secret of [grant.id, phone, reader.token, createHash("sha256").update(grant.id).digest("hex")]) expect(all).not.toContain(secret);
+      expect(text).not.toContain(tag);
+    }
+  });
+
+  it("is another one after the access ended and came back, with the same project and the same copy", async () => {
+    const t = await setup();
+    const { owner, reader, copies, get } = t;
+    const phone = reader.credential.id;
+    const tags = new Set<string>();
+    owner.grant(phone, tides, "read");
+    const first = await get(at(tides), reader.token);
+    tags.add(String(first.headers[name]));
+
+    // The phone sends nothing in between, so the answers are all that it can learn from.
+    owner.revoke(phone, tides);
+    owner.grant(phone, tides, "read");
+    const again = await get(at(tides), reader.token);
+    expect([again.status, again.headers.etag, again.text]).toEqual([200, first.headers.etag, first.text]);
+    tags.add(String(again.headers[name]));
+
+    // Turned off, added again and granted again.
+    owner.change(() => { copies.delete(tides); });
+    put(copies, "v2", "second");
+    owner.grant(phone, tides, "read");
+    tags.add(await tagOf(t));
+    // The same project and copy, but without the owner's change() in between.
+    put(copies, "v2", "third");
+    owner.grant(phone, tides, "read");
+    tags.add(await tagOf(t));
+    // Another scope ends the grant too.
+    owner.grant(phone, tides, "assistant");
+    tags.add(await tagOf(t));
+    expect(tags.size).toBe(5);
+    // An item of the new time has the new one, also if the copy of the page does not fit any more.
+    const now = await tagOf(t);
+    for (const version of ['"v1"', '"v2"']) expect((await get(at(tides, note), reader.token, pin(version))).headers[name]).toBe(now);
+  });
+
+  it("differs by phone and by project", async () => {
+    const { owner, reader, controller, get } = await setup();
+    owner.grant(reader.credential.id, tides, "read");
+    owner.grant(reader.credential.id, birds, "read");
+    owner.grant(controller.credential.id, tides, "read");
+    const tags = await Promise.all([get(at(tides), reader.token), get(at(birds), reader.token), get(at(tides), controller.token)]);
+    expect(new Set(tags.map((a) => a.headers[name])).size).toBe(3);
+  });
+
+  it("is on no answer without access, and opens nothing itself", async () => {
+    const t = await setup();
+    const { owner, phones, reader, controller, source, get, signIn } = t;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    owner.grant(reader.credential.id, tides, "read");
+    const tag = await tagOf(t);
+    const sent = { [name]: tag };
+    const without = async (url: string, token: string | null, status: number, headers: http.OutgoingHttpHeaders = {}, method = "GET") => {
+      const answer = await get(url, token, { ...sent, ...headers }, method);
+      expect([answer.status, answer.headers[name], JSON.stringify(answer).includes(tag)], `${url} ${status}`).toEqual([status, undefined, false]);
+    };
+    for (const url of [at(tides), at(tides, note)]) {
+      await without(url, null, 401);
+      await without(url, "wrong", 401);
+      await without(url, controller.token, 403);
+      await without(url, reader.token, 403, { "tailscale-user-login": "other@example.org" });
+      await without(url, reader.token, 403, { origin: "https://evil.invalid" });
+      await without(url, reader.token, 403, { "sec-fetch-site": "same-site" });
+      await without(url, reader.token, 405, {}, "DELETE");
+    }
+    for (const url of [at(birds), at(birds, note), at(randomUUID())]) await without(url, reader.token, 403);
+    for (const url of [at("x"), at(tides, "CURRENT.md")]) await without(url, reader.token, 404);
+    // These answers are about no single project.
+    await without(`${root}api/projects`, reader.token, 200);
+    await without(root, reader.token, 200, html);
+    await without(`${root}assets/app.js`, reader.token, 200);
+    expect((await signIn(reader.token, sent)).headers[name]).toBeUndefined();
+
+    const overview = source.overview;
+    source.overview = () => { throw new Error("busy"); };
+    await without(at(tides), reader.token, 503);
+    source.overview = overview;
+    owner.revoke(reader.credential.id, tides);
+    await without(at(tides), reader.token, 403);
+    owner.grant(reader.credential.id, tides, "read");
+    phones.revoke(reader.credential.id);
+    await without(at(tides), reader.token, 401);
   });
 });
 

@@ -101,6 +101,13 @@ if (item.status === 412) offerRefresh();                  // keep what is shown,
 
 Send the value as it came, with its quotes. After 412, load the overview again and drop all items of the old one. Do not mix them, and do not repeat the request with the new version alone.
 
+**A newer copy or a new access.** A phone that was offline can miss that its access ended and was given again. Then the next answer looks like an ordinary newer copy, or like no change at all. So every answer about a project that the phone may read has `X-Atlas-Research-Access`, with 64 lowercase hexadecimal digits. This includes 404, 412 and 428.
+
+- It stays the same through new copies. It changes if the access was revoked and given again, if the project was turned off and added again, or if the scope changed.
+- Keep it with the overview, in memory. **If another value comes, drop all that is shown of this project first,** and then load the overview again. Do this also if the `ETag` is the same.
+- The list of projects, the page, its files, a sign-in and 503 do not have it. Nor does any refusal (401, 403).
+- It is a hash of the ID of the grant. It is no credential, and the Hub does not read it from a request.
+
 **To connect it,** pass it to the existing start. Without it, the address does not exist.
 
 ```ts

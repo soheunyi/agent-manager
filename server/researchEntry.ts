@@ -5,6 +5,7 @@
 // - It only reads. It starts no assistant and no job, and it accepts GET alone.
 // - Content comes from a trusted source of texts that are ready to leave the laptop. It never opens a research file.
 
+import { createHash } from "node:crypto";
 import type http from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { uniqueId } from "../shared/hubProtocol.ts";
@@ -13,6 +14,12 @@ import { phoneSignInPage } from "./phoneSignIn.ts";
 import { researchGate, type ResearchCall, type ResearchGrants, type ResearchRefusal, type ResearchResult } from "./researchAccess.ts";
 
 export const RESEARCH_ROOT = "/phone/research/";
+/**
+ * On each answer about a project that the phone may read, also on a 404, 412 and 428. It stays the same as long as the
+ * grant does, and a grant that was given again has another one. So a page that missed the end of its access can see
+ * that what it shows is from before, and drop it. It is no credential, and a request with it gets nothing.
+ */
+export const RESEARCH_ACCESS_HEADER = "x-atlas-research-access";
 
 /** One stored text and the epoch of the project that it belongs to. */
 export interface ResearchText {
@@ -63,6 +70,8 @@ const PAGE_POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; st
   "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 const ITEM = /^[a-z0-9][a-z0-9-]{0,99}$/;
 const VERSION = /^[\w.-]{1,128}$/;
+/** A random grant ID cannot be found from its hash. The page must not get the ID itself. */
+const accessOf = (grant: string): string => createHash("sha256").update(`project-atlas/research-access/v1\0${grant}`).digest("hex");
 
 export function researchEntry({ config, registry, grants, source, page }: ResearchEntryOptions): ResearchEntry {
   const gate = researchGate(config, `https://${config.allowedHosts[0]}:8443`, {
@@ -95,7 +104,10 @@ export function researchEntry({ config, registry, grants, source, page }: Resear
       if (!project || !uniqueId.test(project) || !wanted) return refuse(404, "Not found.");
       // One version and no list, weak tag or "*", because each of those could match another copy.
       const pinned = /^"([\w.-]{1,128})"$/.exec(req.headers["if-match"] ?? "")?.[1];
-      const read: ResearchResult<ResearchText | "unpinned" | "changed" | null> = gate.enter(call, { project, scope: "read" }, () => {
+      let access = "";
+      const read: ResearchResult<ResearchText | "unpinned" | "changed" | null> = gate.enter(call, { project, scope: "read" }, (permit) => {
+        // From the grant that this check found, so that it always belongs to the text of the same answer.
+        access = accessOf(permit.grant);
         if (wanted === "item" && pinned === undefined) return "unpinned";
         const text = wanted === "overview" ? source.overview(project) : source.item(project, pinned!, id!);
         if (!text || text === "changed") return text;
@@ -104,6 +116,7 @@ export function researchEntry({ config, registry, grants, source, page }: Resear
         return wanted === "item" && text.version !== pinned ? "changed" : text;
       });
       if (!read.ok) return denied(read.reason);
+      res.setHeader(RESEARCH_ACCESS_HEADER, access);
       if (read.value === "unpinned") return refuse(428, "Say which version of the overview this item belongs to.");
       if (read.value === "changed") return refuse(412, "This project has a newer copy. Load the overview again.");
       if (read.value === null) return refuse(404, wanted === "overview" ? "No complete copy yet." : "Not in this copy.");
