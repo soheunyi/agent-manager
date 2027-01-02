@@ -2,16 +2,18 @@ import { randomBytes } from "node:crypto";
 
 // Stable IDs and autocomplete hints let password managers identify the fields.
 // Neither input has a name. Native form submission is also blocked by CSP.
-export function phoneSignInPage(mode: "status" | "control" | "access-needed" = "status") {
+export function phoneSignInPage(mode: "status" | "control" | "access-needed" | "research" | "research-needed" = "status") {
   const nonce = randomBytes(18).toString("base64");
-  const control = mode !== "status";
-  const path = control ? "/phone/control/" : "/phone/";
+  const research = mode === "research" || mode === "research-needed";
+  const control = mode !== "status" && !research;
+  const path = research ? "/phone/research/" : control ? "/phone/control/" : "/phone/";
+  const name = research ? "Research" : control ? "Laptop Control" : "Phone status";
   return {
     policy: `default-src 'none'; connect-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     html: `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${control ? "Laptop Control" : "Phone status"} · Project Atlas</title>
+<title>${name} · Project Atlas</title>
 <style nonce="${nonce}">
 * {box-sizing:border-box}
 body {font:1rem/1.5 system-ui;color:#19334a;background:#f4f7fa;margin:0;padding:clamp(1rem,9vh,5rem) 1rem}
@@ -37,8 +39,10 @@ footer {font-size:.88rem;text-align:center;color:#546b7a;margin:1rem auto}
 <body><main>
 <header><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8M12 17v4M6 10h3l2-4 3 8 2-4h2"/></svg>Project Atlas</header>
 <section>
-<h1>${control ? "Laptop Control" : "Phone status"}</h1>
+<h1>${name}</h1>
 <p>${mode === "access-needed" ? "Machine access is unavailable. Sign in with a credential that has access, or check your grant on the hub." :
+    mode === "research-needed" ? "This credential has no research access. Sign in with one that has, or allow a project for it on the hub." :
+    research ? "Sign in to read your projects." :
     control ? "Sign in to view and control your connected machines." : "Sign in to view your read-only dashboard."}</p>
 <form id="phone-sign-in" autocomplete="on">
 <label for="phone-account">Username for AutoFill</label>
@@ -75,7 +79,7 @@ form.onsubmit = async event => {
       Authorization: "Bearer " + token, "X-AM-Phone-Sign-In": "1"
     }, redirect: "error", cache: "no-store"});
     if (response.status === 204) return location.replace(path);
-    statusLine.textContent = ${control ? '"Check your phone credential, Tailscale account and machine access."' : '"Check your phone credential and Tailscale account."'};
+    statusLine.textContent = ${research ? '"Check your phone credential, Tailscale account and research access."' : control ? '"Check your phone credential, Tailscale account and machine access."' : '"Check your phone credential and Tailscale account."'};
   } catch { statusLine.textContent = "Could not reach the hub. Try again."; }
   input.value = "";
   button.disabled = false;
