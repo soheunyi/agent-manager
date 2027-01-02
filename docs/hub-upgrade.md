@@ -1,0 +1,99 @@
+# Check a staged Hub upgrade offline
+
+Run this before planning a switch. It works without the Atlas API. It does
+not install anything, contact the network, open the registry, read the token,
+or run launchctl. It cannot authorize a switch, migration or rollback.
+
+## Inputs
+
+1. Use a trusted copy of the checker and its sibling modules from the approved
+   revision. Verify the archive SHA-256 independently against the builder's
+   output before extracting it into a new, private directory. Keep the prior
+   directory and its runtime dependencies intact. The new package must include
+   SHA256SUMS. Prepare its production dependencies separately as in
+   [First installation](hub-base.md). Never run the first-install command over
+   an existing profile.
+2. Use the logged-in Hub owner and the same Node executable as the service
+   (24.2 or newer). Use absolute canonical paths without links. Keep a private
+   copy of the unchanged LaunchAgent outside both releases, the profile and
+   LaunchAgents. Keep all files stable while checking. Have an independent
+   backup and recovery plan for state.
+3. Supply expected identities and locally observed facts on standard input
+   (JSON up to 64 KiB). Pin both full commits from independent release records.
+   Use the account home, expected tailnet DNS name, trusted login and existing
+   control setting. Use a private input file. Never include tokens, database
+   contents, raw process dumps or extra environment variables.
+
+Example with invented values for the standard LaunchAgent and control enabled
+
+```json
+{
+  "home": "/Users/example",
+  "installed": {
+    "directory": "/Users/example/releases/prior",
+    "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "host": "hub.example.ts.net",
+    "login": "owner@example.org",
+    "control": true,
+    "savedPlist": "/Users/example/backup/hub.plist"
+  },
+  "service": {
+    "label": "local.agent-manager.hub",
+    "pid": 1234,
+    "directory": "/Users/example/releases/prior",
+    "args": ["/opt/example/bin/node", "server/main.ts"]
+  },
+  "listeners": [
+    {"address":"127.0.0.1","port":7777,"pid":1234},
+    {"address":"127.0.0.1","port":7778,"pid":1234},
+    {"address":"127.0.0.1","port":7779,"pid":1234}
+  ]
+}
+```
+
+Use the loaded job's exact label, PID, working directory and argument vector.
+List **all** its TCP listeners plus every listener on 7777–7779 regardless of
+owner, once per socket. With control disabled expect only 7777 and 7778.
+If the job is down, supply `service: null` and any remaining listeners.
+For a confirmed empty home use null for both installed and service, and an
+empty listener array. Omit unavailable observations instead of guessing.
+
+```sh
+node scripts/check-hub-upgrade.ts "$STAGE" "$APPROVED_COMMIT" < observations.json
+```
+
+| Exit | Meaning and next step |
+| --- | --- |
+| 0 | Upgrade passed offline checks only. Complete the live checks below. |
+| 1 | Blocked or unsupported layout. Investigate the reported step and preserve the prior installation. |
+| 2 | Unknown. Supply missing evidence or resolve access, format or service problems. |
+| 3 | Fresh layout with no detected profile, job or listeners. Use the separate first-install checks. |
+
+The checker expects the bootstrap plist byte for byte, including existing
+identity, paths and mode. Custom settings need manual review. It checks only
+owner, permissions and file metadata for the registry and token. It checks
+the inventory against extracted bytes, selected runtime helpers, web entry
+points and release-local ws files and version. Older fallbacks without a
+checker or inventory get structural checks only. Verify their original
+archives separately. An inventory does not authenticate a build, detect
+extra files, verify npm package contents or prove that a process will start.
+
+## Remaining live checks
+
+Independently confirm the machine, owner, running revision, loaded environment
+and complete socket observations immediately before any approved cutover.
+Verify FileVault, AC and sleep settings, private Tailscale Serve routing,
+identity rejection and read-only phone access. Confirm health and expected
+control exposure. Verify backups, data compatibility and a rehearsed return
+to the prior release and plist with a single writer. Stop if any evidence
+is stale, access is unavailable or recovery is uncertain. This check makes
+no decision about registry transfer or other migration phases.
+
+## Reproduce with a local package
+
+From a committed checkout with test dependencies, run
+`bash scripts/package-hub.sh`, then
+`AM_TEST_HUB_ARCHIVE="$PWD/dist/hub-$(git rev-parse HEAD).tar.gz" npm test -- test/hub-upgrade.test.ts`.
+Use only a trusted local build. Tests extract to a disposable home, copy
+the checkout's ws and simulate service observations. With no archive the
+same tests use the Git packaging inputs and small synthetic web assets.
